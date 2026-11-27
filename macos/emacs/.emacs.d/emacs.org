@@ -5918,6 +5918,20 @@ Handlers in mr-x/--restore-buffer-from-spec must stay in sync with this."
       (cond
        ((eq major-mode 'vterm-mode)
         `(vterm :dir ,default-directory))
+    ;; persistent-scratch saves via `rename-file', which lsp-mode advises to
+    ;; send a blocking workspace/willRenameFiles to the *current buffer's*
+    ;; server.  When the idle timer fires in a TS buffer, ts-ls's broad
+    ;; filters match var/persistent-scratch.el and a slow tsserver times the
+    ;; save out ("Timeout while waiting for response").  The scratch store is
+    ;; never a project file, so skip the LSP round-trip.
+    (defun mr-x/persistent-scratch-save-no-lsp-rename (orig-fn &rest args)
+      "Run `persistent-scratch-save' without lsp-mode's rename-file hook."
+      (defvar lsp-apply-edits-after-file-operations) ; dynamic even pre-lsp
+      (let ((lsp-apply-edits-after-file-operations nil))
+        (apply orig-fn args)))
+    (advice-add 'persistent-scratch-save :around
+                #'mr-x/persistent-scratch-save-no-lsp-rename)
+
        ((and (derived-mode-p 'agent-shell-mode) (eq (bound-and-true-p major-pane--excluded) t))
         '(excluded-agent))
        ((derived-mode-p 'agent-shell-mode)
