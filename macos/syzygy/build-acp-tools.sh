@@ -133,6 +133,23 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 5f22baf (a Windows transcript path under the home folder is allowed whatever its drive-letter case: History lists on a Windows node)
 ACP_MOBILE_COMMIT="5f22baf455d4ad55acdc315413a1d6121a004e05"
 
+# Optional machine-local pin for a reviewed private build. Its commit must
+# already be available in the local checkout (or its configured remote).
+# Keep private source pins and machine-specific paths out of this public repo.
+pins_file="${ACP_PINS_FILE:-$HOME/.config/syzygy/build-pins.json}"
+if [[ -f "$pins_file" ]]; then
+  ACP_MOBILE_COMMIT="$(python3 - "$pins_file" "$ACP_MOBILE_COMMIT" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as source:
+    pins = json.load(source)
+commit = pins.get("acpMobileCommit", sys.argv[2])
+if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+    raise SystemExit("acpMobileCommit must be a full lowercase Git commit ID")
+print(commit)
+PY
+)"
+fi
+
 mkdir -p "$SRC_DIR" "$BIN_DIR"
 
 build() {

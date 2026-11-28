@@ -34,25 +34,32 @@ With the app open, pushes about other chats show as an in-app banner
 only if you leave within 20s without opening that chat. Trace any push
 problem with `grep -E "webpush|push-trace" ~/Library/Logs/acp-mobile/acp-mobile.err.log`.
 
-## Standalone reader integration candidate
+## Standalone reader integration
 
 The independent code reader and shared SYZYGY reader are implemented locally
 in `~/src/standalone-reader` and the `feat/standalone-reader` worktree at
-`~/src/acp-mobile-reader`. This is a development candidate; production pins
-and launchd services remain unchanged. The standalone README owns setup,
-project registration, authentication, limits and recovery.
+`~/src/acp-mobile-reader`. The private local installation is recorded in the
+standalone README, which owns setup, project registration, authentication,
+service operation, limits and recovery. Other machines retain their own pins.
 
-SYZYGY continues to capture turn diffs. Its candidate reader can inspect
+SYZYGY continues to capture turn diffs. The shared reader can inspect
 `Current file` and return to the unchanged diff. Full-file reads retain
 SYZYGY's live-session roots and selected machine. A saved turn does not
 retain complete historical files; current disk content is labeled accordingly.
 
-Deployment requires a reviewed acp-mobile commit pushed to the fork, then
-the exact pin update and existing `build-acp-tools.sh` procedure. That script
-restarts acp-mobile, so account for active phone chats. The independent reader
-has its own process and registered roots. Roll back each binary/pin separately;
-no main Emacs restart is involved. Keep the previous production pin until the
-candidate and real-device installation are accepted.
+Public releases use a reviewed acp-mobile commit pushed to the fork, then
+the exact pin update and existing `build-acp-tools.sh` procedure. A private
+local build can instead set `acpMobileCommit` to a full lowercase commit ID in
+`~/.config/syzygy/build-pins.json` (or a file selected by `ACP_PINS_FILE`).
+The commit must already exist in the local checkout or its configured remote.
+Invalid pins stop the script before building. The default checked-in pin
+remains unchanged; keep private source backups outside this public repository.
+
+The build helper restarts acp-mobile, so account for active phone chats.
+The independent reader has its own process and registered roots. Roll back
+each binary/pin separately; set the override to the previous reviewed commit
+and rerun the helper. No main Emacs restart is involved. Public source
+publication and full iOS install/resume acceptance remain separate follow-ups.
 
 ## Files here
 
