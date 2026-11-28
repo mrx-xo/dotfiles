@@ -33,5 +33,11 @@ check "romulus work reaches monitor-mode" "romulus work" 0 "monitor-mode.sh romu
 check "romulus work injection is refused" "romulus work; id" 1 -
 check "empty command is refused"                 "" 1 -
 
+check "movie toggle reaches monitor-mode" "movie toggle" 0 "monitor-mode.sh movie toggle"
+check "movie off reaches monitor-mode" "movie off" 0 "monitor-mode.sh movie off"
+check "movie injection is refused" "movie toggle; id" 1 -
+check "movie extra argument is refused" "movie off extra" 1 -
+check "movie unknown action is refused" "movie on" 1 -
+
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

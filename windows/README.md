@@ -501,3 +501,44 @@ python3 -m unittest discover -s windows/scripts/tests -v
 
 Run from the repository root with a current Python (3.12+). PowerShell syntax,
 firewall changes, and physical SDK behavior require separate Windows validation.
+
+
+## Movie blackout
+
+`windows/scripts/movie-blackout.ps1` covers the display that is not showing the
+single visible Jellyfin Media Player window. Exactly two displays are required;
+missing, minimized, ambiguous or spanning players are refused. The black overlay
+never activates, changes display inputs, moves other windows or changes refresh
+rates. Click it to restore. Moving Jellyfin to the other monitor, closing or
+minimizing it, or changing the display layout also restores the screen.
+
+From an interactive Windows PowerShell session, register the desktop tasks:
+
+```powershell
+& "$HOME\dotfiles\windows\scripts\setup-movie-blackout.ps1"
+```
+
+Setup reuses `mon-assert`'s interactive principal and only registers tasks. Start
+`mon-movie-toggle` to toggle, `mon-movie-off` to restore unconditionally, or
+`mon-movie-check` for a read-only target check. The Mac controller exposes
+`monitor-mode.sh movie toggle` and `monitor-mode.sh movie off` through its
+restricted monitor gate. No new keyboard binding is installed.
+
+The three tasks require `movie-blackout.ps1`, `movie-blackout.cs` and
+`run-hidden.vbs` to remain together. Logs are under
+`%LOCALAPPDATA%\MovieBlackout`: `error.log`, `status.txt` and `check.txt`.
+Check timestamps; these files describe the last invocation, not live status
+telemetry. Off also dismisses the original temporary overlay. A short command
+mutex protects startup/restore ordering, and one owner mutex prevents duplicate
+persistent overlays. Restore does not require Jellyfin to be open.
+
+Run policy and concurrency tests without touching the desktop:
+
+```powershell
+& "$HOME\dotfiles\windows\scripts\tests\movie-blackout.test.ps1"
+```
+
+Rollback: run the off task first, then unregister only `mon-movie-toggle`,
+`mon-movie-off`, and `mon-movie-check`. Remove the matching Casa/HA controls in
+their own repository. Physical acceptance of the permanent helper remains
+pending; its compilation, policy and concurrent stop delivery are tested.

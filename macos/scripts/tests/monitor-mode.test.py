@@ -745,5 +745,42 @@ class LupaVoiceGateTest(FakeDesk):
                     self.assertEqual(r.stdout.strip(), command)
 
 
+
+
+class MovieBlackoutTest(unittest.TestCase):
+    def run_movie(self, *args, ssh_status=0):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            bindir = home / "bin"
+            bindir.mkdir()
+            for name in ("ssh", "betterdisplaycli", "displayplacer", "osascript", "yabai"):
+                exe = bindir / name
+                exe.write_text('#!/bin/bash\nprintf "%s %s\\n" "' + name + '" "$*" >> "$HOME/calls"\nexit ' + str(ssh_status if name == "ssh" else 0) + '\n')
+                exe.chmod(0o755)
+            env = dict(os.environ, HOME=root, PATH=str(bindir) + ":/usr/bin:/bin")
+            result = subprocess.run(["/bin/bash", str(SCRIPT), "movie", *args], env=env,
+                                    text=True, capture_output=True, timeout=8)
+            calls = (home / "calls").read_text() if (home / "calls").exists() else ""
+            return result, calls
+
+    def test_movie_only_submits_the_matching_desktop_task(self):
+        for action in ("toggle", "off"):
+            result, calls = self.run_movie(action)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("schtasks /run /tn mon-movie-" + action, calls)
+            self.assertEqual(len(calls.splitlines()), 1, calls)
+            self.assertTrue(calls.startswith("ssh "), calls)
+
+    def test_movie_rejects_unknown_or_extra_arguments_without_side_effects(self):
+        for args in ((), ("on",), ("off", "extra"), ("toggle; id",)):
+            result, calls = self.run_movie(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, "")
+
+    def test_movie_reports_a_failed_windows_submission(self):
+        result, calls = self.run_movie("off", ssh_status=255)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Movie blackout request failed", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

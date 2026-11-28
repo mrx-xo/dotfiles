@@ -55,6 +55,9 @@
 # Escape hatch (ignores the state files; use when state got funky):
 #   monitor-mode.sh reset           # reconnect + DDC all three -> POLLUX
 #
+# Movie overlay on Windows, without changing display inputs:
+#   monitor-mode.sh movie toggle|off  # Jellyfin other-screen blackout / restore
+#
 # Sleep/wake every screen, whichever machine it is showing:
 #   monitor-mode.sh displays sleep|wake
 #
@@ -839,6 +842,19 @@ case "${1:-}" in
     notify "Reset: ROMULUS + REMUS + LUPA -> POLLUX (state cleared)"
     sync_windows
     maybe_restore
+    ;;
+  movie)
+    [ "$#" = 2 ] && { [ "$2" = toggle ] || [ "$2" = off ]; } || {
+      echo "usage: $(basename "$0") movie <toggle|off>" >&2; exit 1;
+    }
+    # Overlay only: no DDC, topology repair, wake or window restoration.
+    if ! ssh -n -o ConnectTimeout=4 -o BatchMode=yes \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=2 vengeance \
+        "MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$2" \
+        >"$STATE_DIR/movie.log" 2>&1; then
+      echo "Movie blackout request failed; see $STATE_DIR/movie.log" >&2
+      exit 1
+    fi
     ;;
   displays)
     case "${2:-}" in
