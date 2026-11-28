@@ -34,6 +34,26 @@ With the app open, pushes about other chats show as an in-app banner
 only if you leave within 20s without opening that chat. Trace any push
 problem with `grep -E "webpush|push-trace" ~/Library/Logs/acp-mobile/acp-mobile.err.log`.
 
+## Standalone reader integration candidate
+
+The independent code reader and shared SYZYGY reader are implemented locally
+in `~/src/standalone-reader` and the `feat/standalone-reader` worktree at
+`~/src/acp-mobile-reader`. This is a development candidate; production pins
+and launchd services remain unchanged. The standalone README owns setup,
+project registration, authentication, limits and recovery.
+
+SYZYGY continues to capture turn diffs. Its candidate reader can inspect
+`Current file` and return to the unchanged diff. Full-file reads retain
+SYZYGY's live-session roots and selected machine. A saved turn does not
+retain complete historical files; current disk content is labeled accordingly.
+
+Deployment requires a reviewed acp-mobile commit pushed to the fork, then
+the exact pin update and existing `build-acp-tools.sh` procedure. That script
+restarts acp-mobile, so account for active phone chats. The independent reader
+has its own process and registered roots. Roll back each binary/pin separately;
+no main Emacs restart is involved. Keep the previous production pin until the
+candidate and real-device installation are accepted.
+
 ## Files here
 
 - `build-acp-tools.sh` — clone/pin/build both Go tools into `~/.local/bin`
