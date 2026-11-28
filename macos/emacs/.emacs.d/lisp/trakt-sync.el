@@ -595,37 +595,66 @@ Returns t if a line was removed."
       (kill-buffer buf))
     removed))
 
+(defun trakt-sync--org-line (movie day)
+  "The movies-watched.org line for MOVIE watched on DAY (\"MM/DD/YY\")."
+  (format "* %s - %s" (alist-get 'title movie) day))
+
+(defun trakt-sync--already-logged-p (line)
+  "Non-nil when LINE is already a line of movies-watched.org."
+  (let ((buf (find-buffer-visiting trakt-sync-org-file)))
+    (with-temp-buffer
+      (if buf
+          (insert (with-current-buffer buf (buffer-substring-no-properties (point-min) (point-max))))
+        (insert-file-contents trakt-sync-org-file))
+      (goto-char (point-min))
+      (re-search-forward (concat "^" (regexp-quote line) "[ \t]*$") nil t))))
+
+(defun trakt-sync-log-movie (movie day)
+  "Log MOVIE, a Trakt candidate alist, as watched on DAY (\"MM/DD/YY\").
+The whole of `log-watched' after the picker: append the line to
+movies-watched.org, remove the title from movies-to-watch.org, add the play to
+Trakt history (which also drops it from the Trakt watchlist) and start the
+Letterboxd push.  Return an alist: `title', `year', `date', `line',
+`removed' (from the watchlist org), `trakt' (nil when the sync failed) and
+`letterboxd' (non-nil when the push was started)."
+  (let* ((title (alist-get 'title movie))
+         (line (trakt-sync--org-line movie day)))
+    (trakt-sync--append-to-file trakt-sync-org-file line)
+    (let* ((removed (trakt-sync--remove-from-watchlist-org title))
+           (_ (message "Syncing to Trakt..."))
+           (result (trakt-sync--run-python
+                    "log-watched"
+                    (shell-quote-argument (json-encode movie))
+                    (shell-quote-argument day))))
+      `((title . ,title)
+        (year . ,(alist-get 'year movie))
+        (date . ,day)
+        (line . ,line)
+        (removed . ,(and removed t))
+        (trakt . ,(and result t))
+        (letterboxd . ,(and result (trakt-sync--run-after-log) t))))))
+
 (defun trakt-sync--log-watched-finish (movie)
   "Complete the log-watched flow: prompt for date, update org files, sync Trakt."
-  (let* ((title (alist-get 'title movie))
-         (year (alist-get 'year movie))
-         (today (format-time-string "%m/%d/%y"))
+  (let* ((today (format-time-string "%m/%d/%y"))
          (date (read-string (format "Date watched (default %s): " today) nil nil today))
-         (org-line (format "* %s - %s" title date)))
-    ;; Append to movies-watched.org
-    (trakt-sync--append-to-file trakt-sync-org-file org-line)
-    ;; Remove from movies-to-watch.org if present
-    (let ((removed (trakt-sync--remove-from-watchlist-org title)))
-      ;; Sync to Trakt
-      (message "Syncing to Trakt...")
-      (let ((result (trakt-sync--run-python
-                     "log-watched"
-                     (shell-quote-argument (json-encode movie))
-                     (shell-quote-argument date))))
-        ;; Close picker and restore windows
-        (kill-buffer "*trakt-sync*")
-        (when trakt-sync--window-config
-          (set-window-configuration trakt-sync--window-config)
-          (setq trakt-sync--window-config nil))
-        ;; Report
-        (if (null result)
-            (message "WARNING: Logged to org but Trakt sync FAILED for %s — check *Messages*" title)
-          (message "Logged: %s%s — %s%s%s"
-                   title
-                   (if year (format " (%s)" year) "")
-                   date
-                   (if removed " (removed from watchlist)" "")
-                   (if (trakt-sync--run-after-log) ", Letterboxd queued" "")))))))
+         (done (trakt-sync-log-movie movie date))
+         (title (alist-get 'title done))
+         (year (alist-get 'year done)))
+    ;; Close picker and restore windows
+    (kill-buffer "*trakt-sync*")
+    (when trakt-sync--window-config
+      (set-window-configuration trakt-sync--window-config)
+      (setq trakt-sync--window-config nil))
+    ;; Report
+    (if (not (alist-get 'trakt done))
+        (message "WARNING: Logged to org but Trakt sync FAILED for %s — check *Messages*" title)
+      (message "Logged: %s%s — %s%s%s"
+               title
+               (if (and year (not (eq year :null))) (format " (%s)" year) "")
+               date
+               (if (alist-get 'removed done) " (removed from watchlist)" "")
+               (if (alist-get 'letterboxd done) ", Letterboxd queued" "")))))
 
 (defun trakt-sync--run-after-log ()
   "Start `trakt-sync-after-log-command' in the background.
@@ -706,6 +735,93 @@ Searches Trakt, shows the picker, prompts for date, then:
         (setq trakt-sync--current entry
               trakt-sync--unmatched (list entry))
         (trakt-sync--render entry results 1 1)))))
+
+;;; --- Remote (Casa) ---
+;; Casa's "Log a movie" screen reaches this through movie-log-gate.sh, the
+;; forced command of its own ssh key: the gate writes the request to a file
+;; and calls `trakt-sync-remote' with the verb, that file and a file for the
+;; answer.  Nothing from the request is ever evaluated.
+
+(defun trakt-sync--remote-date (iso)
+  "\"YYYY-MM-DD\" ISO as the \"MM/DD/YY\" `log-watched' writes; error otherwise."
+  (unless (and (stringp iso) (string-match "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\)\\'" iso))
+    (error "Bad date"))
+  (format "%s/%s/%s" (match-string 2 iso) (match-string 3 iso)
+          (substring (match-string 1 iso) 2)))
+
+(defun trakt-sync--remote-movie (movie)
+  "MOVIE from a request, reduced to what `trakt-sync-log-movie' reads."
+  (let ((title (alist-get 'title movie))
+        (ids (alist-get 'ids movie)))
+    (unless (and (stringp title) (not (string-empty-p (string-trim title)))
+                 (not (string-match-p "[\n\r]" title)))
+      (error "Bad title"))
+    (unless (and (consp ids) (integerp (alist-get 'trakt ids)))
+      (error "No Trakt id"))
+    `((title . ,(string-trim title))
+      (year . ,(let ((y (alist-get 'year movie))) (and (integerp y) y)))
+      (ids . ,(cl-remove-if-not
+               (lambda (pair) (and (memq (car pair) '(trakt slug imdb tmdb))
+                                   (or (integerp (cdr pair)) (stringp (cdr pair)))))
+               ids))
+      (slug . ,(let ((s (alist-get 'slug movie))) (and (stringp s) s)))
+      (poster . ,(let ((p (alist-get 'poster movie))) (and (stringp p) p)))
+      (overview . ,(let ((o (alist-get 'overview movie))) (and (stringp o) o))))))
+
+(defun trakt-sync--remote-answer (verb request)
+  "The answer alist for VERB with REQUEST (an alist)."
+  (pcase verb
+    ("search"
+     (let ((query (alist-get 'query request)))
+       (unless (and (stringp query) (not (string-empty-p (string-trim query))))
+         (error "Nothing to search for"))
+       (let* ((default-directory trakt-sync-script-dir)
+              (raw (shell-command-to-string
+                    (string-join (list trakt-sync-python "sync_emacs.py" "search"
+                                       (shell-quote-argument (string-trim query)))
+                                 " "))))
+         ;; Kept as Trakt gave it; Casa cleans it.  Not JSON = the search failed.
+         (let ((results (condition-case nil
+                            (json-parse-string raw :object-type 'alist :array-type 'array
+                                               :null-object nil :false-object nil)
+                          (error (error "Trakt search failed")))))
+           `((results . ,results))))))
+    ("watchlist"
+     `((titles . ,(vconcat (trakt-sync--watchlist-titles)))))
+    ("log"
+     (let* ((movie (trakt-sync--remote-movie (alist-get 'movie request)))
+            (day (trakt-sync--remote-date (alist-get 'date request)))
+            (line (trakt-sync--org-line movie day)))
+       (cond
+        ((trakt-sync--already-logged-p line)
+         `((already . t) (line . ,line)))
+        ((alist-get 'dry request)
+         `((dry . t) (line . ,line)
+           (on_watchlist . ,(and (member (downcase (alist-get 'title movie))
+                                         (mapcar (lambda (raw)
+                                                   (downcase (string-trim (replace-regexp-in-string "\\s-*(\\([0-9]\\{4\\}\\))\\s-*$" "" raw))))
+                                                 (trakt-sync--watchlist-titles)))
+                                 t))))
+        (t (trakt-sync-log-movie movie day)))))
+    (_ (error "Unknown verb"))))
+
+(defun trakt-sync-remote (verb in out)
+  "Answer Casa's VERB with the JSON request in file IN, writing JSON to file OUT.
+VERB is \"search\", \"watchlist\" or \"log\".  A failure is written as
+{\"error\": message}.  Return t."
+  (let ((answer
+         (condition-case err
+             (let ((request (with-temp-buffer
+                              (insert-file-contents in)
+                              (if (= (buffer-size) 0) nil
+                                (json-parse-buffer :object-type 'alist :array-type 'list
+                                                   :null-object nil :false-object nil)))))
+               (trakt-sync--remote-answer verb request))
+           (error `((error . ,(error-message-string err)))))))
+    ;; nil is written as null; Casa reads null as no.
+    (with-temp-file out
+      (insert (json-encode answer)))
+    t))
 
 ;;; --- Entry point ---
 
