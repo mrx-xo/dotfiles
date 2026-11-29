@@ -67,7 +67,7 @@
 # Kiosk claims (ONAR YouTube kiosks; holder = the machine asking):
 #   monitor-mode.sh claim romulus|remus <holder> pollux|nemesis   # ok <prev> | busy <holder>
 #   monitor-mode.sh release romulus|remus <holder>                # restored <m> | left <m>
-#   monitor-mode.sh json            # {"romulus":{"machine":..,"claimedBy":..},..}
+#   monitor-mode.sh json            # {"romulus":{"machine":..,"claimedBy":..,"dark":bool},..,"facing":"normal|flipped"}
 # Every switching action takes a lock ($STATE_DIR/lock.d), so ONAR, AIDOS
 # and the macro pad take turns instead of half-switching a Dell.
 #
@@ -614,14 +614,15 @@ release_display() {  # release_display <display> <holder>
 }
 
 status_json() {
-  local d sep=""
+  local d sep="" dark
   printf '{'
   for d in romulus remus lupa; do
-    printf '%s"%s":{"machine":"%s","claimedBy":"%s"}' "$sep" "$d" \
-      "$(current_machine "$d")" "$(claim_get "$d" holder)"
+    if [ -e "$STATE_DIR/dark-$d" ]; then dark=true; else dark=false; fi
+    printf '%s"%s":{"machine":"%s","claimedBy":"%s","dark":%s}' "$sep" "$d" \
+      "$(current_machine "$d")" "$(claim_get "$d" holder)" "$dark"
     sep=","
   done
-  printf '}\n'
+  printf ',"facing":"%s"}\n' "$(facing)"
 }
 
 # KOMAX grammar: screen, then machine. A screen press arms; a machine press
