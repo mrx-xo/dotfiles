@@ -209,7 +209,9 @@ class FakeDesk(unittest.TestCase):
             exe = bindir / name
             exe.write_text("#!/bin/bash\n" + body + "\n")
             exe.chmod(0o755)
+        # The suite's fake desk has the POLLUX cable in LUPA's HDMI1 (17).
         self.env = dict(os.environ, HOME=self.tmp.name, MONITOR_MODE_LOCK_TRIES="2",
+                        LUPA_POLLUX_INPUT="17", LUPA_WORK_INPUT="18",
                         PATH=str(bindir) + ":/usr/bin:/bin")
 
     def tearDown(self):
@@ -309,6 +311,15 @@ class LupaSerialTest(FakeDesk):
         r = self.run_mm("solo", "remus")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.visible(), {REMUS})
+
+
+class LupaSocketTest(FakeDesk):
+    def test_the_cable_sockets_can_be_swapped(self):
+        self.env.update(LUPA_POLLUX_INPUT="18", LUPA_WORK_INPUT="17")
+        (self.home / f"input-{LUPA}").write_text("17\n")   # showing the work laptop
+        r = self.run_mm("lupa", "pollux")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.home / f"input-{LUPA}").read_text().strip(), "18")
 
 
 class TiberTest(FakeDesk):

@@ -102,7 +102,8 @@
 # raw 16-bit VCP value (Dell: 0x11xx), so only the low byte is the input.
 #
 # S2719DGF VCP 60 input values: DP=15, HDMI1(1.4)=17, HDMI2(2.0)=18
-# LUPA (S2725HS): HDMI1=17 -> POLLUX, HDMI2=18 -> work. No NEMESIS cable.
+# LUPA (S2725HS): HDMI1=17, HDMI2=18; which cable sits in which socket is
+# LUPA_POLLUX_INPUT / LUPA_WORK_INPUT below. No NEMESIS cable.
 
 set -euo pipefail
 
@@ -119,6 +120,12 @@ LUPA="05184272-2EE1-4B51-9DF5-9F7E1B60D44B"     # portrait, POLLUX/work (fallbac
 # UUID per port. A stale UUID makes every LUPA step a silent no-op (solo left
 # it lit, 2026-11-29), so look it up by its serial, which never changes.
 LUPA_SERIAL="4977H34"
+# Which of LUPA's HDMI sockets each cable is in. Swapped 2026-11-29: after a
+# replug the POLLUX cable sat in HDMI2, and "LUPA to POLLUX" selected an
+# empty socket (no signal while macOS still listed the display). If LUPA
+# goes dark on a POLLUX preset, the cables moved again: swap these two.
+LUPA_POLLUX_INPUT="${LUPA_POLLUX_INPUT:-18}"
+LUPA_WORK_INPUT="${LUPA_WORK_INPUT:-17}"
 resolve_lupa() {  # run once by the dispatcher, for commands that touch displays
   local u
   u=$(betterdisplaycli get --identifiers 2>/dev/null \
@@ -187,8 +194,8 @@ uuid_for() {
 input_for() {  # input_for <machine> <display>: LUPA's HDMI mapping is reversed
   if [ "${2:-}" = lupa ]; then
     case "$1" in
-      pollux) echo 17 ;;
-      work)   echo 18 ;;
+      pollux) echo "$LUPA_POLLUX_INPUT" ;;
+      work)   echo "$LUPA_WORK_INPUT" ;;
       *) echo "unsupported machine for lupa: $1 (want pollux|work)" >&2; return 1 ;;
     esac
     return 0
@@ -541,7 +548,7 @@ current_machine() {  # current_machine <romulus|remus|lupa> -> pollux|nemesis|wo
   if [ "$1" != remus ] && val=$(ddc_get_input "$1"); then
     if [ "$1" = lupa ]; then
       case "$val" in
-        17) echo pollux ;; 18) echo work ;;
+        "$LUPA_POLLUX_INPUT") echo pollux ;; "$LUPA_WORK_INPUT") echo work ;;
         *) cat "$STATE_DIR/$1" 2>/dev/null || echo pollux ;;
       esac
     else
