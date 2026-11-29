@@ -566,7 +566,8 @@ No Jellyfin credentials or movie identifiers enter this transport.
 and expired request refusal without touching a desktop. `-Mode Check` reports
 window presence/fullscreen/foreground from an interactive desktop and makes no
 window changes. It cannot inspect the logged-in desktop from an SSH session.
-Installation and real startup/focus acceptance are pending. Private deployment,
+Installation, closed-player startup, windowed-to-fullscreen recovery and
+foreground acceptance passed on November 28, 2026. Private deployment,
 PC identity, playback authorization and rollback are owned by the home-lab
 Casa runbook, not this public repository. Do not publish local unrelated main
 commits merely to ship these scoped files.
