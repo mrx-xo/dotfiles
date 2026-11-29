@@ -7727,9 +7727,10 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
 
   ;; Add dev environment keybindings to projectile-command-map
   (with-eval-after-load 'projectile
-    (define-key projectile-command-map (kbd "C-d") #'mr-x/spawn-dev-environment)
-    (define-key projectile-command-map (kbd "C-r") #'mr-x/restart-dev-environment)
-    (define-key projectile-command-map (kbd "C-R") #'mr-x/clear-and-restart-dev-environment)
+    ;; In ~/home-lab these run Casa's dev server; anywhere else, rec's.
+    (define-key projectile-command-map (kbd "C-d") #'mr-x/spawn-project-dev)
+    (define-key projectile-command-map (kbd "C-r") #'mr-x/restart-project-dev)
+    (define-key projectile-command-map (kbd "C-R") #'mr-x/clear-and-restart-project-dev)
     ;; Load project-dashboard
     (require 'project-dashboard)
     ;; `a' in a dashboard (and the Embark `a' action) asks for a launch
@@ -7952,6 +7953,66 @@ Starts the live-server first if nothing is listening yet."
   :mode ("\\.pdf\\'" . pdf-view-mode)
   :config
   (pdf-tools-install)
+  ;; Casa (home-lab): one vterm, because services/casa/dev.sh runs the fake
+  ;; backend and Vite together on Marcos's reserved ports 5173/8774 (it stops
+  ;; an agent's copy squatting on them).
+  (defconst mr-x/casa-dev-root "~/home-lab/")
+  (defconst mr-x/casa-dev-buffer "*casa: dev*")
+  (defconst mr-x/casa-dev-command "services/casa/dev.sh")
+
+  (defun mr-x/casa-project-p ()
+    "Non-nil when the current project is the home-lab checkout."
+    (let ((root (ignore-errors (projectile-project-root))))
+      (and root (string= (file-truename root) (file-truename mr-x/casa-dev-root)))))
+
+  (defun mr-x/spawn-casa-dev ()
+    "Spawn a frame 'Dev: casa' with a vterm running Casa's dev server."
+    (interactive)
+    (when (get-buffer mr-x/casa-dev-buffer)
+      (let ((kill-buffer-query-functions nil)) (kill-buffer mr-x/casa-dev-buffer)))
+    (let ((frame (make-frame '((name . "Dev: casa")))))
+      (select-frame-set-input-focus frame)
+      (let ((default-directory mr-x/casa-dev-root))
+        (multi-vterm)
+        (rename-buffer mr-x/casa-dev-buffer)
+        (delete-other-windows)
+        (vterm-send-string mr-x/casa-dev-command)
+        (vterm-send-return))
+      (message "Casa dev: http://localhost:5173/")))
+
+  (defun mr-x/restart-casa-dev (&optional clear)
+    "Stop Casa's dev server with C-c and start it again; CLEAR the screen first if non-nil."
+    (interactive)
+    (let ((buf (get-buffer mr-x/casa-dev-buffer)))
+      (if (not buf)
+          (mr-x/spawn-casa-dev)
+        (with-current-buffer buf
+          (vterm-send-C-c)
+          ;; dev.sh's trap needs a moment to stop both halves and free the ports.
+          (run-at-time "1 sec" nil
+            (lambda (b)
+              (with-current-buffer b
+                (when clear (vterm-send-string "clear") (vterm-send-return))
+                (vterm-send-string mr-x/casa-dev-command)
+                (vterm-send-return)))
+            buf))
+        (message "Restarting Casa dev"))))
+
+  (defun mr-x/spawn-project-dev ()
+    "Casa's dev server in home-lab, else the rec dev environment."
+    (interactive)
+    (if (mr-x/casa-project-p) (mr-x/spawn-casa-dev) (mr-x/spawn-dev-environment)))
+
+  (defun mr-x/restart-project-dev ()
+    "Restart Casa's dev server in home-lab, else rec's."
+    (interactive)
+    (if (mr-x/casa-project-p) (mr-x/restart-casa-dev) (mr-x/restart-dev-environment)))
+
+  (defun mr-x/clear-and-restart-project-dev ()
+    "Clear and restart Casa's dev server in home-lab, else rec's."
+    (interactive)
+    (if (mr-x/casa-project-p) (mr-x/restart-casa-dev t) (mr-x/clear-and-restart-dev-environment)))
+
   (evil-define-key 'normal pdf-view-mode-map (kbd "SPC") nil)  ;; compiles the epdfinfo server
   ;; Auto-refresh PDF buffers when the file changes on disk (e.g. after LaTeX recompile)
   (add-hook 'pdf-view-mode-hook #'auto-revert-mode))
