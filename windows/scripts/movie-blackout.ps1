@@ -1,5 +1,5 @@
 # Run in the interactive desktop via the mon-movie-* tasks, never directly over SSH.
-param([ValidateSet('toggle','off','check')][string]$Action = 'toggle')
+param([ValidateSet('toggle','off','check','left','right')][string]$Action = 'toggle')
 $ErrorActionPreference = 'Stop'
 $state = Join-Path $env:LOCALAPPDATA 'MovieBlackout'
 New-Item -ItemType Directory -Force $state | Out-Null

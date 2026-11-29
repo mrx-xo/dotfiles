@@ -524,7 +524,14 @@ Setup reuses `mon-assert`'s interactive principal and only registers tasks. Star
 `monitor-mode.sh movie toggle` and `monitor-mode.sh movie off` through its
 restricted monitor gate. No new keyboard binding is installed.
 
-The three tasks require `movie-blackout.ps1`, `movie-blackout.cs` and
+`mon-movie-left` and `mon-movie-right` cover the leftmost or rightmost display
+with the same black overlay, with no Jellyfin window involved and no check for
+one. A named cover replaces any overlay already up (a second `toggle` only
+dismisses). It closes on click, on `mon-movie-off`, or when the display layout
+changes. Tasks registered before these two existed need `setup-movie-blackout.ps1`
+run once more from an interactive PowerShell session to register them.
+
+The tasks require `movie-blackout.ps1`, `movie-blackout.cs` and
 `run-hidden.vbs` to remain together. Logs are under
 `%LOCALAPPDATA%\MovieBlackout`: `error.log`, `status.txt` and `check.txt`.
 Check timestamps; these files describe the last invocation, not live status
@@ -539,7 +546,7 @@ Run policy and concurrency tests without touching the desktop:
 ```
 
 Rollback: run the off task first, then unregister only `mon-movie-toggle`,
-`mon-movie-off`, and `mon-movie-check`. Remove the matching Casa/HA controls in
+`mon-movie-off`, `mon-movie-check`, `mon-movie-left` and `mon-movie-right`. Remove the matching Casa/HA controls in
 their own repository. Physical acceptance of the permanent helper remains
 pending; its compilation, policy and concurrent stop delivery are tested.
 

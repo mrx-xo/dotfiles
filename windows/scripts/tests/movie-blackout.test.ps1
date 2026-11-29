@@ -33,6 +33,25 @@ namespace MovieBlackoutTests {
     if(absent!=null) throw new System.Exception("Idle restore created overlay");
    }
   }
+  public static void Named(string directory) {
+   var control = new MovieBlackout.Coordinator("Local\\MovieBlackoutTest-"+System.Guid.NewGuid().ToString("N"), directory);
+   using(var first=control.Begin("left")) {
+    if(first==null) throw new System.Exception("Named cover with no owner must own overlay");
+   }
+   var live=control.Begin("toggle");
+   MovieBlackout.Session replacement=null; System.Exception error=null;
+   var t=new System.Threading.Thread(delegate() {
+    try { replacement=control.Begin("right"); } catch(System.Exception ex) { error=ex; }
+   });
+   t.Start();
+   bool signalled=live.Stop.WaitOne(3000);
+   live.Dispose();
+   t.Join();
+   if(!signalled) throw new System.Exception("Named cover did not signal the live owner");
+   if(error!=null) throw error;
+   if(replacement==null) throw new System.Exception("Named cover must replace the live owner, not dismiss");
+   replacement.Dispose();
+  }
  }
 }
 '@
@@ -60,6 +79,16 @@ Equal ([MovieBlackout.Policy]::Keep(@($a,$b),@($a,(Screen 'b' -2560)),@($p),[Int
 Equal ([MovieBlackout.Policy]::Keep(@($a,$b),@($a,$b),@(),[IntPtr]42,'b')) $false 'closed or minimized player restores'
 Equal ([MovieBlackout.Policy]::Keep(@($a,$b),@($a,$b),@((Player 'a' 0)),[IntPtr]42,'b')) $false 'moving movie restores'
 Equal ([MovieBlackout.Policy]::Keep(@($a,$b),@($a,$b),@($p),[IntPtr]99,'b')) $false 'replacement window restores'
+$l=Screen 'l' 0; $r=Screen 'r' 2560
+Equal ([MovieBlackout.Policy]::Named(@($r,$l),'left').Name) 'l' 'left picks smallest X'
+Equal ([MovieBlackout.Policy]::Named(@($l,$r),'right').Name) 'r' 'right picks largest X'
+Equal ([MovieBlackout.Policy]::Named(@($a),'left').Name) 'a' 'one screen, left'
+Equal ([MovieBlackout.Policy]::Named(@($a),'right').Name) 'a' 'one screen, right'
+try { [MovieBlackout.Policy]::Named(@(),'left') | Out-Null; throw 'no throw' }
+catch { if ($_.Exception.GetBaseException().Message -ne 'No display to cover.') { throw "empty: $_" } ; Write-Output 'PASS no display to cover' }
+Equal ([MovieBlackout.Policy]::KeepNamed(@($a,$b),@($b,$a))) $true 'named: order irrelevant'
+Equal ([MovieBlackout.Policy]::KeepNamed(@($a,$b),@($a,(Screen 'b' -2560)))) $false 'named: bound change'
+Equal ([MovieBlackout.Policy]::KeepNamed(@($a,$b),@($a))) $false 'named: screen gone'
 $name='Local\MovieBlackoutTest-'+[Guid]::NewGuid().ToString('N')
 Equal ([MovieBlackout.Controller]::RequestStop($name,0)) $false 'off without owner is harmless'
 $event=New-Object Threading.EventWaitHandle($false,[Threading.EventResetMode]::ManualReset,$name)
@@ -74,3 +103,8 @@ New-Item -ItemType Directory $dir | Out-Null
 try { [MovieBlackoutTests.Races]::Run($dir) }
 finally { Remove-Item $dir -Recurse -Force }
 Write-Output 'PASS concurrent toggle/off ownership and stop delivery'
+$dir=Join-Path $env:TEMP ('movie-blackout-test-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $dir | Out-Null
+try { [MovieBlackoutTests.Races]::Named($dir) }
+finally { Remove-Item $dir -Recurse -Force }
+Write-Output 'PASS named cover replaces a live owner'

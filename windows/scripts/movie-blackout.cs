@@ -37,6 +37,20 @@ namespace MovieBlackout {
                 throw new InvalidOperationException("Move Jellyfin fully onto one display first.");
             return target;
         }
+        // The screen at the far left or far right of the desktop; no player involved.
+        public static DisplayInfo Named(DisplayInfo[] screens, string side) {
+            if (screens.Length == 0) throw new InvalidOperationException("No display to cover.");
+            DisplayInfo pick = screens[0];
+            foreach (DisplayInfo s in screens)
+                if (side == "left" ? s.Bounds.X < pick.Bounds.X : s.Bounds.X > pick.Bounds.X) pick = s;
+            return pick;
+        }
+        public static bool KeepNamed(DisplayInfo[] initial, DisplayInfo[] current) {
+            if (initial.Length != current.Length) return false;
+            foreach (DisplayInfo before in initial)
+                if (!Array.Exists(current, s => s.Name == before.Name && s.Bounds == before.Bounds)) return false;
+            return true;
+        }
         public static bool Keep(DisplayInfo[] initial, DisplayInfo[] current,
                                 PlayerInfo[] players, IntPtr handle, string movieScreen) {
             if (initial.Length != current.Length) return false;
@@ -103,7 +117,8 @@ namespace MovieBlackout {
             timer.Tick += delegate {
                 try {
                     if (stop.WaitOne(0) || File.Exists(Path.Combine(directory, "stop")) ||
-                        !Policy.Keep(initial, Desktop.Displays(), Desktop.Players(), player.Handle, player.Screen)) Close();
+                        !(player == null ? Policy.KeepNamed(initial, Desktop.Displays())
+                            : Policy.Keep(initial, Desktop.Displays(), Desktop.Players(), player.Handle, player.Screen))) Close();
                 } catch { Close(); } // losing desktop access must never leave a cover behind
             };
             Shown += delegate {
@@ -128,7 +143,8 @@ namespace MovieBlackout {
             catch (AbandonedMutexException) { }
         }
         public Session Begin(string action) {
-            if (action != "toggle" && action != "off") throw new ArgumentException("Unknown action.");
+            if (action != "toggle" && action != "off" && action != "left" && action != "right") throw new ArgumentException("Unknown action.");
+            if (action == "left" || action == "right") return BeginNamed();
             using (var commands = new Mutex(false, prefix + "Commands")) {
                 Enter(commands);
                 try {
@@ -163,6 +179,33 @@ namespace MovieBlackout {
                 } finally { commands.ReleaseMutex(); }
             }
         }
+        // A named cover replaces any live overlay. The command lock is dropped
+        // between tries because the old owner needs it to release ownership.
+        Session BeginNamed() {
+            var owner = new Mutex(false, prefix + "Owner");
+            var clock = Stopwatch.StartNew();
+            try {
+                do {
+                    using (var commands = new Mutex(false, prefix + "Commands")) {
+                        Enter(commands);
+                        try {
+                            bool acquired;
+                            try { acquired = owner.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
+                            if (acquired) {
+                                try {
+                                    File.Delete(Path.Combine(directory, "stop"));
+                                    var signal = new EventWaitHandle(false, EventResetMode.ManualReset, prefix + "Stop");
+                                    return new Session(prefix, owner, signal);
+                                } catch { owner.ReleaseMutex(); throw; }
+                            }
+                            Controller.RequestStop(prefix + "Stop", 0);
+                        } finally { commands.ReleaseMutex(); }
+                    }
+                    Thread.Sleep(25);
+                } while (clock.ElapsedMilliseconds < 2000);
+                throw new TimeoutException("The previous overlay did not release in time.");
+            } catch { owner.Dispose(); throw; }
+        }
     }
     public sealed class Session : IDisposable {
         readonly string prefix;
@@ -188,7 +231,7 @@ namespace MovieBlackout {
             } while (true);
         }
         public static void Execute(string action, string directory) {
-            if (action != "toggle" && action != "off" && action != "check") throw new ArgumentException("Unknown action.");
+            if (action != "toggle" && action != "off" && action != "check" && action != "left" && action != "right") throw new ArgumentException("Unknown action.");
             Directory.CreateDirectory(directory);
             if (action == "check") {
                 Desktop.SetProcessDPIAware();
@@ -202,10 +245,11 @@ namespace MovieBlackout {
                 try {
                     Desktop.SetProcessDPIAware();
                     var screens = Desktop.Displays();
-                    var players = Desktop.Players();
-                    var target = Policy.Target(screens, players);
+                    bool named = action == "left" || action == "right";
+                    PlayerInfo[] players = named ? null : Desktop.Players();
+                    var target = named ? Policy.Named(screens, action) : Policy.Target(screens, players);
                     if (session.Stop.WaitOne(0)) return;
-                    using (var overlay = new Overlay(target, screens, players[0], session.Stop, directory)) Application.Run(overlay);
+                    using (var overlay = new Overlay(target, screens, named ? null : players[0], session.Stop, directory)) Application.Run(overlay);
                 } finally { File.WriteAllText(Path.Combine(directory, "status.txt"), "closed"); }
             }
         }
