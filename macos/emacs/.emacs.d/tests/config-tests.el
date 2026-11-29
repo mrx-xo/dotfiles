@@ -2821,6 +2821,54 @@ Together these hid 106 lines of roaming/notes/homelab.org."
     (should (equal seen '(always never never refused refused)))
     (should (eq org-caldav-resume-aborted 'ask))))
 
+(ert-deftest config-test-arca-caldav-nudge-deletes-only-named-headings ()
+  "A nudged sync answers org-caldav's delete question by the heading's ID."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* TODO Gone\n:PROPERTIES:\n:ID: AB-12\n:END:\n")
+    (goto-char (point-min))
+    (let ((mr-x/arca-caldav--remove-ids '("ab-12")))
+      (should (eq t (mr-x/arca-caldav--answer-prompt "Delete this entry locally? ")))
+      ;; Any other question is still refused, as on the plain idle sync.
+      (should-error (mr-x/arca-caldav--answer-prompt "Last sync seems to have been aborted. Resume? ")))
+    (let ((mr-x/arca-caldav--remove-ids '("OTHER")))
+      (should-not (mr-x/arca-caldav--answer-prompt "Delete this entry locally? ")))
+    (let ((mr-x/arca-caldav--remove-ids nil))
+      (should-error (mr-x/arca-caldav--answer-prompt "Delete this entry locally? ")))))
+
+(ert-deftest config-test-arca-caldav-nudge-syncs-once-with-the-collected-ids ()
+  "Several nudges make one idle timer; its sync may delete exactly their IDs."
+  (let ((mr-x/arca-caldav-nudge-ids nil) (mr-x/arca-caldav-nudge-timer nil)
+        (timers 0) (seen 'unset) (mode nil))
+    (cl-letf (((symbol-function 'mr-x/arca-caldav-on-sync-machine-p) (lambda () t))
+              ((symbol-function 'run-with-idle-timer)
+               (lambda (secs repeat fn &rest _)
+                 (should (equal (list secs repeat fn) (list 1 nil #'mr-x/arca-caldav-nudged-sync)))
+                 (setq timers (1+ timers))
+                 (timer-create)))
+              ((symbol-function 'mr-x/arca-caldav--refresh-buffers) #'ignore)
+              ((symbol-function 'mr-x/arca-caldav-sync)
+               (lambda (&rest _) (setq seen mr-x/arca-caldav--remove-ids
+                                       mode org-caldav-delete-org-entries))))
+      (should (mr-x/arca-caldav-nudge '("A")))
+      (should (mr-x/arca-caldav-nudge '("B" "A")))
+      (should (mr-x/arca-caldav-nudge))
+      (should (= timers 1))
+      (mr-x/arca-caldav-nudged-sync)
+      (should (equal (sort (copy-sequence seen) #'string<) '("A" "B")))
+      (should (eq mode 'ask))
+      (should-not mr-x/arca-caldav-nudge-ids)
+      (should-not mr-x/arca-caldav-nudge-timer)
+      ;; With nothing to remove, deletions stay off, as on the idle sync.
+      (mr-x/arca-caldav-nudge)
+      (mr-x/arca-caldav-nudged-sync)
+      (should (eq mode 'never))
+      (should-not seen))
+    ;; Off the sync machine a nudge does nothing.
+    (cl-letf (((symbol-function 'mr-x/arca-caldav-on-sync-machine-p) (lambda () nil)))
+      (should-not (mr-x/arca-caldav-nudge '("A")))
+      (should-not mr-x/arca-caldav-nudge-ids))))
+
 (ert-deftest config-test-arca-caldav-idle-sync-skips-on-conflict ()
   "Unsaved edits in a file changed on disk skip the idle sync."
   (let ((called nil))

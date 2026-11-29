@@ -2280,6 +2280,21 @@ left alone."
     "Signal an error instead of prompting; ARGS are the prompt's arguments."
     (error "org-caldav idle sync refused to prompt: %S" (car args)))
 
+  (defvar mr-x/arca-caldav--remove-ids nil
+    "Org IDs the running quiet sync may delete from Org without asking.
+Bound by `mr-x/arca-caldav-nudged-sync'; nil on the plain idle sync.")
+
+  (defun mr-x/arca-caldav--answer-prompt (prompt &rest args)
+    "Answer org-caldav's delete question for a named heading; refuse the rest.
+org-caldav asks \"Delete this entry locally?\" with point on the entry. The
+answer is yes only when that entry's ID is in
+`mr-x/arca-caldav--remove-ids' (a task Casa removed), no for any other
+entry, and every other PROMPT with ARGS is an error, as before."
+    (if (and mr-x/arca-caldav--remove-ids (stringp prompt)
+             (string-prefix-p "Delete this entry locally" prompt))
+        (and (member-ignore-case (or (org-id-get) "") mr-x/arca-caldav--remove-ids) t)
+      (apply #'mr-x/arca-caldav--refuse-prompt prompt args)))
+
   (defun mr-x/arca-caldav-idle-sync ()
     "Sync with ARCA from the idle timer, never prompting."
     (require 'org-caldav)
@@ -2288,15 +2303,57 @@ left alone."
           (message "org-caldav: idle sync skipped, unsaved edits in a file changed on disk: %s"
                    (mapconcat #'abbreviate-file-name conflicts ", "))
         (let ((org-caldav-resume-aborted 'always)
-              (org-caldav-delete-org-entries 'never)
+              (org-caldav-delete-org-entries (if mr-x/arca-caldav--remove-ids 'ask 'never))
               (org-caldav-delete-calendar-entries 'never))
-          (cl-letf (((symbol-function 'y-or-n-p) #'mr-x/arca-caldav--refuse-prompt)
+          (cl-letf (((symbol-function 'y-or-n-p) #'mr-x/arca-caldav--answer-prompt)
                     ((symbol-function 'yes-or-no-p) #'mr-x/arca-caldav--refuse-prompt)
                     ((symbol-function 'ask-user-about-supersession-threat)
                      #'mr-x/arca-caldav--refuse-prompt)
                     ((symbol-function 'ask-user-about-lock)
                      #'mr-x/arca-caldav--refuse-prompt))
             (mr-x/arca-caldav-sync))))))
+
+  ;; A change made in Casa should reach Org at once, not at the next long
+  ;; idle. Casa asks host-agent, which calls `mr-x/arca-caldav-nudge'; the
+  ;; sync then runs at the next short pause, so it never lands mid-keystroke
+  ;; (it holds Emacs for about two seconds). Tasks Casa removed are named, and
+  ;; only those headings are deleted without the question a manual sync asks.
+  (defvar mr-x/arca-caldav-nudge-ids nil
+    "Org IDs removed in Casa, waiting for the nudged sync to delete them.")
+
+  (defvar mr-x/arca-caldav-nudge-timer nil
+    "One-shot idle timer for the nudged sync, or nil.")
+
+  (defcustom mr-x/arca-caldav-nudge-idle-seconds 1
+    "Seconds of idle time before a nudged sync with ARCA runs."
+    :type 'number)
+
+  (defun mr-x/arca-caldav-nudged-sync ()
+    "Sync now, quietly, deleting the headings named by earlier nudges."
+    (setq mr-x/arca-caldav-nudge-timer nil)
+    (let ((ids mr-x/arca-caldav-nudge-ids))
+      (setq mr-x/arca-caldav-nudge-ids nil)
+      (condition-case err
+          ;; org-caldav visits an entry it may delete; keep the windows.
+          (save-window-excursion
+            (let ((mr-x/arca-caldav--remove-ids ids))
+              (mr-x/arca-caldav-idle-sync)))
+        (error (message "org-caldav nudged sync failed: %s"
+                        (error-message-string err))))))
+
+  (defun mr-x/arca-caldav-nudge (&optional remove-ids)
+    "Sync with ARCA at the next short pause; REMOVE-IDS may then be deleted.
+Called by host-agent when Casa changed a task. Returns t when a sync is
+arranged, nil on a machine that does not sync."
+    (when (mr-x/arca-caldav-on-sync-machine-p)
+      (dolist (id remove-ids)
+        (when (stringp id)
+          (cl-pushnew id mr-x/arca-caldav-nudge-ids :test #'string=)))
+      (unless (timerp mr-x/arca-caldav-nudge-timer)
+        (setq mr-x/arca-caldav-nudge-timer
+              (run-with-idle-timer mr-x/arca-caldav-nudge-idle-seconds nil
+                                   #'mr-x/arca-caldav-nudged-sync)))
+      t))
 
   (defvar mr-x/arca-caldav-timer nil
     "Idle timer that runs `mr-x/arca-caldav-sync', or nil.")
