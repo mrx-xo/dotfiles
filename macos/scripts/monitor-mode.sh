@@ -844,15 +844,22 @@ case "${1:-}" in
     maybe_restore
     ;;
   movie)
-    [ "$#" = 2 ] && { [ "$2" = toggle ] || [ "$2" = off ]; } || {
-      echo "usage: $(basename "$0") movie <toggle|off>" >&2; exit 1;
+    [ "$#" = 2 ] && { [ "$2" = toggle ] || [ "$2" = off ] || [ "$2" = launch ]; } || {
+      echo "usage: $(basename "$0") movie <toggle|off|launch>" >&2; exit 1;
     }
-    # Overlay only: no DDC, topology repair, wake or window restoration.
+    if [ "$2" = launch ]; then
+      # Fixed installed entry point: no movie ids, credentials or arbitrary commands.
+      movie_command='powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '\''& (Join-Path $env:LOCALAPPDATA "CasaPlayer/request.ps1")'\'''
+      movie_log="$STATE_DIR/movie-launch.log"
+    else
+      movie_command="MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$2"
+      movie_log="$STATE_DIR/movie.log"
+    fi
+    # Desktop task only: no DDC, topology repair or wake.
     if ! ssh -n -o ConnectTimeout=4 -o BatchMode=yes \
         -o ServerAliveInterval=5 -o ServerAliveCountMax=2 vengeance \
-        "MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$2" \
-        >"$STATE_DIR/movie.log" 2>&1; then
-      echo "Movie blackout request failed; see $STATE_DIR/movie.log" >&2
+        "$movie_command" >"$movie_log" 2>&1; then
+      echo "Movie blackout request failed; see $movie_log" >&2
       exit 1
     fi
     ;;

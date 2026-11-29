@@ -35,6 +35,8 @@ check "empty command is refused"                 "" 1 -
 
 check "movie toggle reaches monitor-mode" "movie toggle" 0 "monitor-mode.sh movie toggle"
 check "movie off reaches monitor-mode" "movie off" 0 "monitor-mode.sh movie off"
+check "movie launch reaches monitor-mode" "movie launch" 0 "monitor-mode.sh movie launch"
+check "movie launch injection refused" "movie launch; id" 1 -
 check "movie injection is refused" "movie toggle; id" 1 -
 check "movie extra argument is refused" "movie off extra" 1 -
 check "movie unknown action is refused" "movie on" 1 -

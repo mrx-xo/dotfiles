@@ -542,3 +542,31 @@ Rollback: run the off task first, then unregister only `mon-movie-toggle`,
 `mon-movie-off`, and `mon-movie-check`. Remove the matching Casa/HA controls in
 their own repository. Physical acceptance of the permanent helper remains
 pending; its compilation, policy and concurrent stop delivery are tested.
+
+
+## Casa player preparation
+
+`casa-player.ps1` and `casa-player.cs` prepare the existing Scoop-installed
+Jellyfin Media Player in an unlocked interactive desktop. They start it with
+`--fullscreen` when absent, restore its window when minimized, and send a
+targeted F11 only when native bounds/style show it is not fullscreen. A result
+requires verified fullscreen and foreground. They never stop a movie, switch
+monitor inputs or send global keyboard shortcuts.
+
+Copy those files, `setup-casa-player.ps1` and `run-hidden.vbs` into an immutable
+release directory. The setup script clones `mon-assert`'s interactive principal,
+registers `casa-player-launch` without running it, and installs
+`%LOCALAPPDATA%\CasaPlayer\request.ps1` pointing at that release. The Mac gate
+accepts the literal `movie launch`; the controller invokes that fixed request
+entry point. The SSH-side request waits for a nonce-matched result, expires
+after 30 seconds and revokes queued work. Errors return a failing exit status.
+No Jellyfin credentials or movie identifiers enter this transport.
+
+`tests/casa-player.test.ps1` compiles the helper and checks fullscreen geometry
+and expired request refusal without touching a desktop. `-Mode Check` reports
+window presence/fullscreen/foreground from an interactive desktop and makes no
+window changes. It cannot inspect the logged-in desktop from an SSH session.
+Installation and real startup/focus acceptance are pending. Private deployment,
+PC identity, playback authorization and rollback are owned by the home-lab
+Casa runbook, not this public repository. Do not publish local unrelated main
+commits merely to ship these scoped files.

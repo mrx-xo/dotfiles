@@ -771,6 +771,15 @@ class MovieBlackoutTest(unittest.TestCase):
             self.assertEqual(len(calls.splitlines()), 1, calls)
             self.assertTrue(calls.startswith("ssh "), calls)
 
+    def test_movie_launch_only_runs_fixed_request_and_propagates_failure(self):
+        for status in (0, 255):
+            result, calls = self.run_movie("launch", ssh_status=status)
+            self.assertEqual(result.returncode, 0 if status == 0 else 1)
+            self.assertEqual(len(calls.splitlines()), 1)
+            self.assertIn('CasaPlayer/request.ps1', calls)
+            self.assertIn("-Command '& (Join-Path $env:LOCALAPPDATA", calls)
+            self.assertNotIn('schtasks /run', calls)
+
     def test_movie_rejects_unknown_or_extra_arguments_without_side_effects(self):
         for args in ((), ("on",), ("off", "extra"), ("toggle; id",)):
             result, calls = self.run_movie(*args)
