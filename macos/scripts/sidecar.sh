@@ -9,7 +9,10 @@ HS="${HS_BIN:-/opt/homebrew/bin/hs}"
 WAIT="${SIDECAR_WAIT:-30}"
 
 hs_eval() {
-  "$HS" -c "if not sidecar then error('Sidecar is not configured in Hammerspoon') end; $1"
+  # stdin closed: hs reads it when it is not a terminal and waits for it to
+  # end, so a caller holding a pipe open (ssh without a tty, an agent's
+  # shell) hung every verb here, and monitor-mode.sh status with it.
+  "$HS" -c "if not sidecar then error('Sidecar is not configured in Hammerspoon') end; $1" </dev/null
 }
 
 settle() {  # poll lastResult until the task finishes; exit 1 with its text on failure

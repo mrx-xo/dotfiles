@@ -9,6 +9,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/hs" <<'STUB'
 #!/usr/bin/env bash
 echo "hs $*" >> "$HOME/calls.log"
+[ /dev/stdin -ef /dev/null ] || echo "hs was handed an open stdin" >> "$HOME/stdin.log"
 case "$*" in
   *lastResult*)
     n=$(cat "$HOME/polls" 2>/dev/null || echo 0); echo $((n+1)) > "$HOME/polls"
@@ -41,4 +42,17 @@ check "disconnect waits and exits 0 on disconnected" 0
 
 run status
 check "status is a plain print" 0
+# hs reads its stdin when that is not a terminal and waits for it to close,
+# so a caller holding a pipe open (ssh without a tty, an agent's shell) hung
+# `sidecar status` and with it `monitor-mode.sh status` (2026-11-29).
+rm -f "$T/stdin.log"
+for verb in status hold release remote connect; do
+  echo connected > "$T/hs-final"
+  rm -f "$T/calls.log" "$T/polls"
+  sleep_pid=""
+  HOME="$T" PATH="$T/bin:/usr/bin:/bin" HS_BIN="$T/bin/hs" bash "$SCRIPT" "$verb" < <(/bin/sleep 2) > "$T/out" 2>&1
+done
+[ ! -e "$T/stdin.log" ] && echo "PASS: hs never inherits the caller's stdin" || { echo "FAIL: hs inherited an open stdin"; fail=1; }
+
+
 exit $fail
