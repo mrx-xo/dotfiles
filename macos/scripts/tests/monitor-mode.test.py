@@ -848,12 +848,12 @@ class LupaVoiceGateTest(FakeDesk):
         gate = SCRIPT.with_name("mon-voice-gate.sh")
         blackouts = ["blackout romulus", "blackout remus", "blackout lupa", "blackout off"]
         for command in ["lupa pollux", "lupa work", "lupa nemesis", "lupa work; id",
-                        "blackout tiber", *blackouts]:
+                        "blackout tiber", "json", *blackouts]:
             with self.subTest(command=command):
                 env = dict(self.env, SSH_ORIGINAL_COMMAND=command)
                 r = subprocess.run(["/bin/bash", str(gate)], env=env,
                                    capture_output=True, text=True, timeout=5)
-                allowed = command in ["lupa pollux", "lupa work", *blackouts]
+                allowed = command in ["lupa pollux", "lupa work", "json", *blackouts]
                 self.assertEqual(r.returncode, 0 if allowed else 1, r.stderr)
                 if allowed:
                     self.assertEqual(r.stdout.strip(), command)
@@ -877,7 +877,9 @@ class BlackoutTest(FakeDesk):
             # open writes $HOME/open-token where the URL handler would
             "open": 'echo "open $*" >> "$HOME/calls.log"\n[ -e "$HOME/open-fail" ] && exit 1\n'
                     '[ -e "$HOME/open-token" ] && cp "$HOME/open-token" "$HOME/.local/state/monitor-mode/blackout.result"\nexit 0',
-            "ssh": 'echo "ssh $*" >> "$HOME/calls.log"\n[ -e "$HOME/ssh-fail" ] && exit 255\nexit 0',
+            # ssh-fail = cannot connect (255); ssh-exit holds the remote command's status
+            "ssh": 'echo "ssh $*" >> "$HOME/calls.log"\n[ -e "$HOME/ssh-fail" ] && exit 255\n'
+                   '[ -e "$HOME/ssh-exit" ] && exit $(cat "$HOME/ssh-exit")\nexit 0',
         }.items():
             exe = bindir / name
             exe.write_text("#!/bin/bash\n" + body + "\n")
@@ -945,6 +947,26 @@ class BlackoutTest(FakeDesk):
         (self.home / "ssh-fail").touch()
         r = self.run_mm("blackout", "off")
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex((self.state / "blackout.log").read_text().splitlines()[-1],
+                         r"^\S+ \S+ off nemesis-off unreachable$")
+
+    def test_off_fails_when_the_pc_answers_and_the_task_does_not_run(self):
+        self.on_nemesis("remus")
+        (self.home / "ssh-exit").write_text("1")
+        r = self.run_mm("blackout", "off")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.strip().splitlines()[-1], "FAILED: NEMESIS overlay off did not run")
+        calls = self.calls()
+        self.assertIn("blackout.clear()", calls[0])
+        self.assertIn("mon-movie-off", calls[1])
+
+    def test_a_dell_that_is_dark_on_nemesis_is_refused_and_nothing_is_called(self):
+        self.on_nemesis("remus")
+        (self.state / "dark-remus").touch()
+        r = self.run_mm("blackout", "remus")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.strip().splitlines()[-1], "refused: remus is dark on NEMESIS")
+        self.assertEqual(self.calls(), [])
 
     def reply(self, text, exit_code=None):
         (self.home / "hs-reply").write_text(text + "\n")

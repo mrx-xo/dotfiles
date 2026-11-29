@@ -522,7 +522,9 @@ Setup reuses `mon-assert`'s interactive principal and only registers tasks. Star
 `mon-movie-toggle` to toggle, `mon-movie-off` to restore unconditionally, or
 `mon-movie-check` for a read-only target check. The Mac controller exposes
 `monitor-mode.sh movie toggle` and `monitor-mode.sh movie off` through its
-restricted monitor gate. No new keyboard binding is installed.
+restricted monitor gate, and `monitor-mode.sh blackout <screen>|off`, which
+runs `mon-movie-left`, `mon-movie-right` or `mon-movie-off` for a screen that
+shows this PC. No new keyboard binding is installed.
 
 `mon-movie-left` and `mon-movie-right` cover the leftmost or rightmost display
 with the same black overlay, with no Jellyfin window involved and no check for
@@ -546,8 +548,8 @@ Run policy and concurrency tests without touching the desktop:
 ```
 
 Rollback: run the off task first, then unregister only `mon-movie-toggle`,
-`mon-movie-off`, `mon-movie-check`, `mon-movie-left` and `mon-movie-right`. Remove the matching Casa/HA controls in
-their own repository. Physical acceptance of the permanent helper remains
+`mon-movie-off`, `mon-movie-check`, `mon-movie-left` and `mon-movie-right`.
+Remove the matching Casa/HA controls in their own repository. Physical acceptance of the permanent helper remains
 pending; its compilation, policy and concurrent stop delivery are tested.
 
 

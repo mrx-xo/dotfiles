@@ -61,8 +61,12 @@
 # Black cover over one chosen screen (Hammerspoon when it shows POLLUX, the
 # Windows task mon-movie-left|right|off when it shows NEMESIS):
 #   monitor-mode.sh blackout romulus|remus|lupa|off
-# The script calls `hs -c` directly; if hs does not answer (message port from an
-# ssh session is untested), it falls back to open -g hammerspoon://blackout?...
+# The script calls `hs -c` directly; if hs does not answer (message port
+# unreachable), it falls back to open -g hammerspoon://blackout?...
+# A Dell that is dark on NEMESIS is refused. off clears Hammerspoon, then runs
+# mon-movie-off when a Dell shows NEMESIS: a PC that cannot be reached (ssh 255,
+# off or asleep, so no overlay) still succeeds and logs `nemesis-off
+# unreachable`; a PC that answers but whose task fails exits 1.
 #
 # Sleep/wake every screen, whichever machine it is showing:
 #   monitor-mode.sh displays sleep|wake
@@ -905,23 +909,36 @@ blackout_task() {  # blackout_task <left|right|off>: the Windows overlay task
   ssh -n -o ConnectTimeout=4 -o BatchMode=yes \
     -o ServerAliveInterval=5 -o ServerAliveCountMax=2 vengeance \
     "MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$1" >"$STATE_DIR/movie.log" 2>&1 || rc=$?
-  bo_log "${BO_WHAT:-?}" "nemesis-$1" "rc=$rc"
+  if [ "$1" = off ] && [ "$rc" = 255 ]; then
+    bo_log "${BO_WHAT:-?}" "nemesis-$1" unreachable
+  else
+    bo_log "${BO_WHAT:-?}" "nemesis-$1" "rc=$rc"
+  fi
   return "$rc"
 }
 
 blackout_cmd() {  # blackout_cmd <romulus|remus|lupa|off>
-  local d m side hs_rc=0
+  local d m side hs_rc=0 task_rc
   BO_WHAT=$1
   case "$1" in
     off)
       blackout_hs off 'blackout.clear()' 'off=1' cleared || hs_rc=1
       if [ "$(current_machine romulus)" = nemesis ] || [ "$(current_machine remus)" = nemesis ]; then
-        blackout_task off || echo "NEMESIS overlay off failed; see $STATE_DIR/movie.log" >&2
+        # ssh 255 = the PC could not be reached: off or asleep, so no overlay is up.
+        # Anything else non-zero = it answered and the task did not run.
+        task_rc=0; blackout_task off || task_rc=$?
+        if [ "$task_rc" != 0 ] && [ "$task_rc" != 255 ]; then
+          echo "FAILED: NEMESIS overlay off did not run" >&2; return 1
+        fi
       fi
       return "$hs_rc" ;;
     romulus|remus|lupa) d=$1 ;;
     *) echo "usage: $(basename "$0") blackout <romulus|remus|lupa|off>" >&2; return 1 ;;
   esac
+  # A dark Dell leaves Windows one display: its overlay would cover the wrong screen.
+  if [ -e "$STATE_DIR/dark-$d" ]; then
+    bo_log "$d" refused dark; echo "refused: $d is dark on NEMESIS" >&2; return 1
+  fi
   m=$(current_machine "$d")
   case "$m" in
     pollux)
