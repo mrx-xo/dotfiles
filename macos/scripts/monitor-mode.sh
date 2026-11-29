@@ -160,6 +160,9 @@ LAYOUT_SAVED=0     # snapshot at most once per invocation
 RESTORE_PENDING="" # UUIDs flipped back to POLLUX this invocation
 
 notify() {
+  # Also on stderr: a remote caller (Casa, through Home Assistant's ssh)
+  # never sees the Mac's notification, and shows the last line of a failure.
+  echo "$1" >&2
   osascript -e "display notification \"$1\" with title \"Monitor Mode\"" || true
 }
 
