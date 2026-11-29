@@ -798,6 +798,15 @@ Signal an error when the output is not JSON."
        (items . ,(trakt-sync--remote-python "watchlist-list" trakt-sync-watchlist-org-file))))
     ("watched"
      `((entries . ,(trakt-sync--remote-python "watched-list" trakt-sync-org-file))))
+    ("status"
+     ;; Read-only: is this watched film on Trakt and on Letterboxd (sync_emacs.py status).
+     (let ((trakt (alist-get 'trakt request))
+           (tmdb (alist-get 'tmdb request))
+           (day (alist-get 'date request)))
+       (unless (integerp trakt) (error "No Trakt id"))
+       (when day (trakt-sync--remote-date day))   ; signals on a bad date
+       (trakt-sync--remote-python
+        "status" (json-encode `((trakt . ,trakt) (tmdb . ,(and (integerp tmdb) tmdb)) (date . ,day))))))
     ("log"
      (let* ((movie (trakt-sync--remote-movie (alist-get 'movie request)))
             (day (trakt-sync--remote-date (alist-get 'date request)))
@@ -817,7 +826,8 @@ Signal an error when the output is not JSON."
 
 (defun trakt-sync-remote (verb in out)
   "Answer Casa's VERB with the JSON request in file IN, writing JSON to file OUT.
-VERB is \"search\", \"watchlist\", \"watched\" or \"log\".  A failure is written as
+VERB is \"search\", \"watchlist\", \"watched\", \"status\"
+or \"log\".  A failure is written as
 {\"error\": message}.  Return t."
   (let ((answer
          (condition-case err

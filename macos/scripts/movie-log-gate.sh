@@ -13,6 +13,7 @@
 #   search     {"query": "sinners"}
 #   watchlist  {}
 #   watched    {}
+#   status     {"trakt": id, "tmdb": id, "date": "YYYY-MM-DD"}
 #   log        {"movie": {...Trakt candidate...}, "date": "YYYY-MM-DD", "dry": false}
 set -u
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -23,7 +24,7 @@ verb="${SSH_ORIGINAL_COMMAND:-}"
 echo "$(date '+%F %T') gate: '$verb'" >> "$log_dir/gate.log"
 
 case "$verb" in
-  search|watchlist|watched|log) ;;
+  search|watchlist|watched|status|log) ;;
   *)
     echo '{"error": "refused"}'
     echo "movie-log-gate: refused: '$verb'" >&2
