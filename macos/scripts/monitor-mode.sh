@@ -106,9 +106,30 @@
 
 set -euo pipefail
 
+# Hammerspoon (the drift check) and launchd start this with a bare system
+# PATH, where neither display tool exists: every "is it connected?" then
+# reads as no (2026-11-29). Add Homebrew only when the tools are missing.
+command -v betterdisplaycli >/dev/null 2>&1 && command -v displayplacer >/dev/null 2>&1 \
+  || export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+
 ROMULUS="8C207E30-FF6D-4624-A998-F6D7962597F6"  # yabai display 3, left in the normal layout
 REMUS="0CDDE5CC-F566-4B56-85FD-48B8EA229946"    # yabai display 4, right in the normal layout
-LUPA="56FEF42D-88B7-46E3-9C9B-7746A0929EB7"     # portrait, POLLUX/work
+LUPA="05184272-2EE1-4B51-9DF5-9F7E1B60D44B"     # portrait, POLLUX/work (fallback, see below)
+# LUPA gets replugged into different dock ports, and macOS hands it a new
+# UUID per port. A stale UUID makes every LUPA step a silent no-op (solo left
+# it lit, 2026-11-29), so look it up by its serial, which never changes.
+LUPA_SERIAL="4977H34"
+resolve_lupa() {  # run once by the dispatcher, for commands that touch displays
+  local u
+  u=$(betterdisplaycli get --identifiers 2>/dev/null \
+    | grep -B1 "\"alphanumericSerial\" : \"$LUPA_SERIAL\"" \
+    | sed -n 's/.*"UUID" : "\([0-9A-F-]*\)".*/\1/p' | head -1) || true
+  [ -z "$u" ] || LUPA="$u"
+}
+# TIBER, the built-in. Dropped only by solo, and only once the kept Dell is
+# live; every other switching command, reset, and the drift check (when no
+# Dell is left on POLLUX) bring it back. See tiber_off / tiber_on / rescue.
+TIBER="37D8832A-2D66-02CA-B9F7-8F30A301B230"
 
 DP=15       # NEMESIS
 HDMI_14=17  # work laptop hub
@@ -155,6 +176,7 @@ uuid_for() {
     romulus) echo "$ROMULUS" ;;
     remus)   echo "$REMUS" ;;
     lupa)    echo "$LUPA" ;;
+    tiber)   echo "$TIBER" ;;
     *) echo "unknown display: $1 (want romulus|remus)" >&2; exit 1 ;;
   esac
 }
@@ -355,6 +377,40 @@ lupa_on() {  # reconnect LUPA if solo dropped it
   echo pollux > "$STATE_DIR/lupa"
 }
 
+tiber_off() {  # tiber_off <kept dell>: built-in dark, only while that Dell is live
+  # No state is written for a built-in that was not there (lid closed), so
+  # solo off never opens a display solo did not drop.
+  ddc_visible "$1" || return 0
+  ddc_visible tiber || return 0
+  bd_connect tiber off || return 0
+  echo off > "$STATE_DIR/tiber"
+}
+
+tiber_on() {  # bring the built-in back if solo dropped it
+  [ "$(cat "$STATE_DIR/tiber" 2>/dev/null)" = off ] || return 0
+  # The marker outlives a failed connect, so the next command tries again.
+  bd_connect tiber on || { notify "FAILED: built-in would not reconnect. Open and close the lid."; return 0; }
+  rm -f "$STATE_DIR/tiber"
+}
+
+rescue() {  # solo's kept Dell is gone (dock drop, cable): never leave POLLUX blind
+  # Runs from the drift check on every display change. The built-in comes
+  # back first, then whatever else solo dropped that will still connect.
+  [ "$(cat "$STATE_DIR/tiber" 2>/dev/null)" = off ] || return 0
+  [ -e "$BUSY" ] && return 0
+  # Only a display list that was actually read can say the Dell is gone.
+  local listed
+  listed=$(displayplacer list 2>/dev/null) || return 0
+  if [[ "$listed" == *"$ROMULUS"* ]] || [[ "$listed" == *"$REMUS"* ]]; then return 0; fi
+  tiber_on
+  notify "Solo: the Dell dropped off POLLUX. Built-in is back, reconnecting the rest."
+  local d
+  for d in romulus remus; do
+    if [ "$(cat "$STATE_DIR/$d" 2>/dev/null)" = off ]; then set_display "$d" pollux || true; fi
+  done
+  lupa_on || true
+}
+
 solo() {  # solo <romulus|remus>: POLLUX on that Dell and nothing else
   local keep="$1" other
   if [ "$keep" = romulus ]; then other=remus; else other=romulus; fi
@@ -364,6 +420,7 @@ solo() {  # solo <romulus|remus>: POLLUX on that Dell and nothing else
   # pointed at another machine is already off the Mac and keeps its picture.
   if [ "$(current_machine "$other")" = pollux ]; then drop_display "$other" || true; fi
   if [ "$(current_machine lupa)" = pollux ]; then drop_display lupa || true; fi
+  tiber_off "$keep"
   notify "Solo: POLLUX on $(label "$keep") only"
   sync_windows
   maybe_restore
@@ -791,6 +848,19 @@ case "${1:-}" in
     ;;
 esac
 
+# Commands that never touch a display stay free of BetterDisplay calls.
+case "${1:-}" in
+  movie|arm|armed|disarm|"") ;;
+  *) resolve_lupa ;;
+esac
+# The built-in is dark only under solo: anything else that switches a
+# display brings it back before it moves the Dell POLLUX is living on.
+case "${1:-}" in
+  status|check|json|movie|arm|armed|disarm|displays|flip|"") ;;
+  solo) [ "${2:-}" != off ] || tiber_on ;;
+  *) tiber_on ;;
+esac
+
 case "${1:-}" in
   # Legacy desk-state words, kept as aliases (muscle memory, old callers).
   game)   desk nemesis nemesis ;;
@@ -870,6 +940,7 @@ case "${1:-}" in
     esac
     ;;
   check)
+    rescue
     check_drift
     ;;
   claim)
@@ -913,6 +984,9 @@ case "${1:-}" in
       [ -e "$STATE_DIR/dark-$d" ] && conn="$conn, dark on NEMESIS"
       printf '%-9s %s (%s)\n' "$d:" "$(current_machine "$d")" "$conn"
     done
+    if [ "$(cat "$STATE_DIR/tiber" 2>/dev/null)" = off ]; then
+      printf '%-9s %s\n' "tiber:" "off (solo)"
+    fi
     case "$("$SIDECAR_BIN" status 2>/dev/null)" in
       *"hold on"*) hold=on ;; *"hold off"*) hold=off ;; *) hold=unknown ;;
     esac

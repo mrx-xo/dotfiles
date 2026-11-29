@@ -155,7 +155,8 @@ class ClaimTest(unittest.TestCase):
 
 ROMULUS = "8C207E30-FF6D-4624-A998-F6D7962597F6"
 REMUS = "0CDDE5CC-F566-4B56-85FD-48B8EA229946"
-LUPA = "56FEF42D-88B7-46E3-9C9B-7746A0929EB7"
+LUPA = "05184272-2EE1-4B51-9DF5-9F7E1B60D44B"
+TIBER = "37D8832A-2D66-02CA-B9F7-8F30A301B230"
 
 # A display dropped with --connected=off stops enumerating and its DDC reads
 # fail, like the real BetterDisplay; $HOME/visible is the enumerated set.
@@ -163,6 +164,7 @@ FAKE_BETTERDISPLAY = r'''
 echo "$*" >> "$HOME/bd.log"
 uuid=$(printf '%s\n' "$@" | sed -n 's/^--uuid=//p')
 case "$*" in
+  *--identifiers*) [ -f "$HOME/identifiers" ] && cat "$HOME/identifiers"; exit 0 ;;
   *--connected=off*) grep -v "$uuid" "$HOME/visible" > "$HOME/visible.new"
                      mv "$HOME/visible.new" "$HOME/visible" ;;
   *--connected=on*)  echo "$uuid" >> "$HOME/visible" ;;
@@ -172,7 +174,7 @@ case "$*" in
   get*) grep -q "$uuid" "$HOME/visible" || exit 1
         if [ -f "$HOME/input-$uuid" ]; then
           echo $((4352 + $(cat "$HOME/input-$uuid")))
-        elif [ "$uuid" = 56FEF42D-88B7-46E3-9C9B-7746A0929EB7 ]; then
+        elif [ "$uuid" = 05184272-2EE1-4B51-9DF5-9F7E1B60D44B ]; then
           echo 4369
         else
           echo 4370
@@ -294,6 +296,93 @@ class SoloTest(FakeDesk):
         data = json.loads(self.run_mm("json").stdout)
         self.assertEqual(data["romulus"]["machine"], "off")
         self.assertEqual(data["remus"]["machine"], "pollux")
+
+
+class LupaSerialTest(FakeDesk):
+    def test_lupa_is_found_by_serial_after_a_replug(self):
+        moved = "AAAAAAAA-0000-0000-0000-000000000001"
+        (self.home / "identifiers").write_text(
+            '{\n  "UUID" : "%s",\n  "alphanumericSerial" : "4977H34",\n},{\n'
+            '  "UUID" : "%s",\n  "alphanumericSerial" : "C3GZBY2",\n}\n' % (moved, ROMULUS))
+        self.show(ROMULUS, REMUS, moved)
+        (self.home / ("input-" + moved)).write_text("17\n")
+        r = self.run_mm("solo", "remus")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.visible(), {REMUS})
+
+
+class TiberTest(FakeDesk):
+    """The built-in goes dark only under solo, and never strands POLLUX."""
+
+    def setUp(self):
+        super().setUp()
+        self.show(ROMULUS, REMUS, LUPA, TIBER)
+
+    def test_solo_drops_the_built_in_too(self):
+        r = self.run_mm("solo", "remus")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.visible(), {REMUS})
+        self.assertEqual(self.machine("tiber"), "off")
+
+    def test_solo_off_brings_the_built_in_back(self):
+        self.run_mm("solo", "remus")
+        self.run_mm("solo", "off")
+        self.assertEqual(self.visible(), {ROMULUS, REMUS, LUPA, TIBER})
+        self.assertFalse((self.state / "tiber").exists())
+
+    def test_reset_brings_the_built_in_back(self):
+        self.run_mm("solo", "remus")
+        self.run_mm("reset")
+        self.assertIn(TIBER, self.visible())
+
+    def test_sending_the_kept_dell_away_brings_the_built_in_back(self):
+        self.run_mm("solo", "remus")
+        r = self.run_mm("remus", "nemesis")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(TIBER, self.visible())
+
+    def test_built_in_stays_when_the_kept_dell_fails(self):
+        (self.state / "remus").write_text("nemesis\n")
+        self.show(ROMULUS, LUPA, TIBER)
+        (self.home / "fail-ddc").touch()
+        r = self.run_mm("solo", "remus")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(TIBER, self.visible())
+
+    def test_check_rescues_when_the_kept_dell_vanishes(self):
+        self.run_mm("solo", "remus")
+        self.show()  # the dock dropped: nothing enumerated at all
+        r = self.run_mm("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(TIBER, self.visible())
+        self.assertIn(ROMULUS, self.visible())
+        self.assertFalse((self.state / "tiber").exists())
+
+    def test_check_leaves_a_healthy_solo_alone(self):
+        self.run_mm("solo", "remus")
+        self.run_mm("check")
+        self.assertEqual(self.visible(), {REMUS})
+
+    def test_check_does_nothing_when_the_display_list_cannot_be_read(self):
+        self.run_mm("solo", "remus")
+        exe = self.home / "bin/displayplacer"
+        exe.write_text("#!/bin/bash\nexit 1\n")
+        self.run_mm("check")
+        self.assertEqual(self.visible(), {REMUS})
+        self.assertEqual(self.machine("tiber"), "off")
+
+    def test_a_failed_reconnect_keeps_the_marker(self):
+        self.run_mm("solo", "remus")
+        exe = self.home / "bin/betterdisplaycli"
+        exe.write_text("#!/bin/bash\nexit 1\n")
+        self.run_mm("solo", "off")
+        self.assertEqual(self.machine("tiber"), "off")
+
+    def test_a_closed_lid_is_not_reopened(self):
+        self.show(ROMULUS, REMUS, LUPA)  # built-in absent, not dropped by us
+        self.run_mm("solo", "remus")
+        self.run_mm("solo", "off")
+        self.assertNotIn(TIBER, self.visible())
 
 
 class KillTest(FakeDesk):
