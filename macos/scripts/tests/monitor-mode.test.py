@@ -859,6 +859,101 @@ class LupaVoiceGateTest(FakeDesk):
 
 
 
+class BlackoutTest(FakeDesk):
+    """blackout <screen>: Hammerspoon for a screen on POLLUX, a Windows task for NEMESIS."""
+
+    def setUp(self):
+        super().setUp()
+        bindir = self.home / "bin"
+        for name, body in {
+            "hs": 'echo "hs $*" >> "$HOME/calls.log"\n[ -e "$HOME/hs-fail" ] && exit 1\necho true',
+            "open": 'echo "open $*" >> "$HOME/calls.log"\n[ -e "$HOME/open-fail" ] && exit 1\nexit 0',
+            "ssh": 'echo "ssh $*" >> "$HOME/calls.log"\n[ -e "$HOME/ssh-fail" ] && exit 255\nexit 0',
+        }.items():
+            exe = bindir / name
+            exe.write_text("#!/bin/bash\n" + body + "\n")
+            exe.chmod(0o755)
+
+    def calls(self):
+        f = self.home / "calls.log"
+        return f.read_text().splitlines() if f.exists() else []
+
+    def on_nemesis(self, display):
+        (self.state / display).write_text("nemesis\n")
+        if display == "romulus":
+            (self.home / f"input-{ROMULUS}").write_text("15\n")
+
+    def test_a_screen_on_pollux_is_covered_through_hammerspoon_with_no_ssh(self):
+        r = self.run_mm("blackout", "lupa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertTrue(calls[0].startswith("hs "), calls)
+        self.assertIn(f'blackout.cover("{LUPA}")', calls[0])
+
+    def test_a_screen_on_nemesis_runs_the_task_for_its_side_in_both_facings(self):
+        self.on_nemesis("remus")
+        for facing, task in (("normal", "right"), ("flipped", "left")):
+            (self.state / "facing").write_text(facing + "\n")
+            (self.home / "calls.log").unlink(missing_ok=True)
+            r = self.run_mm("blackout", "remus")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = self.calls()
+            self.assertEqual(len(calls), 1, calls)
+            self.assertTrue(calls[0].startswith("ssh "), calls)
+            self.assertIn("mon-movie-" + task, calls[0])
+        self.on_nemesis("romulus")
+        (self.state / "facing").write_text("flipped\n")
+        (self.home / "calls.log").unlink()
+        self.assertEqual(self.run_mm("blackout", "romulus").returncode, 0)
+        self.assertIn("mon-movie-right", self.calls()[0])
+
+    def test_a_screen_on_the_work_laptop_or_off_is_refused_and_nothing_is_called(self):
+        (self.state / "remus").write_text("work\n")
+        (self.state / "romulus").write_text("off\n")
+        self.show(REMUS, LUPA)
+        for screen in ("remus", "romulus"):
+            r = self.run_mm("blackout", screen)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr.strip().splitlines()[-1],
+                             f"refused: {screen} is not on POLLUX or NEMESIS")
+        self.assertEqual(self.calls(), [])
+
+    def test_off_clears_hammerspoon_and_runs_the_task_only_when_a_dell_is_on_nemesis(self):
+        r = self.run_mm("blackout", "off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.calls()), 1, self.calls())
+        self.assertIn("blackout.clear()", self.calls()[0])
+        self.on_nemesis("remus")
+        (self.home / "calls.log").unlink()
+        self.assertEqual(self.run_mm("blackout", "off").returncode, 0)
+        calls = self.calls()
+        self.assertTrue(calls[0].startswith("hs "), calls)
+        self.assertIn("mon-movie-off", calls[1])
+
+    def test_off_still_succeeds_when_the_windows_task_cannot_be_reached(self):
+        self.on_nemesis("remus")
+        (self.home / "ssh-fail").touch()
+        r = self.run_mm("blackout", "off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_silent_hammerspoon_falls_back_to_its_url_and_fails_if_that_fails_too(self):
+        (self.home / "hs-fail").touch()
+        r = self.run_mm("blackout", "lupa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"open -g hammerspoon://blackout?screen={LUPA}", self.calls()[-1])
+        (self.home / "open-fail").touch()
+        r = self.run_mm("blackout", "lupa")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.strip().splitlines()[-1], "FAILED: Hammerspoon did not answer")
+
+    def test_an_unknown_screen_is_a_usage_error(self):
+        r = self.run_mm("blackout", "tiber")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("usage", r.stderr)
+        self.assertEqual(self.calls(), [])
+
+
 class MovieBlackoutTest(unittest.TestCase):
     def run_movie(self, *args, ssh_status=0):
         with tempfile.TemporaryDirectory() as root:

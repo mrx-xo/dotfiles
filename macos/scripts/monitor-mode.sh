@@ -58,6 +58,12 @@
 # Movie overlay on Windows, without changing display inputs:
 #   monitor-mode.sh movie toggle|off  # Jellyfin other-screen blackout / restore
 #
+# Black cover over one chosen screen (Hammerspoon when it shows POLLUX, the
+# Windows task mon-movie-left|right|off when it shows NEMESIS):
+#   monitor-mode.sh blackout romulus|remus|lupa|off
+# The script calls `hs -c` directly; if hs does not answer (message port from an
+# ssh session is untested), it falls back to open -g hammerspoon://blackout?...
+#
 # Sleep/wake every screen, whichever machine it is showing:
 #   monitor-mode.sh displays sleep|wake
 #
@@ -850,6 +856,48 @@ displays_power() {  # displays_power <sleep|wake>
   if [ "$1" = sleep ]; then pmset displaysleepnow; else caffeinate -u -t 1; fi
 }
 
+blackout_hs() {  # blackout_hs <lua expression> <url query>: direct hs, else the URL event
+  local out
+  if out=$(hs -c "return $1" 2>/dev/null); then
+    [ "$out" = true ] && return 0
+    echo "FAILED: Hammerspoon could not find that screen" >&2; return 1
+  fi
+  open -g "hammerspoon://blackout?$2" >/dev/null 2>&1 \
+    || { echo "FAILED: Hammerspoon did not answer" >&2; return 1; }
+}
+
+blackout_task() {  # blackout_task <left|right|off>: the Windows overlay task
+  ssh -n -o ConnectTimeout=4 -o BatchMode=yes \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=2 vengeance \
+    "MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$1" >"$STATE_DIR/movie.log" 2>&1
+}
+
+blackout_cmd() {  # blackout_cmd <romulus|remus|lupa|off>
+  local d m side
+  case "$1" in
+    off)
+      blackout_hs 'blackout.clear()' 'off=1' || return 1
+      if [ "$(current_machine romulus)" = nemesis ] || [ "$(current_machine remus)" = nemesis ]; then
+        blackout_task off || echo "NEMESIS overlay off failed; see $STATE_DIR/movie.log" >&2
+      fi
+      return 0 ;;
+    romulus|remus|lupa) d=$1 ;;
+    *) echo "usage: $(basename "$0") blackout <romulus|remus|lupa|off>" >&2; return 1 ;;
+  esac
+  m=$(current_machine "$d")
+  case "$m" in
+    pollux) blackout_hs "blackout.cover(\"$(uuid_for "$d")\")" "screen=$(uuid_for "$d")" ;;
+    nemesis)
+      # ROMULUS is the left screen when facing is normal, REMUS the right one.
+      if [ "$d" = romulus ]; then side=left; else side=right; fi
+      if [ "$(facing)" = flipped ]; then
+        if [ "$side" = left ]; then side=right; else side=left; fi
+      fi
+      blackout_task "$side" || { echo "FAILED: NEMESIS overlay task did not run; see $STATE_DIR/movie.log" >&2; return 1; } ;;
+    *) echo "refused: $d is not on POLLUX or NEMESIS" >&2; return 1 ;;
+  esac
+}
+
 # fire: snapshot the armed set now, before we might wait on the lock.
 FIRE_SET=""
 if [ "${1:-}" = fire ] && [ -n "${2:-}" ]; then
@@ -874,7 +922,7 @@ esac
 # The built-in is dark only under solo: anything else that switches a
 # display brings it back before it moves the Dell POLLUX is living on.
 case "${1:-}" in
-  status|check|json|movie|arm|armed|disarm|displays|flip|"") ;;
+  status|check|json|movie|blackout|arm|armed|disarm|displays|flip|"") ;;
   solo) [ "${2:-}" != off ] || tiber_on ;;
   *) tiber_on ;;
 esac
@@ -950,6 +998,9 @@ case "${1:-}" in
       echo "Movie blackout request failed; see $movie_log" >&2
       exit 1
     fi
+    ;;
+  blackout)
+    blackout_cmd "${2:-}" "${3:-}" || exit 1
     ;;
   displays)
     case "${2:-}" in

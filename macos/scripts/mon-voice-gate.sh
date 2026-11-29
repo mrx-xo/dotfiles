@@ -14,6 +14,8 @@ echo "$(date '+%F %T') gate: '$cmd'" >> "$HOME/.local/state/monitor-mode/voice.l
 case "$cmd" in
   displays\ sleep|displays\ wake) set -- $cmd ;;
   movie\ toggle|movie\ off|movie\ launch) set -- $cmd ;;
+  # black cover over one chosen screen, or lift every cover
+  blackout\ romulus|blackout\ remus|blackout\ lupa|blackout\ off) set -- $cmd ;;
   reset|status|json) set -- $cmd ;;
   # desk states: what ROMULUS shows, then what REMUS shows
   pollux|nemesis) set -- $cmd ;;
