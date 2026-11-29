@@ -126,7 +126,7 @@ class ClaimTest(unittest.TestCase):
         r = self.run_mm("json")
         import json
         data = json.loads(r.stdout)
-        self.assertEqual(data["remus"], {"machine": "pollux", "claimedBy": "pollux", "dark": False})
+        self.assertEqual(data["remus"], {"machine": "pollux", "claimedBy": "pollux", "dark": False, "side": "right"})
         self.assertEqual(data["romulus"]["claimedBy"], "")
 
     def test_live_lock_makes_a_second_run_wait_then_fail(self):
@@ -298,11 +298,18 @@ class SoloTest(FakeDesk):
         data = json.loads(self.run_mm("json").stdout)
         self.assertEqual(data["romulus"]["machine"], "off")
         self.assertEqual(data["remus"]["machine"], "pollux")
-        self.assertEqual(data["facing"], "normal")
+        self.assertEqual(data["romulus"]["side"], "left")
+        self.assertEqual(data["remus"]["side"], "right")
+        self.assertNotIn("side", data["lupa"])
         self.assertIs(data["romulus"]["dark"], False)
         (self.state / "dark-remus").touch()
         data = json.loads(self.run_mm("json").stdout)
         self.assertIs(data["remus"]["dark"], True)
+        (self.state / "facing").write_text("flipped\n")
+        data = json.loads(self.run_mm("json").stdout)
+        self.assertEqual(data["romulus"]["side"], "right")
+        self.assertEqual(data["remus"]["side"], "left")
+        self.assertNotIn("side", data["lupa"])
 
 
 class LupaSerialTest(FakeDesk):
@@ -695,7 +702,7 @@ class NyxTest(KomaxDesk):
 
     def test_json_shape_is_unchanged(self):
         keys = set(json.loads(self.run_mm("json").stdout).keys())
-        self.assertTrue(keys <= {"romulus", "remus", "lupa", "facing"}, keys)
+        self.assertTrue(keys <= {"romulus", "remus", "lupa"}, keys)
         self.assertNotIn("nyx", keys)
         self.assertNotIn("armed", keys)
 

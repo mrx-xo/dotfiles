@@ -67,7 +67,7 @@
 # Kiosk claims (ONAR YouTube kiosks; holder = the machine asking):
 #   monitor-mode.sh claim romulus|remus <holder> pollux|nemesis   # ok <prev> | busy <holder>
 #   monitor-mode.sh release romulus|remus <holder>                # restored <m> | left <m>
-#   monitor-mode.sh json            # {"romulus":{"machine":..,"claimedBy":..,"dark":bool},..,"facing":"normal|flipped"}
+#   monitor-mode.sh json            # {"romulus":{"machine":..,"claimedBy":..,"dark":bool,"side":"left|right" (Dells only)},..}
 # Every switching action takes a lock ($STATE_DIR/lock.d), so ONAR, AIDOS
 # and the macro pad take turns instead of half-switching a Dell.
 #
@@ -614,15 +614,22 @@ release_display() {  # release_display <display> <holder>
 }
 
 status_json() {
-  local d sep="" dark
+  local d sep="" dark side extra
+  local fc; fc=$(facing)
   printf '{'
   for d in romulus remus lupa; do
     if [ -e "$STATE_DIR/dark-$d" ]; then dark=true; else dark=false; fi
-    printf '%s"%s":{"machine":"%s","claimedBy":"%s","dark":%s}' "$sep" "$d" \
-      "$(current_machine "$d")" "$(claim_get "$d" holder)" "$dark"
+    extra=""
+    case "$d:$fc" in
+      romulus:flipped|remus:normal) side=right ;;
+      *) side=left ;;
+    esac
+    [ "$d" = lupa ] || extra=$(printf ',"side":"%s"' "$side")
+    printf '%s"%s":{"machine":"%s","claimedBy":"%s","dark":%s%s}' "$sep" "$d" \
+      "$(current_machine "$d")" "$(claim_get "$d" holder)" "$dark" "$extra"
     sep=","
   done
-  printf ',"facing":"%s"}\n' "$(facing)"
+  printf '}\n'
 }
 
 # KOMAX grammar: screen, then machine. A screen press arms; a machine press
