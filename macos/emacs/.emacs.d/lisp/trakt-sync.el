@@ -768,6 +768,19 @@ Searches Trakt, shows the picker, prompts for date, then:
       (poster . ,(let ((p (alist-get 'poster movie))) (and (stringp p) p)))
       (overview . ,(let ((o (alist-get 'overview movie))) (and (stringp o) o))))))
 
+(defun trakt-sync--remote-python (command &rest args)
+  "Run sync_emacs.py COMMAND with ARGS; its JSON output parsed, nulls as nil.
+Signal an error when the output is not JSON."
+  (let* ((default-directory trakt-sync-script-dir)
+         (raw (shell-command-to-string
+               (string-join (append (list trakt-sync-python "sync_emacs.py" command)
+                                    (mapcar #'shell-quote-argument args))
+                            " "))))
+    (condition-case nil
+        (json-parse-string raw :object-type 'alist :array-type 'array
+                           :null-object nil :false-object nil)
+      (error (error "trakt-sync %s failed" command)))))
+
 (defun trakt-sync--remote-answer (verb request)
   "The answer alist for VERB with REQUEST (an alist)."
   (pcase verb
@@ -775,19 +788,16 @@ Searches Trakt, shows the picker, prompts for date, then:
      (let ((query (alist-get 'query request)))
        (unless (and (stringp query) (not (string-empty-p (string-trim query))))
          (error "Nothing to search for"))
-       (let* ((default-directory trakt-sync-script-dir)
-              (raw (shell-command-to-string
-                    (string-join (list trakt-sync-python "sync_emacs.py" "search"
-                                       (shell-quote-argument (string-trim query)))
-                                 " "))))
-         ;; Kept as Trakt gave it; Casa cleans it.  Not JSON = the search failed.
-         (let ((results (condition-case nil
-                            (json-parse-string raw :object-type 'alist :array-type 'array
-                                               :null-object nil :false-object nil)
-                          (error (error "Trakt search failed")))))
-           `((results . ,results))))))
+       (condition-case nil
+           `((results . ,(trakt-sync--remote-python "search" (string-trim query))))
+         (error (error "Trakt search failed")))))
     ("watchlist"
-     `((titles . ,(vconcat (trakt-sync--watchlist-titles)))))
+     ;; `titles' for a Casa from before the Movie log screen; `items' carry
+     ;; what watchlist_mappings.json knows (year, poster, ids).
+     `((titles . ,(vconcat (trakt-sync--watchlist-titles)))
+       (items . ,(trakt-sync--remote-python "watchlist-list" trakt-sync-watchlist-org-file))))
+    ("watched"
+     `((entries . ,(trakt-sync--remote-python "watched-list" trakt-sync-org-file))))
     ("log"
      (let* ((movie (trakt-sync--remote-movie (alist-get 'movie request)))
             (day (trakt-sync--remote-date (alist-get 'date request)))
@@ -807,7 +817,7 @@ Searches Trakt, shows the picker, prompts for date, then:
 
 (defun trakt-sync-remote (verb in out)
   "Answer Casa's VERB with the JSON request in file IN, writing JSON to file OUT.
-VERB is \"search\", \"watchlist\" or \"log\".  A failure is written as
+VERB is \"search\", \"watchlist\", \"watched\" or \"log\".  A failure is written as
 {\"error\": message}.  Return t."
   (let ((answer
          (condition-case err
