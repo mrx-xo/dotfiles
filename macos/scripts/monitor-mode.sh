@@ -856,37 +856,76 @@ displays_power() {  # displays_power <sleep|wake>
   if [ "$1" = sleep ]; then pmset displaysleepnow; else caffeinate -u -t 1; fi
 }
 
-blackout_hs() {  # blackout_hs <lua expression> <url query>: direct hs, else the URL event
-  local out
-  if out=$(hs -c "return $1" 2>/dev/null); then
-    [ "$out" = true ] && return 0
-    echo "FAILED: Hammerspoon could not find that screen" >&2; return 1
+BLACKOUT_LOG="$STATE_DIR/blackout.log"
+BLACKOUT_RESULT="$STATE_DIR/blackout.result"  # written by blackout.lua's URL handler
+bo_log() {  # bo_log <what> <engine> <result>
+  printf '%s %s %s %s\n' "$(date '+%F %T')" "$1" "$2" "$3" >> "$BLACKOUT_LOG" 2>/dev/null || true
+}
+
+# blackout_hs <what> <lua expression> <url query> <ok token>
+# hs exit 69 (message port unreachable) or 127 (no hs) falls back to the URL
+# event, confirmed through $BLACKOUT_RESULT. Any other exit (65 = Lua error)
+# is a failure, never a fallback.
+blackout_hs() {
+  local what=$1 expr=$2 query=$3 ok=$4 out rc last engine=hs i
+  out=$(hs -c "return $expr" 2>&1); rc=$?
+  if [ "$rc" = 69 ] || [ "$rc" = 127 ]; then
+    engine=url
+    rm -f "$BLACKOUT_RESULT"
+    if open -g "hammerspoon://blackout?$query" >/dev/null 2>&1; then
+      out=""
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        [ -s "$BLACKOUT_RESULT" ] && { out=$(cat "$BLACKOUT_RESULT"); break; }
+        sleep 0.2
+      done
+      rc=0
+    else
+      out=""; rc=1
+    fi
+    if [ -z "$out" ]; then
+      bo_log "$what" url "no answer"
+      echo "FAILED: Hammerspoon did not answer" >&2; return 1
+    fi
   fi
-  open -g "hammerspoon://blackout?$2" >/dev/null 2>&1 \
-    || { echo "FAILED: Hammerspoon did not answer" >&2; return 1; }
+  last=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -1)
+  if [ "$rc" = 0 ] && [ "$last" = "$ok" ]; then
+    bo_log "$what" "$engine" "$last"; return 0
+  fi
+  bo_log "$what" "$engine" "rc=$rc $(printf '%s' "$out" | tr '\n' '|')"
+  if [ "$rc" = 0 ] && [ "$last" = noscreen ]; then
+    echo "FAILED: Hammerspoon could not find that screen" >&2
+  else
+    echo "FAILED: Hammerspoon said: $(printf '%s' "$last" | sed 's/^[[:space:]]*//' | cut -c1-100)" >&2
+  fi
+  return 1
 }
 
 blackout_task() {  # blackout_task <left|right|off>: the Windows overlay task
+  local rc=0
   ssh -n -o ConnectTimeout=4 -o BatchMode=yes \
     -o ServerAliveInterval=5 -o ServerAliveCountMax=2 vengeance \
-    "MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$1" >"$STATE_DIR/movie.log" 2>&1
+    "MSYS_NO_PATHCONV=1 schtasks /run /tn mon-movie-$1" >"$STATE_DIR/movie.log" 2>&1 || rc=$?
+  bo_log "${BO_WHAT:-?}" "nemesis-$1" "rc=$rc"
+  return "$rc"
 }
 
 blackout_cmd() {  # blackout_cmd <romulus|remus|lupa|off>
-  local d m side
+  local d m side hs_rc=0
+  BO_WHAT=$1
   case "$1" in
     off)
-      blackout_hs 'blackout.clear()' 'off=1' || return 1
+      blackout_hs off 'blackout.clear()' 'off=1' cleared || hs_rc=1
       if [ "$(current_machine romulus)" = nemesis ] || [ "$(current_machine remus)" = nemesis ]; then
         blackout_task off || echo "NEMESIS overlay off failed; see $STATE_DIR/movie.log" >&2
       fi
-      return 0 ;;
+      return "$hs_rc" ;;
     romulus|remus|lupa) d=$1 ;;
     *) echo "usage: $(basename "$0") blackout <romulus|remus|lupa|off>" >&2; return 1 ;;
   esac
   m=$(current_machine "$d")
   case "$m" in
-    pollux) blackout_hs "blackout.cover(\"$(uuid_for "$d")\")" "screen=$(uuid_for "$d")" ;;
+    pollux)
+      blackout_hs "$d" "blackout.cover(\"$(uuid_for "$d")\")" "screen=$(uuid_for "$d")" covered ;;
     nemesis)
       # ROMULUS is the left screen when facing is normal, REMUS the right one.
       if [ "$d" = romulus ]; then side=left; else side=right; fi
@@ -894,7 +933,7 @@ blackout_cmd() {  # blackout_cmd <romulus|remus|lupa|off>
         if [ "$side" = left ]; then side=right; else side=left; fi
       fi
       blackout_task "$side" || { echo "FAILED: NEMESIS overlay task did not run; see $STATE_DIR/movie.log" >&2; return 1; } ;;
-    *) echo "refused: $d is not on POLLUX or NEMESIS" >&2; return 1 ;;
+    *) bo_log "$d" refused "$m"; echo "refused: $d is not on POLLUX or NEMESIS" >&2; return 1 ;;
   esac
 }
 
@@ -1000,7 +1039,7 @@ case "${1:-}" in
     fi
     ;;
   blackout)
-    blackout_cmd "${2:-}" "${3:-}" || exit 1
+    blackout_cmd "${2:-}" || exit 1
     ;;
   displays)
     case "${2:-}" in

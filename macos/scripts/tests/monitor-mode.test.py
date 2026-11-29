@@ -846,12 +846,14 @@ class LupaVoiceGateTest(FakeDesk):
         monitor.write_text('#!/bin/bash\nprintf "%s\\n" "$*"\n')
         monitor.chmod(0o755)
         gate = SCRIPT.with_name("mon-voice-gate.sh")
-        for command in ["lupa pollux", "lupa work", "lupa nemesis", "lupa work; id"]:
+        blackouts = ["blackout romulus", "blackout remus", "blackout lupa", "blackout off"]
+        for command in ["lupa pollux", "lupa work", "lupa nemesis", "lupa work; id",
+                        "blackout tiber", *blackouts]:
             with self.subTest(command=command):
                 env = dict(self.env, SSH_ORIGINAL_COMMAND=command)
                 r = subprocess.run(["/bin/bash", str(gate)], env=env,
                                    capture_output=True, text=True, timeout=5)
-                allowed = command in ["lupa pollux", "lupa work"]
+                allowed = command in ["lupa pollux", "lupa work", *blackouts]
                 self.assertEqual(r.returncode, 0 if allowed else 1, r.stderr)
                 if allowed:
                     self.assertEqual(r.stdout.strip(), command)
@@ -866,8 +868,15 @@ class BlackoutTest(FakeDesk):
         super().setUp()
         bindir = self.home / "bin"
         for name, body in {
-            "hs": 'echo "hs $*" >> "$HOME/calls.log"\n[ -e "$HOME/hs-fail" ] && exit 1\necho true',
-            "open": 'echo "open $*" >> "$HOME/calls.log"\n[ -e "$HOME/open-fail" ] && exit 1\nexit 0',
+            # hs-exit holds an exit status, hs-reply a canned reply; default tokens otherwise
+            "hs": 'echo "hs $*" >> "$HOME/calls.log"\n'
+                  '[ -e "$HOME/hs-reply" ] && cat "$HOME/hs-reply"\n'
+                  '[ -e "$HOME/hs-exit" ] && exit $(cat "$HOME/hs-exit")\n'
+                  '[ -e "$HOME/hs-reply" ] && exit 0\n'
+                  'case "$*" in *clear*) echo cleared ;; *) echo covered ;; esac',
+            # open writes $HOME/open-token where the URL handler would
+            "open": 'echo "open $*" >> "$HOME/calls.log"\n[ -e "$HOME/open-fail" ] && exit 1\n'
+                    '[ -e "$HOME/open-token" ] && cp "$HOME/open-token" "$HOME/.local/state/monitor-mode/blackout.result"\nexit 0',
             "ssh": 'echo "ssh $*" >> "$HOME/calls.log"\n[ -e "$HOME/ssh-fail" ] && exit 255\nexit 0',
         }.items():
             exe = bindir / name
@@ -937,15 +946,68 @@ class BlackoutTest(FakeDesk):
         r = self.run_mm("blackout", "off")
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_a_silent_hammerspoon_falls_back_to_its_url_and_fails_if_that_fails_too(self):
-        (self.home / "hs-fail").touch()
+    def reply(self, text, exit_code=None):
+        (self.home / "hs-reply").write_text(text + "\n")
+        if exit_code is not None:
+            (self.home / "hs-exit").write_text(str(exit_code))
+
+    def test_an_unreachable_port_falls_back_to_the_url_and_is_confirmed(self):
+        (self.home / "hs-exit").write_text("69")
+        (self.home / "open-token").write_text("covered\n")
         r = self.run_mm("blackout", "lupa")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"open -g hammerspoon://blackout?screen={LUPA}", self.calls()[-1])
-        (self.home / "open-fail").touch()
+        self.assertIn(" lupa url covered", (self.state / "blackout.log").read_text())
+
+    def test_an_unconfirmed_url_fallback_fails(self):
+        (self.home / "hs-exit").write_text("69")
+        for broken in ("open-fail", None):          # open fails / open writes nothing
+            if broken:
+                (self.home / broken).touch()
+            r = self.run_mm("blackout", "lupa")
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr.strip().splitlines()[-1], "FAILED: Hammerspoon did not answer")
+
+    def test_a_lua_error_does_not_fall_back_and_is_reported(self):
+        self.reply("[string]:1: attempt to index a nil value (global 'blackout')", 65)
         r = self.run_mm("blackout", "lupa")
         self.assertEqual(r.returncode, 1)
-        self.assertEqual(r.stderr.strip().splitlines()[-1], "FAILED: Hammerspoon did not answer")
+        self.assertIn("FAILED: Hammerspoon said: [string]:1: attempt to index", r.stderr)
+        self.assertFalse([c for c in self.calls() if c.startswith("open ")])
+
+    def test_a_reply_that_is_not_the_token_is_reported_and_logged_in_full(self):
+        self.reply("true")
+        r = self.run_mm("blackout", "lupa")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.strip().splitlines()[-1], "FAILED: Hammerspoon said: true")
+        self.assertIn("rc=0 true", (self.state / "blackout.log").read_text())
+
+    def test_noscreen_says_the_screen_was_not_found(self):
+        self.reply("noscreen")
+        r = self.run_mm("blackout", "lupa")
+        self.assertEqual(r.stderr.strip().splitlines()[-1], "FAILED: Hammerspoon could not find that screen")
+
+    def test_a_cover_on_nemesis_whose_task_fails_exits_1(self):
+        self.on_nemesis("remus")
+        (self.home / "ssh-fail").touch()
+        r = self.run_mm("blackout", "remus")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED: NEMESIS overlay task did not run", r.stderr)
+
+    def test_off_restores_nemesis_even_when_hammerspoon_fails_and_returns_its_result(self):
+        self.on_nemesis("remus")
+        self.reply("boom", 65)
+        r = self.run_mm("blackout", "off")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(any("mon-movie-off" in c for c in self.calls()), self.calls())
+
+    def test_every_run_appends_a_line_naming_the_engine(self):
+        self.on_nemesis("remus")
+        self.run_mm("blackout", "lupa")
+        self.run_mm("blackout", "remus")
+        log = (self.state / "blackout.log").read_text().splitlines()
+        self.assertRegex(log[0], r"^\S+ \S+ lupa hs covered$")
+        self.assertRegex(log[-1], r"^\S+ \S+ remus nemesis-right rc=0$")
 
     def test_an_unknown_screen_is_a_usage_error(self):
         r = self.run_mm("blackout", "tiber")
