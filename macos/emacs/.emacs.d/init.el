@@ -7965,19 +7965,36 @@ Starts the live-server first if nothing is listening yet."
     (let ((root (ignore-errors (projectile-project-root))))
       (and root (string= (file-truename root) (file-truename mr-x/casa-dev-root)))))
 
-  (defun mr-x/spawn-casa-dev ()
-    "Spawn a frame 'Dev: casa' with a vterm running Casa's dev server."
-    (interactive)
+  (defun mr-x/casa-dev--start (frame)
+    "Show a fresh `mr-x/casa-dev-buffer' running Casa's dev server as FRAME's only window.
+The vterm is built off-screen and marked raised: vterm buffers are popups
+here (`mr-x/popup-buffer-p'), and a popup lands in a side window, which
+`delete-other-windows' refuses to leave alone."
     (when (get-buffer mr-x/casa-dev-buffer)
       (let ((kill-buffer-query-functions nil)) (kill-buffer mr-x/casa-dev-buffer)))
-    (let ((frame (make-frame '((name . "Dev: casa")))))
+    (with-selected-frame frame
+      (let* ((default-directory mr-x/casa-dev-root)
+             (buf (save-window-excursion (multi-vterm) (current-buffer))))
+        (with-current-buffer buf
+          (rename-buffer mr-x/casa-dev-buffer)
+          (setq-local popper-popup-status 'raised))
+        (let ((win (or (window-main-window frame) (frame-first-window frame))))
+          (when (window-parameter win 'window-side) (setq win (frame-first-window frame)))
+          (select-window win)
+          (delete-other-windows-internal win)
+          (set-window-buffer win buf))
+        (with-current-buffer buf
+          (vterm-send-string mr-x/casa-dev-command)
+          (vterm-send-return))
+        buf)))
+
+  (defun mr-x/spawn-casa-dev ()
+    "Show Casa's dev server in the frame 'Dev: casa' (made if missing), running."
+    (interactive)
+    (let ((frame (or (seq-find (lambda (f) (equal (frame-parameter f 'name) "Dev: casa")) (frame-list))
+                     (make-frame '((name . "Dev: casa"))))))
       (select-frame-set-input-focus frame)
-      (let ((default-directory mr-x/casa-dev-root))
-        (multi-vterm)
-        (rename-buffer mr-x/casa-dev-buffer)
-        (delete-other-windows)
-        (vterm-send-string mr-x/casa-dev-command)
-        (vterm-send-return))
+      (mr-x/casa-dev--start frame)
       (message "Casa dev: http://localhost:5173/")))
 
   (defun mr-x/restart-casa-dev (&optional clear)
