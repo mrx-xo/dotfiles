@@ -240,6 +240,17 @@ sketchybar --add item codex_b_usage left                                     \
                       label.padding_left=0                                   \
                       click_script='open https://chatgpt.com/codex/settings/usage'
 
+# Match the Claude/Codex divider, with extra room before the Emacs icon.
+sketchybar --add item codex_emacs_sep left                                   \
+           --set      codex_emacs_sep                                        \
+                      icon=                                                  \
+                      icon.padding_left=0                                    \
+                      icon.padding_right=0                                   \
+                      label="|"                                              \
+                      label.color=0xFFFFFFFF                                 \
+                      label.padding_left=6                                   \
+                      label.padding_right=12
+
 # Emacs daemon status: the cacodemon, narrating startup. Last on the left so
 # its label has room to grow toward the centered title.
 bash ./plugins/emacs-status-setup.sh
