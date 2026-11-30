@@ -417,7 +417,7 @@ Each plist has :title :state :category :priority :closed :file :pos.
                 (project-dashboard-art-by-index art-index))
         (let ((cached (project-dashboard-art-cache-read project-name)))
           (setq project-dashboard--current-art
-                (or cached (project-dashboard-art-random)))
+                (or cached project-dashboard-art-pending))
           (unless cached
             (let ((dashboard-buffer (current-buffer)))
               (project-dashboard-art-generate
@@ -425,7 +425,9 @@ Each plist has :title :state :category :priority :closed :file :pos.
                (lambda (art)
                  (when (buffer-live-p dashboard-buffer)
                    (with-current-buffer dashboard-buffer
-                     (setq project-dashboard--current-art art)
+                     ;; '("") rather than nil on failure, so the next
+                     ;; render does not start another generation.
+                     (setq project-dashboard--current-art (or art '("")))
                      (project-dashboard--render))))))))))
     (let ((art-start (point)))
       (dolist (line project-dashboard--current-art)

@@ -233,6 +233,12 @@ Returns nil if INDEX is out of bounds."
   :type 'integer
   :group 'project-dashboard-art)
 
+(defcustom project-dashboard-art-pending
+  '("shh... the artist is at work")
+  "Lines shown in place of art while a project's first piece is generated."
+  :type '(repeat string)
+  :group 'project-dashboard-art)
+
 (defcustom project-dashboard-art-subjects
   '("mountain range" "sailing ship" "city skyline" "lighthouse"
     "forest" "storm cloud" "desert" "waves")
@@ -428,7 +434,8 @@ CALLBACK receives nil when the process fails or produces no output."
 
 (defun project-dashboard-art-generate (project-name &optional callback force)
   "Generate and cache art for PROJECT-NAME asynchronously.
-Call CALLBACK with generated art, or collection art if both backends fail.
+Call CALLBACK with generated art.  If both backends fail, call it with the
+previously cached art, or nil when there is none.
 Unless FORCE is non-nil, return cached art through CALLBACK without spawning a
 process.  Return non-nil when this call starts generation."
   (let ((cached (and (not force) (project-dashboard-art-cache-read project-name))))
@@ -457,8 +464,7 @@ process.  Return non-nil when this call starts generation."
                           project-name)
                  (when callback
                    (funcall callback
-                            (or (project-dashboard-art-cache-read project-name)
-                                (project-dashboard-art-random))))))
+                            (project-dashboard-art-cache-read project-name)))))
              (run (backend fallback)
                (project-dashboard-art--run-backend
                 backend prompt
@@ -490,7 +496,7 @@ process.  Return non-nil when this call starts generation."
          (lambda (art)
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
-               (setq project-dashboard--current-art art)
+               (setq project-dashboard--current-art (or art '("")))
                (project-dashboard--render))))
          t)
         (message "Generating new dashboard art for %s" project-name)

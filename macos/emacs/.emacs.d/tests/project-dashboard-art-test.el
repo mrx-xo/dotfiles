@@ -74,20 +74,40 @@
     (should (eq (project-dashboard-art--load-state) 'claude))))
 
 (ert-deftest project-dashboard-art-test-falls-back-after-both-backends-fail ()
-  "Both backend failures should return collection art and leave no cache."
+  "Both backend failures should return no art and leave no cache."
   (project-dashboard-art-test--with-cache
-    (let (backends result)
+    (let (backends (result 'unset))
       (cl-letf (((symbol-function 'project-dashboard-art--run-backend)
                  (lambda (backend _prompt callback)
                    (push backend backends)
-                   (funcall callback nil)))
-                ((symbol-function 'project-dashboard-art-random)
-                 (lambda () project-dashboard-art-cat)))
+                   (funcall callback nil))))
         (should (project-dashboard-art-generate
                  "failure" (lambda (art) (setq result art))))
         (should (equal (nreverse backends) '(codex claude)))
-        (should (equal result project-dashboard-art-cat))
+        (should-not result)
         (should-not (project-dashboard-art-cache-read "failure"))))))
+
+(ert-deftest project-dashboard-art-test-uncached-header-shows-pending ()
+  "An uncached project shows the pending text, never collection art.
+Distinct from the generate tests: this covers what the header renders."
+  (project-dashboard-art-test--with-cache
+    (let (callback)
+      (cl-letf (((symbol-function 'project-dashboard-art-generate)
+                 (lambda (_name cb &rest _) (setq callback cb) t))
+                ((symbol-function 'project-dashboard-art-random)
+                 (lambda () (error "Collection art must not be used")))
+                ((symbol-function 'project-dashboard--get-git-branch)
+                 #'ignore)
+                ((symbol-function 'project-dashboard--render) #'ignore))
+        (with-temp-buffer
+          (setq-local project-dashboard--project-root "/tmp/fresh-project/")
+          (project-dashboard--render-header "fresh-project")
+          (should (string-match-p "the artist is at work" (buffer-string)))
+          (should (equal project-dashboard--current-art
+                         project-dashboard-art-pending))
+          ;; Generation fails: blank art, not nil (nil would retrigger).
+          (funcall callback nil)
+          (should (equal project-dashboard--current-art '(""))))))))
 
 (ert-deftest project-dashboard-art-test-backend-command ()
   "Backend argv should carry the timeout, the CLI, and the prompt."
