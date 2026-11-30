@@ -4800,7 +4800,9 @@ prepended, so they shadow any inherited ANTHROPIC_* values."
       ;; the first entry).  The phone spawn path stays on the first entry.
       (defvar mr-x/agent-shell-codex-accounts
         '(("main" . nil)
-          ("B" . "~/.codex-b"))
+          ;; Account B disabled for now; keep its login and history on disk.
+          ;; ("B" . "~/.codex-b")
+          )
         "Codex accounts as (NAME . CODEX-HOME).
 A nil home means Codex's default ~/.codex.  The first entry is the
 default and the only one the phone spawn path uses.")

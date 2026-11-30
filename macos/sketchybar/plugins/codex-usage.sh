@@ -8,7 +8,8 @@
 # rises when Codex is used, so a stale reading is still true. The one failure
 # mode is the window rolling over, which resets_at detects.
 #
-# Two accounts are in play: the default login under ~/.codex, and the second
+# Account B is disabled for now; only the default account is updated.
+# The saved setup supports the default login under ~/.codex, and the second
 # ChatGPT account under CODEX_HOME=~/.codex-b. Each gets its own sketchybar
 # item so the colors are independent - the point of the second account is to
 # see at a glance which one still has quota.
@@ -129,4 +130,4 @@ print(int(round(w.get("used_percent", -1))), int(w.get("resets_at", 0)))
 # The separator between the two readings is its own item, left alone here: it
 # stays white so it never reads as a warning belonging to either account.
 update_account "$NAME"   "$CODEX_HOME_A" "$CACHE_DIR/codex-usage"
-update_account "$NAME_B" "$CODEX_HOME_B" "$CACHE_DIR/codex-b-usage"
+# update_account "$NAME_B" "$CODEX_HOME_B" "$CACHE_DIR/codex-b-usage"

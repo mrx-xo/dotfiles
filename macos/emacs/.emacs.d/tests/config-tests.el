@@ -558,7 +558,9 @@ permission set to allow, the OpenCode analogue of bypassPermissions."
 
 (ert-deftest config-test-preset-prompt-lists-every-key-by-vendor ()
   "The preset picker shows one row per vendor and every preset key."
-  (let ((prompt (mr-x/agent-shell--preset-prompt "Preset: ")))
+  (let* ((mr-x/agent-shell-codex-accounts
+          '(("main" . nil) ("B" . "~/.codex-b")))
+         (prompt (mr-x/agent-shell--preset-prompt "Preset: ")))
     (dolist (preset mr-x/agent-shell-presets)
       (should (string-match-p (concat "\\(^\\| \\)" (regexp-quote (string (car preset))) " ")
                               prompt)))
@@ -567,6 +569,9 @@ permission set to allow, the OpenCode analogue of bypassPermissions."
                                               mr-x/agent-shell-presets))))
                (length (split-string prompt "\n"))))
     (should (string-match-p "asks account" prompt)))
+  (let ((mr-x/agent-shell-codex-accounts '(("main" . nil))))
+    (should-not (string-match-p "asks account"
+                                (mr-x/agent-shell--preset-prompt "Preset: "))))
   (should (eq (mr-x/agent-shell--preset-vendor (assq ?f mr-x/agent-shell-presets)) 'claude))
   (should (eq (mr-x/agent-shell--preset-vendor (assq ?a mr-x/agent-shell-presets)) 'codex))
   (should (eq (mr-x/agent-shell--preset-vendor (assq ?g mr-x/agent-shell-presets)) 'opencode))
@@ -590,7 +595,7 @@ permission set to allow, the OpenCode analogue of bypassPermissions."
   "Account B runs codex-acp with CODEX_HOME=~/.codex-b and a named buffer."
   (require 'agent-shell-openai)
   (let* ((seen nil)
-         (account (assoc "B" mr-x/agent-shell-codex-accounts))
+         (account '("B" . "~/.codex-b"))
          (config (mr-x/agent-shell--config-for-codex-account
                   (agent-shell-openai-make-codex-config) account)))
     (should (equal (alist-get :buffer-name config) "Codex B"))
@@ -607,7 +612,9 @@ permission set to allow, the OpenCode analogue of bypassPermissions."
 (ert-deftest config-test-codex-account-resume-from-transcript-header ()
   "A \"Codex B\" transcript resumes on account B; others fall through."
   (require 'agent-shell-openai)
-  (let ((header nil))
+  (let ((header nil)
+        (mr-x/agent-shell-codex-accounts
+         '(("main" . nil) ("B" . "~/.codex-b"))))
     (cl-letf (((symbol-function 'agent-recall--read-agent-name)
                (lambda (_file) header)))
       (setq header "Codex B")
@@ -624,8 +631,10 @@ permission set to allow, the OpenCode analogue of bypassPermissions."
   (should-not (assq ?B mr-x/agent-shell-presets))
   (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?\r)))
     (should (equal (car (mr-x/agent-shell--read-codex-account)) "main")))
-  (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?2)))
-    (should (equal (car (mr-x/agent-shell--read-codex-account)) "B"))))
+  (let ((mr-x/agent-shell-codex-accounts
+         '(("main" . nil) ("B" . "~/.codex-b"))))
+    (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?2)))
+      (should (equal (car (mr-x/agent-shell--read-codex-account)) "B")))))
 
 (ert-deftest config-test-agent-shell-clone-reuses-current-model-in-fresh-session ()
   "Clone starts a fresh shell with the source provider, model, and directory."

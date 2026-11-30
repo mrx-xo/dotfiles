@@ -241,8 +241,10 @@ Returns nil if INDEX is out of bounds."
   :group 'project-dashboard-art)
 
 (defcustom project-dashboard-art-codex-home
-  (let ((home (expand-file-name "~/.codex-b")))
-    (when (file-directory-p home) home))
+  nil
+  ;; Account B disabled for now; restore this default to use it again:
+  ;; (let ((home (expand-file-name "~/.codex-b")))
+  ;;   (when (file-directory-p home) home))
   "CODEX_HOME for the codex backend, or nil for codex's default login.
 Each CODEX_HOME holds its own ChatGPT login, so this selects which
 account's quota the generation spends."

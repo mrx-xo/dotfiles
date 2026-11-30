@@ -202,9 +202,7 @@ sketchybar --add item claude_sep left                                        \
                       label.padding_left=6                                   \
                       label.padding_right=4
 
-# Two ChatGPT accounts share one openai icon: the default login on the left of
-# the separator, the ~/.codex-b account on the right. Separate items so each
-# percentage carries its own warning color; codex-usage.sh drives both.
+# Default ChatGPT account quota. Account B is disabled below for now.
 sketchybar --add item codex_usage left                                       \
            --set      codex_usage                                            \
                       icon=":openai:"                                        \
@@ -216,29 +214,30 @@ sketchybar --add item codex_usage left                                       \
                       update_freq=60                                         \
                       click_script='open https://chatgpt.com/codex/settings/usage'
 
-# The separator is its own item so it stays white: sharing a label with either
-# account would paint it that account's warning color, which reads as a status
-# it does not have. The glyph sits right of center in its box, so the right
-# padding is larger; 7/13 matches the gaps around Claude's dot.
-sketchybar --add item codex_sep left                                         \
-           --set      codex_sep                                              \
-                      icon=                                                  \
-                      icon.padding_left=0                                    \
-                      icon.padding_right=0                                   \
-                      label="·"                                              \
-                      label.color=0xFFFFFFFF                                 \
-                      label.padding_left=7                                   \
-                      label.padding_right=13                                 \
-                      click_script='open https://chatgpt.com/codex/settings/usage'
+# Account B disabled for now; restore these items and its plugin update together.
+# # The separator is its own item so it stays white: sharing a label with either
+# # account would paint it that account's warning color, which reads as a status
+# # it does not have. The glyph sits right of center in its box, so the right
+# # padding is larger; 7/13 matches the gaps around Claude's dot.
+# sketchybar --add item codex_sep left                                         \
+#            --set      codex_sep                                              \
+#                       icon=                                                  \
+#                       icon.padding_left=0                                    \
+#                       icon.padding_right=0                                   \
+#                       label="·"                                              \
+#                       label.color=0xFFFFFFFF                                 \
+#                       label.padding_left=7                                   \
+#                       label.padding_right=13                                 \
+#                       click_script='open https://chatgpt.com/codex/settings/usage'
 
-sketchybar --add item codex_b_usage left                                     \
-           --set      codex_b_usage                                          \
-                      icon=                                                  \
-                      icon.padding_left=0                                    \
-                      icon.padding_right=0                                   \
-                      label="--%"                                            \
-                      label.padding_left=0                                   \
-                      click_script='open https://chatgpt.com/codex/settings/usage'
+# sketchybar --add item codex_b_usage left                                     \
+#            --set      codex_b_usage                                          \
+#                       icon=                                                  \
+#                       icon.padding_left=0                                    \
+#                       icon.padding_right=0                                   \
+#                       label="--%"                                            \
+#                       label.padding_left=0                                   \
+#                       click_script='open https://chatgpt.com/codex/settings/usage'
 
 # Match the Claude/Codex divider, with extra room before the Emacs icon.
 sketchybar --add item codex_emacs_sep left                                   \
