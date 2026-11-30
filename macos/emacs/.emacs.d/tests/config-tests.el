@@ -625,14 +625,19 @@ permission set to allow, the OpenCode analogue of bypassPermissions."
         (should-not (mr-x/agent-shell--codex-account-config-for-transcript "x"))))))
 
 (ert-deftest config-test-codex-account-prompt-only-for-codex-presets ()
-  "Only Codex presets ask for an account; RET picks the first, 2 the second."
+  "Only Codex presets ask for an account, and only when there are several.
+One account returns unasked; with two, RET picks the first, 2 the second."
   (should (mr-x/agent-shell--codex-preset-p (assq ?c mr-x/agent-shell-presets)))
   (should-not (mr-x/agent-shell--codex-preset-p (assq ?f mr-x/agent-shell-presets)))
   (should-not (assq ?B mr-x/agent-shell-presets))
-  (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?\r)))
-    (should (equal (car (mr-x/agent-shell--read-codex-account)) "main")))
+  (let ((mr-x/agent-shell-codex-accounts '(("main" . nil))))
+    (cl-letf (((symbol-function 'read-char-choice)
+               (lambda (&rest _) (error "Must not prompt with one account"))))
+      (should (equal (car (mr-x/agent-shell--read-codex-account)) "main"))))
   (let ((mr-x/agent-shell-codex-accounts
          '(("main" . nil) ("B" . "~/.codex-b"))))
+    (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?\r)))
+      (should (equal (car (mr-x/agent-shell--read-codex-account)) "main")))
     (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?2)))
       (should (equal (car (mr-x/agent-shell--read-codex-account)) "B")))))
 

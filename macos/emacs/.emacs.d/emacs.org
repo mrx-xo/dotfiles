@@ -4812,22 +4812,25 @@ default and the only one the phone spawn path uses.")
         (eq (nth 4 preset) 'agent-shell-openai-make-codex-config))
 
       (defun mr-x/agent-shell--read-codex-account ()
-        "Ask which of `mr-x/agent-shell-codex-accounts' to use; RET = the first."
-        (let* ((accounts mr-x/agent-shell-codex-accounts)
-               (prompt (concat (propertize "Account" 'face 'bold) "  "
-                               (string-join
-                                (seq-map-indexed (lambda (pair i)
-                                                   (concat (propertize (number-to-string (1+ i))
-                                                                       'face 'bold)
-                                                           " " (car pair)))
-                                                 accounts)
-                                "   ")
-                               (propertize "   RET = " 'face 'shadow)
-                               (propertize (car (car accounts)) 'face 'shadow)
-                               ": "))
-               (keys (number-sequence ?1 (+ ?0 (length accounts))))
-               (char (read-char-choice prompt (cons ?\r keys))))
-          (if (eq char ?\r) (car accounts) (nth (- char ?1) accounts))))
+        "Ask which of `mr-x/agent-shell-codex-accounts' to use; RET = the first.
+With a single account there is nothing to choose, so return it unasked."
+        (if (null (cdr mr-x/agent-shell-codex-accounts))
+            (car mr-x/agent-shell-codex-accounts)
+          (let* ((accounts mr-x/agent-shell-codex-accounts)
+                 (prompt (concat (propertize "Account" 'face 'bold) "  "
+                                 (string-join
+                                  (seq-map-indexed (lambda (pair i)
+                                                     (concat (propertize (number-to-string (1+ i))
+                                                                         'face 'bold)
+                                                             " " (car pair)))
+                                                   accounts)
+                                  "   ")
+                                 (propertize "   RET = " 'face 'shadow)
+                                 (propertize (car (car accounts)) 'face 'shadow)
+                                 ": "))
+                 (keys (number-sequence ?1 (+ ?0 (length accounts))))
+                 (char (read-char-choice prompt (cons ?\r keys))))
+            (if (eq char ?\r) (car accounts) (nth (- char ?1) accounts)))))
 
       (defun mr-x/agent-shell--config-for-codex-account (config account)
         "Return CONFIG pointed at Codex ACCOUNT, a (NAME . CODEX-HOME) pair.
