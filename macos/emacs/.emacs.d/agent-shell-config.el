@@ -1644,6 +1644,8 @@ silent context-only capture with no marker."
         ;; The pane owns chat names: the manager shows and edits the same
         ;; labels as the pane tabs instead of keeping its own list.
         (require 'major-pane)
+        ;; Use the same permission-mode words as the pane banner and presets.
+        (setq agent-shell-manager-mode-name-function #'major-pane-mode-word)
         (setq agent-shell-manager-label-function
               (lambda (buffer) (gethash buffer major-pane--labels))
               agent-shell-manager-set-label-function
