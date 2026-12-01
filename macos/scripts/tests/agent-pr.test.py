@@ -97,6 +97,17 @@ class Misc(unittest.TestCase):
     def test_elisp_string(self):
         self.assertEqual(ap.elisp_string('a "b" \\c'), '"a \\"b\\" \\\\c"')
 
+    def test_emacs_form_serves_a_daemon_on_either_name(self):
+        # A daemon still running the pre-rename code gets the old function and
+        # is never made to load the renamed package beside it.
+        form = ap.emacs_form("diff-haven-author-agent-record", '42 "x"')
+        self.assertEqual(
+            form,
+            "(if (and (featurep 'review-author-agent) (not (featurep 'diff-haven-author-agent)))"
+            ' (review-author-agent-record 42 "x")'
+            " (progn (require 'diff-haven-author-agent)"
+            ' (diff-haven-author-agent-record 42 "x")))')
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -523,10 +523,13 @@ The assertion is truename-based, so `/private/var' (the macOS case) needs no
   (should (eq (lookup-key syzygy-park-list-mode-map (kbd "C-c H")) #'syzygy-park-list-ask-all-here))
   (should (eq (lookup-key syzygy-park-list-mode-map (kbd "C-c F")) #'syzygy-park-list-ask-all-fork)))
 
-(require 'diff-haven-session)
-(require 'diff-haven-session-test)
+;; The viewer lives in its own repository (diff-haven).  Where that checkout
+;; is not on the load path, the three tests below skip.
+(require 'diff-haven-session nil t)
+(require 'diff-haven-session-test nil t)
 
 (ert-deftest syzygy-park-review-origin-maps-region-to-source-lines ()
+  (skip-unless (featurep 'diff-haven-session-test))
   (save-window-excursion
     (let ((s (diff-haven-session-start (diff-haven-session-test--source diff-haven-session-test--spec))))
       (unwind-protect
@@ -540,6 +543,7 @@ The assertion is truename-based, so `/private/var' (the macOS case) needs no
 
 
 (ert-deftest syzygy-park-review-old-region-skips-padding-and-keeps-rename ()
+  (skip-unless (featurep 'diff-haven-session-test))
   (save-window-excursion
     (let ((transient-mark-mode t)
           (s (diff-haven-session-start
@@ -561,6 +565,7 @@ The assertion is truename-based, so `/private/var' (the macOS case) needs no
         (diff-haven-session-quit)))))
 
 (ert-deftest syzygy-park-review-panel-origin-uses-file-at-point ()
+  (skip-unless (featurep 'diff-haven-session-test))
   (require 'diff-haven-panel)
   (diff-haven-session-test--with s
     (diff-haven-panel-open s)

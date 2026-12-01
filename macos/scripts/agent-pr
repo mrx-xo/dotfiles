@@ -151,7 +151,20 @@ def emacs(expr):
 def emacs_call(fn, *args):
     lisp_args = " ".join(a if isinstance(a, str) and a.startswith("(") else
                          (str(a) if isinstance(a, int) else elisp_string(a)) for a in args)
-    return emacs(f"(progn (require 'diff-haven-author-agent) ({fn} {lisp_args}))")
+    return emacs(emacs_form(fn, lisp_args))
+
+
+def emacs_form(fn, lisp_args):
+    """Call FN in Emacs, or its pre-rename name in a daemon that still runs that code.
+
+    The viewer was renamed from review- to diff-haven-.  A daemon that loaded
+    the old code and has not been switched must not load the new package
+    beside it, so it is asked for the old function instead.
+    """
+    old = fn.replace("diff-haven-", "review-", 1)
+    return ("(if (and (featurep 'review-author-agent) (not (featurep 'diff-haven-author-agent)))"
+            f" ({old} {lisp_args})"
+            f" (progn (require 'diff-haven-author-agent) ({fn} {lisp_args})))")
 
 
 def record(pr=None, head=None, notes=None):

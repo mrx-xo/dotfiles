@@ -8322,6 +8322,19 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
 
   ;; Rainbow parens in the review panes and walkthrough cards: they fontify
   ;; with mode hooks delayed, so the prog-mode hook never turns it on there.
+  ;; diff-haven, the review viewer, lives in its own repository.  A machine
+  ;; without the checkout starts cleanly and has no review commands.
+  (let ((dir (expand-file-name "~/src/diff-haven")))
+    (when (file-directory-p dir)
+      (add-to-list 'load-path dir)))
+  ;; Names from before the 2026-12 rename that agent-pr on an older checkout
+  ;; may still call.  Remove when the package is published.
+  (with-eval-after-load 'diff-haven-author-agent
+    (define-obsolete-function-alias 'review-author-agent-record
+      #'diff-haven-author-agent-record "2026-12")
+    (define-obsolete-function-alias 'review-author-agent-mark-start
+      #'diff-haven-author-agent-mark-start "2026-12"))
+
   (with-eval-after-load 'diff-haven-session
     (add-hook 'diff-haven-session-fontify-hook
               (lambda () (when (fboundp 'rainbow-delimiters-mode) (rainbow-delimiters-mode 1)))))

@@ -13,6 +13,9 @@ if [[ "${1:-}" == "--emacs" ]]; then
 fi
 
 paths=("$root/shared/emacs/lisp/syzygy" "$root/macos/emacs/.emacs.d/lisp" "$root/macos/emacs/.emacs.d/tests")
+# The review viewer is its own repository; its park tests skip without it.
+diff_haven="${DIFF_HAVEN_DIR:-$HOME/src/diff-haven}"
+[[ -d "$diff_haven" ]] && paths+=("$diff_haven" "$diff_haven/test")
 [[ -d "$HOME/roaming/projects/agent-recall" ]] && paths+=("$HOME/roaming/projects/agent-recall")
 
 args=()
