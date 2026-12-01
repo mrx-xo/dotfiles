@@ -23,6 +23,8 @@ local views = {}      -- board id -> hs.webview
 local readyViews = {} -- JavaScript must wait for didFinishNavigation
 local visible = true  -- recreated visible by default on every reload
 local overlayScreen = nil -- UUID while summoned; wallpaper visibility is kept separately
+local dragOffset = nil    -- {x, y} into the overlay screen's frame once dragged; nil = centered
+local rememberPosition = false -- when on, summons and display moves keep dragOffset
 local lastModsJS = "window.__setMods({cmd:false,alt:false,shift:false,ctrl:false,fn:false})"
 
 local function applyPresentation(wv)
@@ -102,6 +104,10 @@ local function place()
       local width = math.min(1080, f.w - 48)
       local height = math.min(520, f.h - 48, width * 520 / 1080)
       r = {x = (f.w - width) / 2, y = (f.h - height) / 2, w = width, h = height}
+      if dragOffset then
+        r.x = math.max(0, math.min(dragOffset.x, f.w - width))
+        r.y = math.max(0, math.min(dragOffset.y, f.h - height))
+      end
     end
     applyPresentation(wv)
     wv:frame(hs.geometry.rect(f.x + r.x, f.y + r.y, r.w, r.h))
@@ -116,6 +122,7 @@ function M.toggle()
 end
 
 function M.toggleOverlay()
+  if not rememberPosition then dragOffset = nil end -- otherwise every summon starts centered
   if overlayScreen then
     overlayScreen = nil
     -- Reset even if the wallpaper was hidden before summoning.
@@ -138,8 +145,67 @@ function M.moveToDisplay(index)
     return "unavailable"
   end
   overlayScreen = screen:getUUID()
+  if not rememberPosition then dragOffset = nil end
   place()
   return "moved"
+end
+
+-- ---- optional drag mode for the summoned overlay (cmd+ctrl+alt+D) ----------
+-- Off by default, so clicks on the overlay behave as before. While on, a
+-- left-drag that starts inside the overlay moves it and is consumed; clicks
+-- anywhere else pass through. The wallpaper widget never moves.
+local mouseTypes = hs.eventtap.event.types
+local grab = nil -- {dx, dy} from the overlay's top-left to the mouse while dragging
+
+local function inside(p, fr)
+  return p.x >= fr.x and p.x < fr.x + fr.w and p.y >= fr.y and p.y < fr.y + fr.h
+end
+
+M.dragTap = hs.eventtap.new({ mouseTypes.leftMouseDown, mouseTypes.leftMouseDragged,
+  mouseTypes.leftMouseUp }, function(e)
+  local t, p = e:getType(), e:location()
+  local wv = views.ir
+  if t == mouseTypes.leftMouseDown then
+    local fr = wv:frame()
+    if not overlayScreen or not inside(p, fr) then return false end
+    grab = { dx = p.x - fr.x, dy = p.y - fr.y }
+    return true
+  end
+  if not grab then return false end
+  local fr = wv:frame()
+  wv:frame(hs.geometry.rect(p.x - grab.dx, p.y - grab.dy, fr.w, fr.h))
+  if t == mouseTypes.leftMouseUp then
+    grab = nil
+    local screen = overlayScreen and hs.screen.find(overlayScreen)
+    if screen then
+      local sf, nf = screen:frame(), wv:frame()
+      dragOffset = { x = nf.x - sf.x, y = nf.y - sf.y }
+    end
+  end
+  return true
+end)
+
+function M.toggleDrag()
+  if M.dragTap:isEnabled() then
+    M.dragTap:stop()
+    grab = nil
+    hs.alert.show("Keymap: drag off")
+  else
+    M.dragTap:start()
+    hs.alert.show("Keymap: drag on")
+  end
+end
+
+-- Put the overlay back in the middle of its display.
+function M.recenterOverlay()
+  dragOffset = nil
+  if overlayScreen then place() end
+end
+
+-- Keep the dragged spot across dismiss/summon and Hyper + 1-5 moves.
+function M.toggleRememberPosition()
+  rememberPosition = not rememberPosition
+  hs.alert.show(rememberPosition and "Keymap: remember spot on" or "Keymap: remember spot off")
 end
 
 -- ---- live modifiers: one eventtap fans out to every webview ----------------
@@ -264,6 +330,7 @@ end
 hs.hotkey.bind({ "cmd", "ctrl" }, "K", M.toggle)
 hs.hotkey.bind({ "cmd", "ctrl", "shift" }, "K", M.toggleKeys)
 hs.hotkey.bind({ "cmd", "ctrl", "alt" }, "K", M.toggleOverlay)
+hs.hotkey.bind({ "cmd", "ctrl", "alt" }, "D", M.toggleDrag)
 
 place()
 

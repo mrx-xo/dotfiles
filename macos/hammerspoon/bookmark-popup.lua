@@ -20,7 +20,8 @@ function M:launch()
         hs.alert.show("Bookmark picker unavailable; check Emacs")
         print("Bookmark picker: " .. stderr)
       end
-      if code ~= 0 or stdout:match("^%s*cancelled%s*$") then
+      -- `ran`: a command bookmark acted without raising Emacs; go back too.
+      if code ~= 0 or stdout:match("^%s*cancelled%s*$") or stdout:match("^%s*ran%s*$") then
         if origin and origin:isRunning() then origin:activate() end
       end
     end,

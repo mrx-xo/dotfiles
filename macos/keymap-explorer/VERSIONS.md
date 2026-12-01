@@ -113,6 +113,24 @@ branch `mrx`). Its entries cite that checkout's commit.
   to the existing `embark-act` binding (verified live 2026-11-04).
   Hyper+E keeps its Emacs window shortcut; no new Emacs binding is needed.
   Included in the explorer draft; firmware and physical acceptance are pending.
+- Nav #26 (Base `O`) adds **Overlay**: hold Enter for Nav, tap O to summon
+  the floating keymap overlay. Planned keycode `LCAG(KC_K)` sends
+  Cmd+Ctrl+Alt+K to the existing Hammerspoon binding
+  (`macos/hammerspoon/keymap-widget.lua`, `toggleOverlay`). Included in
+  the explorer draft (2026-11-30); firmware and physical acceptance are pending.
+- Nav **Bookmarks** (`LCG(KC_B)`) moves from #16 (Base `P`) to #52
+  (left inner thumb, Base Bksp/Ctrl); #16 becomes blank. On Nav, #52
+  no longer falls through to Bksp/Ctrl. Explorer
+  draft only (2026-11-30); firmware and physical acceptance are pending.
+- Nav ladder (2026-11-30), bottom row up: arrows, tabs (#25/#28), windows,
+  spaces. #13 / #16 swap the window west / east (`HYPR(KC_LEFT)` /
+  `HYPR(KC_RGHT)`). #1 / #4 send the window to the previous / next space
+  and follow (`MEH(KC_LEFT)` / `MEH(KC_RGHT)`). #2 creates a space and
+  focuses it (`HYPR(KC_UP)`); #3 destroys the focused space
+  (`HYPR(KC_DOWN)`). The yabai commands are in `macos/skhd/skhdrc`, live
+  now. Agenda moves from #13 to #27 (Base `E`). Home / End / PgUp / PgDn
+  are dropped. Explorer draft only; firmware and physical acceptance are
+  pending.
 
 ## Ledger: KOMAX (Keychron K0 Max, keychron/k0_max)
 

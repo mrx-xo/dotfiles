@@ -26,7 +26,13 @@ local function fixture()
   end
   api.alert = {show = function(s) table.insert(f.alerts, s) end}
   api.hotkey = {bind = function() return resource() end}
-  api.eventtap = {event = hs.eventtap.event, new = function() return resource() end}
+  f.taps = {}
+  api.eventtap = {event = hs.eventtap.event, new = function(types, cb)
+    local tap = resource()
+    tap.types, tap.callback = types, cb
+    table.insert(f.taps, tap)
+    return tap
+  end}
   api.task = {new = function() return resource() end}
   api.webview = {new = function()
     local view = {scripts = {}}
@@ -142,6 +148,93 @@ test("wallpaper toggle hides and restores KOMAX with the Iris", function()
   assert(not km.visible and not f.view.visible)
   f.widget.toggle()
   assert(km.visible and f.view.visible)
+end)
+
+-- Drag is its own behavior: none of the placement tests above exercise mouse
+-- input, and folding it into them would hide which half failed.
+local function mouse(f, kind, x, y)
+  local types = hs.eventtap.event.types
+  for _, tap in ipairs(f.taps) do
+    if tap.enabled then
+      for _, t in ipairs(tap.types) do
+        if t == types[kind] then
+          return tap.callback({getType = function() return types[kind] end,
+            location = function() return {x = x, y = y} end})
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function drag(f, x1, y1, x2, y2)
+  local consumed = mouse(f, "leftMouseDown", x1, y1)
+  mouse(f, "leftMouseDragged", x2, y2)
+  mouse(f, "leftMouseUp", x2, y2)
+  return consumed
+end
+
+test("overlay ignores drags until drag mode is on", function()
+  local f = fixture()
+  f.widget.toggleOverlay()
+  local frame = f.view:frame()
+  assert(not drag(f, frame.x + 10, frame.y + 10, frame.x + 110, frame.y + 60),
+    "click consumed with drag mode off")
+  assert(f.view:frame().x == frame.x and f.view:frame().y == frame.y)
+end)
+
+test("drag mode moves the overlay and the spot survives a screen change", function()
+  local f = fixture()
+  f.widget.toggleOverlay()
+  f.widget.toggleDrag()
+  local frame = f.view:frame()
+  assert(drag(f, frame.x + 60, frame.y + 10, frame.x + 10, frame.y + 60), "drag not consumed")
+  local moved = f.view:frame()
+  assert(moved.x == frame.x - 50 and moved.y == frame.y + 50, "overlay did not follow the mouse")
+  f.screenChanged()
+  assert(f.view:frame().x == moved.x and f.view:frame().y == moved.y, "screen watcher recentered")
+  -- A click outside the overlay is not ours.
+  assert(not drag(f, 0, 0, 50, 50))
+  f.widget.toggleOverlay(); f.widget.toggleOverlay()
+  assert(f.view:frame().x == frame.x, "re-summon kept the dragged spot")
+end)
+
+test("drag mode does nothing to the wallpaper widget", function()
+  local f = fixture()
+  f.widget.toggleDrag()
+  local frame = f.view:frame()
+  assert(not drag(f, frame.x + 10, frame.y + 10, frame.x + 110, frame.y + 60))
+  assert(f.view:frame().x == frame.x)
+end)
+
+test("recenter puts a dragged overlay back in the middle", function()
+  local f = fixture()
+  f.widget.toggleOverlay()
+  f.widget.toggleDrag()
+  local centre = f.view:frame()
+  drag(f, centre.x + 60, centre.y + 10, centre.x + 10, centre.y + 60)
+  f.widget.recenterOverlay()
+  assert(f.view:frame().x == centre.x and f.view:frame().y == centre.y, "recenter missed")
+end)
+
+-- Distinct from the drag test, which asserts the opposite default: re-summon
+-- recenters unless this mode is on.
+test("remember mode keeps the dragged spot across summons and displays", function()
+  local f = fixture()
+  f.widget.toggleOverlay()
+  f.widget.toggleDrag()
+  f.widget.toggleRememberPosition()
+  local centre = f.view:frame()
+  drag(f, centre.x + 60, centre.y + 10, centre.x + 10, centre.y + 60)
+  local moved = f.view:frame()
+  f.widget.toggleOverlay(); f.widget.toggleOverlay()
+  assert(f.view:frame().x == moved.x and f.view:frame().y == moved.y, "summon forgot the spot")
+  f.widget.moveToDisplay(1)
+  local d1 = f.screens[1]:frame()
+  assert(f.view:frame().x - d1.x == moved.x - f.screens[3]:frame().x, "display move forgot the spot")
+  f.widget.toggleRememberPosition()
+  f.widget.toggleOverlay(); f.widget.toggleOverlay()
+  assert(f.view:frame().x ~= moved.x, "remember off still kept the spot")
 end)
 
 print(string.format("%d keymap widget tests passed", count))

@@ -738,6 +738,21 @@ const none5 = sparse(T, {});
 
 // v4 draft: area capture directly to clipboard, adjacent to Shot / Area.
 // Requires CleanShot's Capture Area & Copy to Clipboard shortcut before flashing.
+// O on Nav summons the floating keymap overlay (Hammerspoon Cmd+Ctrl+Alt+K).
+const draft2 = pro2.slice();
+draft2[26] = K('Overlay', null, '', 'LCAG(KC_K)');
+// Bookmarks moves from P (#16) to the left inner thumb (#52).
+draft2[52] = draft2[16];
+draft2[16] = T;
+// Nav ladder, bottom to top: arrows, tabs (#25/#28), windows (#13/#16),
+// spaces (#1-#4). skhd maps the chords to yabai. Home/End/PgUp/PgDn drop.
+draft2[27] = draft2[13];  // Agenda moves down to Base E
+draft2[13] = K('Win◀', 'swap', 'nav', 'HYPR(KC_LEFT)');
+draft2[16] = K('Win▶', 'swap', 'nav', 'HYPR(KC_RGHT)');
+draft2[1] = K('Spc◀', 'send', 'nav', 'MEH(KC_LEFT)');
+draft2[2] = K('Spc+', 'new', 'nav', 'HYPR(KC_UP)');
+draft2[3] = K('Spc✗', 'kill', 'nav', 'HYPR(KC_DOWN)');
+draft2[4] = K('Spc▶', 'send', 'nav', 'MEH(KC_RGHT)');
 const draft3 = pro3.slice();
 draft3[33] = K('Shot', 'Copy', '', 'LCTL(LSG(KC_4))');
 // E sends the existing Embark shortcut; Hyper+E remains Emacs window cycling.
@@ -749,7 +764,7 @@ const MAPS = {
   prev: [cur0, cur1, cur2, cur3, cur4, none5],
   cur: [pro0, pro1, pro2, pro3, cur4, pro5],
   pro: [pro0, pro1, pro2, pro3, cur4, pro5],
-  draft: [pro0, pro1, pro2, draft3, cur4, draft5]
+  draft: [pro0, pro1, draft2, draft3, cur4, draft5]
 };
 // Practice shares the current board's physical geometry and legends.
 window.IrisLayout = { geometry: GEO, base: MAPS.cur[0], symbols: MAPS.cur[1] };
@@ -790,6 +805,7 @@ REACH.pro[5] = 'Press <b>both inner thumbs</b> together (Bksp + Tab), then tap o
 REACH.prev = REACH.cur;
 REACH.cur = REACH.pro;
 REACH.draft = REACH.cur.slice();
+REACH.draft[2] += ' <b>Draft v4:</b> tap <b>O (#26)</b> for the floating keymap <b>Overlay</b> (⌃⌥⌘K); <b>Bookmarks</b> (⌃⌘B) moves from <b>P (#16)</b> to the <b>left inner thumb (#52)</b>. <b>Ladder:</b> number row #1/#4 send the window to the previous/next space and follow, #2 new space, #3 kill space; top row #13/#16 swap the window west/east; Agenda moves to <b>E (#27)</b>; Home/End/PgUp/PgDn are gone. Flashing is pending.';
 REACH.draft[3] += ' <b>Draft v4:</b> tap <b>N (#33)</b> for <b>Shot · Copy</b> (⌃⌘⇧4). CleanShot clipboard shortcut setup and flashing are pending.';
 REACH.draft[5] = 'Press <b>both inner thumbs (#52 + #53)</b> together, release, then tap <b>E (#27)</b> for <b>Embark</b>. Sends ⌘R to run embark-act; Hyper+E keeps its Emacs window shortcut. Other commands match current v3. One command, then back to base. <b>Draft v4: not flashed.</b>';
 

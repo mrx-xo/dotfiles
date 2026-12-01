@@ -274,6 +274,16 @@ portrait Dell, the Iris on top and KOMAX centred below it. See
   Press again to return to the previous wallpaper/hidden state. Summoning
   leaves keyboard focus in your working app; layer tracking and key flashes
   continue using the same webview.
+- ⌘⌃⌥D (`Cmd+Ctrl+Alt+D`, or `hs -c "keymapWidget.toggleDrag()"`) toggles
+  drag mode, off by default. While on, a left-drag that starts on the
+  summoned overlay moves it, and clicks elsewhere pass through. The spot holds
+  until the overlay is dismissed or moved with Hyper + 1–5; each summon starts
+  centred again. The wallpaper widget never moves.
+- `keymapWidget.recenterOverlay()` puts a dragged overlay back in the middle;
+  `keymapWidget.toggleRememberPosition()` keeps the dragged spot across
+  summons and Hyper + 1–5 moves. No hotkeys: run them, plus show/hide and
+  drag, from the Emacs bookmark picker (`Cmd+Ctrl+B`, nav layer Bookmk) as
+  the `Keymap overlay: ...` command bookmarks defined in `emacs.org`.
 - **Meh + 1–5** selects a display before summoning. While the overlay is
   visible, **Hyper + 1–5** moves it to that display and follows it, using
   the same current yabai numbering as skhd. With the overlay closed, those
