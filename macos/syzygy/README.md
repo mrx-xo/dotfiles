@@ -34,12 +34,12 @@ With the app open, pushes about other chats show as an in-app banner
 only if you leave within 20s without opening that chat. Trace any push
 problem with `grep -E "webpush|push-trace" ~/Library/Logs/acp-mobile/acp-mobile.err.log`.
 
-## Standalone reader integration
+## Occult reader integration
 
-The independent code reader and shared SYZYGY reader are implemented locally
-in `~/src/standalone-reader` and the `feat/standalone-reader` worktree at
+Occult and the shared SYZYGY reader are implemented locally
+in `~/src/occult` and the `feat/standalone-reader` worktree at
 `~/src/acp-mobile-reader`. The private local installation is recorded in the
-standalone README, which owns setup, project registration, authentication,
+Occult README, which owns setup, project registration, authentication,
 service operation, limits and recovery. Other machines retain their own pins.
 
 SYZYGY continues to capture turn diffs. The shared reader can inspect
