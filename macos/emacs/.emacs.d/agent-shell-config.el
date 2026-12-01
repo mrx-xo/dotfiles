@@ -2449,14 +2449,14 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
 
       (defun mr-x/quick-ask--update-context-display ()
         "Rewrite the card's context row to show what is attached."
-        (require 'review-panel)
+        (require 'diff-haven-panel)
         (setq-local header-line-format nil)
         (let ((inhibit-read-only t))
           (save-excursion
             (when (markerp mr-x/quick-ask--context-end)
               (delete-region (point-min) mr-x/quick-ask--context-end))
             (goto-char (point-min))
-            (insert (review-panel-ask-context (mr-x/quick-ask--context-label)))
+            (insert (diff-haven-panel-ask-context (mr-x/quick-ask--context-label)))
             (setq mr-x/quick-ask--context-end (point-marker))))
         (mr-x/quick-ask--refit (current-buffer)))
 
@@ -2610,9 +2610,9 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
 
       (defun mr-x/quick-ask--show-state ()
         "Put the evil state tag at the left edge of this box's footer row.
-      The footer's keycap row is marked with `review-ask-footer'."
+      The footer's keycap row is marked with `diff-haven-ask-footer'."
         (when (derived-mode-p 'mr-x/quick-ask-mode)
-          (let ((row (text-property-any (point-min) (point-max) 'review-ask-footer t)))
+          (let ((row (text-property-any (point-min) (point-max) 'diff-haven-ask-footer t)))
             (if (not row)
                 (when (overlayp mr-x/quick-ask--state-overlay)
                   (delete-overlay mr-x/quick-ask--state-overlay))
@@ -2665,7 +2665,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                        (when (buffer-live-p (get-buffer "*quick-ask*"))
                          (with-current-buffer "*quick-ask*"
                            (setq mr-x/quick-ask--anim-tick (mod (1+ mr-x/quick-ask--anim-tick) 8))
-                           (if-let ((pos (text-property-any (point-min) (point-max) 'review-ask-anim t)))
+                           (if-let ((pos (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
                                (let ((inhibit-read-only t)
                                      (props (text-properties-at pos)))
                                  (save-excursion
@@ -3090,14 +3090,14 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
       (defun mr-x/quick-ask--open-file (path)
         "Open PATH, a file link in the answer, where the question came from.
       The card hides first; SPC Q brings it back.  From a review pane the file
-      opens as `review-session-visit-style' says.  Returns the window showing
+      opens as `diff-haven-session-visit-style' says.  Returns the window showing
       PATH, as `agent-shell-markdown-open-file-function' requires."
         (let* ((source mr-x/quick-ask--source-buffer)
                (session (and (buffer-live-p source)
-                             (buffer-local-value 'review-pane--session source))))
+                             (buffer-local-value 'diff-haven-pane--session source))))
           (mr-x/quick-ask-hide)
-          (if (and session (fboundp 'review-session-open-path))
-              (review-session-open-path session path)
+          (if (and session (fboundp 'diff-haven-session-open-path))
+              (diff-haven-session-open-path session path)
             (let ((window (if (and (buffer-live-p source) (get-buffer-window source t))
                               (get-buffer-window source t)
                             (selected-window))))
@@ -3139,17 +3139,17 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                (source mr-x/quick-ask--source-buffer)
                (review (and (buffer-live-p source)
                             (with-current-buffer source
-                              (or (bound-and-true-p review-pane--session)
-                                  (bound-and-true-p review-panel--session))))))
+                              (or (bound-and-true-p diff-haven-pane--session)
+                                  (bound-and-true-p diff-haven-panel--session))))))
           (when review
-            (unless (and (eq review (bound-and-true-p review-session--current))
-                         (bound-and-true-p review-conversation-mode))
-              (user-error "Return to the originating review and enable review-conversation-mode first")))
+            (unless (and (eq review (bound-and-true-p diff-haven-session--current))
+                         (bound-and-true-p diff-haven-conversation-mode))
+              (user-error "Return to the originating review and enable diff-haven-conversation-mode first")))
           (mr-x/quick-ask--dismiss)
           (if (and shell-buf (buffer-live-p shell-buf))
               (progn
                 (if review
-                    (review-conversation-open-quick-ask review shell-buf)
+                    (diff-haven-conversation-open-quick-ask review shell-buf)
                   (pop-to-buffer shell-buf))
                 (setq mr-x/quick-ask--shell-buffer nil)
                 ;; It is a normal chat now; the next question starts afresh.
@@ -3162,7 +3162,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
       (defun mr-x/quick-ask--wait-point ()
         "Put point at the start of the thinking line, in the buffer and its window.
       Sending redraws the card, and point would land on the tall context row."
-        (when-let ((spinner (text-property-any (point-min) (point-max) 'review-ask-anim t)))
+        (when-let ((spinner (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
           (goto-char spinner)
           (goto-char (line-beginning-position))
           (when-let ((window (get-buffer-window (current-buffer) t)))
@@ -3191,7 +3191,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
               (setq-local after-change-functions nil)
               (erase-buffer)
               (remove-overlays)
-              (review-panel-ask-waiting label question))
+              (diff-haven-panel-ask-waiting label question))
             (mr-x/quick-ask--refit popup-buf)
             (mr-x/quick-ask--wait-point)
             (setq buffer-read-only t)
@@ -3261,8 +3261,8 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
               ;; The design's card (Figma "Compare / quick ask"): origin,
               ;; question, answer, and the exits as keycaps along the bottom.
               (setq-local header-line-format nil)
-              (require 'review-panel)
-              (review-panel-ask-card (plist-get mr-x/quick-ask--source-origin :label)
+              (require 'diff-haven-panel)
+              (diff-haven-panel-ask-card (plist-get mr-x/quick-ask--source-origin :label)
                                      question clean-response
                                      #'mr-x/quick-ask--render-markdown)
               (goto-char (point-min))))
@@ -3292,8 +3292,8 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
               (region-beg (when (use-region-p) (region-beginning)))
               (region-end (when (use-region-p) (region-end)))
               (source-origin (syzygy-park--origin))
-              (selection (and region-active (derived-mode-p 'review-pane-mode)
-                              (review-session-pane-selection region-beg region-end)))
+              (selection (and region-active (derived-mode-p 'diff-haven-pane-mode)
+                              (diff-haven-session-pane-selection region-beg region-end)))
               (source-context
                (when region-active
                  (if selection (plist-get selection :text)
@@ -3345,7 +3345,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                           mr-x/quick-ask--context-items)))
 
                 ;; The design's card: context row, the question, keycaps.
-                (require 'review-panel)
+                (require 'diff-haven-panel)
                 (face-remap-set-base 'default :background "#282828")
                 (setq mr-x/quick-ask--context-end nil)
                 (mr-x/quick-ask--update-context-display)
@@ -3357,7 +3357,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                 (set-marker-insertion-type mr-x/quick-ask--input-start nil)
                 (insert "\n")
                 (let ((end (point)))
-                  (insert "\n" (review-panel-ask-footer
+                  (insert "\n" (diff-haven-panel-ask-footer
                                 '(("RET" "ask" fg) ("S-RET" "newline" dim) ("C-c f" "file" dim)
                                   ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim) ("C-g" "cancel" dim))))
                   (setq mr-x/quick-ask--input-end (copy-marker end)))
@@ -3370,8 +3370,8 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                                     nil nil t))
                 (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-input-map)
                 (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
-                (overlay-put mr-x/quick-ask--field-overlay 'line-prefix (review-panel-ask-indent))
-                (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix (review-panel-ask-indent))
+                (overlay-put mr-x/quick-ask--field-overlay 'line-prefix (diff-haven-panel-ask-indent))
+                (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix (diff-haven-panel-ask-indent))
                 ;; A popup grows with the question as it is typed.
                 (add-hook 'after-change-functions
                           (lambda (&rest _) (mr-x/quick-ask--refit (current-buffer))) nil t)))

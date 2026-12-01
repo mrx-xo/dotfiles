@@ -1,4 +1,4 @@
-;;; review-source.el --- Sources for read-only review sessions -*- lexical-binding: t; -*-
+;;; diff-haven-source.el --- Sources for read-only review sessions -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; The session consumes file lists, snapshot texts, and origin descriptions.
@@ -9,16 +9,16 @@
 (require 'subr-x)
 (require 'seq)
 
-(cl-defstruct review-source
+(cl-defstruct diff-haven-source
   "A review backend.  TEXT calls CALLBACK with text on success.
 For asynchronous failures, it calls CALLBACK with nil and an error string.
-RECIPE is a plist that rebuilds the source; `review-store' saves it."
+RECIPE is a plist that rebuilds the source; `diff-haven-store' saves it."
   name title range-label files text origin directory
   number subtitle
   old-label new-label                  ; e.g. "main @ 9c1e2f4" for each side
   recipe)
 
-(defun review-source-key (recipe)
+(defun diff-haven-source-key (recipe)
   "A stable string naming the review RECIPE describes, one per PR or range."
   (pcase (plist-get recipe :kind)
     ('git-range (format "git:%s:%s"
@@ -35,10 +35,10 @@ RECIPE is a plist that rebuilds the source; `review-store' saves it."
                      (plist-get recipe :number)))
     (_ (format "%S" recipe))))
 
-(defvar review-source-updated-functions nil
+(defvar diff-haven-source-updated-functions nil
   "Called with a source after its title or subtitle arrive late.")
 
-(defun review-source--git (directory &rest args)
+(defun diff-haven-source--git (directory &rest args)
   "Run Git ARGS in DIRECTORY, returning stdout or signalling an error."
   (let ((default-directory directory)
         (coding-system-for-read 'utf-8-unix))
@@ -48,46 +48,46 @@ RECIPE is a plist that rebuilds the source; `review-store' saves it."
           (user-error "Git failed: %s" (string-trim (buffer-string)))))
       (buffer-string))))
 
-(defun review-source--git-kind (status)
+(defun diff-haven-source--git-kind (status)
   "Map a Git name-status STATUS to a file kind."
   (pcase (substring status 0 1)
     ("A" 'added) ("D" 'deleted) ("R" 'renamed) ("C" 'added)
     (_ 'modified)))
 
-(defun review-source--git-revision (directory revision)
+(defun diff-haven-source--git-revision (directory revision)
   "Resolve REVISION to a commit in DIRECTORY; reject flags and invalid names."
   (string-trim
-   (review-source--git directory "rev-parse" "--verify" "--end-of-options"
+   (diff-haven-source--git directory "rev-parse" "--verify" "--end-of-options"
                        (concat (if (string-empty-p revision) "HEAD" revision)
                                "^{commit}"))))
 
-(defun review-source--git-revs (directory range)
+(defun diff-haven-source--git-revs (directory range)
   "Resolve RANGE to immutable (OLD . NEW) revisions in DIRECTORY.
 NEW nil means working tree; :index means staged content."
   (cond
    ((or (null range) (equal range "--staged"))
-    (cons (review-source--git-revision directory "HEAD")
+    (cons (diff-haven-source--git-revision directory "HEAD")
           (and range :index)))
    ((string-match "\\`\\(.*?\\)\\(\\.\\.\\.?\\)\\(.*\\)\\'" range)
     (let* ((left (match-string 1 range))
            (dots (match-string 2 range))
            (right (match-string 3 range))
-           (a (review-source--git-revision directory left))
-           (b (review-source--git-revision directory right)))
+           (a (diff-haven-source--git-revision directory left))
+           (b (diff-haven-source--git-revision directory right)))
       (cons (if (equal dots "...")
-                (string-trim (review-source--git directory "merge-base" a b))
+                (string-trim (diff-haven-source--git directory "merge-base" a b))
               a)
             b)))
    (t
-    (let* ((rev (review-source--git-revision directory range))
+    (let* ((rev (diff-haven-source--git-revision directory range))
            (parents (split-string
                      (string-trim
-                      (review-source--git directory "rev-list" "--parents" "-n" "1" rev)))))
+                      (diff-haven-source--git directory "rev-list" "--parents" "-n" "1" rev)))))
       (cons (or (cadr parents)
-                (string-trim (review-source--git directory "hash-object" "-t" "tree" "--stdin")))
+                (string-trim (diff-haven-source--git directory "hash-object" "-t" "tree" "--stdin")))
             rev)))))
 
-(defun review-source--git-files (directory revs)
+(defun diff-haven-source--git-files (directory revs)
   "List changed files in DIRECTORY using resolved REVS.
 Parse NUL-delimited output so spaces, tabs, newlines and renames are safe."
   (let* ((old (car revs)) (new (cdr revs))
@@ -96,13 +96,13 @@ Parse NUL-delimited output so spaces, tabs, newlines and renames are safe."
                              (new (list old new))
                              (t (list old)))))
          (fields (split-string
-                  (apply #'review-source--git directory
+                  (apply #'diff-haven-source--git directory
                          (append args '("--name-status" "-z" "--"))) "\0" t))
          (stats (split-string
-                 (apply #'review-source--git directory
+                 (apply #'diff-haven-source--git directory
                         (append args '("--numstat" "-z" "--"))) "\0"))
          (raw (split-string
-               (apply #'review-source--git directory
+               (apply #'diff-haven-source--git directory
                       (append args '("--raw" "-z" "--"))) "\0" t))
          binaries unchanged modes files)
     ;; --raw: ":OLDMODE NEWMODE OLDSHA NEWSHA STATUS" then one or two paths.
@@ -125,7 +125,7 @@ Parse NUL-delimited output so spaces, tabs, newlines and renames are safe."
               (push path unchanged))))))
     (while fields
       (let* ((status (pop fields))
-             (kind (review-source--git-kind status))
+             (kind (diff-haven-source--git-kind status))
              (from (and (memq (aref status 0) '(?R ?C)) (pop fields)))
              (path (pop fields)))
         (push (list :path path
@@ -135,22 +135,22 @@ Parse NUL-delimited output so spaces, tabs, newlines and renames are safe."
                     :mode (cdr (assoc path modes))
                     :index-blob
                     (when (and (eq new :index) (not (eq kind 'deleted)))
-                      (string-trim (review-source--git directory "rev-parse"
+                      (string-trim (diff-haven-source--git directory "rev-parse"
                                                        (concat ":" path)))))
               files)))
     (sort files (lambda (a b) (string< (plist-get a :path) (plist-get b :path))))))
 
-(defun review-source--git-show (directory rev path)
+(defun diff-haven-source--git-show (directory rev path)
   "Read PATH at REV in DIRECTORY.  Errors must never look like empty files."
-  (review-source--git directory "show" (format "%s:%s" rev path)))
+  (diff-haven-source--git directory "show" (format "%s:%s" rev path)))
 
-(defun review-source--git-labels (directory range revs)
+(defun diff-haven-source--git-labels (directory range revs)
   "(OLD . NEW) labels like \"main @ 9c1e2f4\" for RANGE resolved to REVS.
 A bare or empty HEAD reads as the branch it points at."
   (cl-flet* ((name (ref)
                (if (member ref '("" "HEAD"))
                    (let ((branch (string-trim (ignore-errors
-                                                (review-source--git directory "symbolic-ref"
+                                                (diff-haven-source--git directory "symbolic-ref"
                                                                     "--short" "-q" "HEAD")))))
                      (if (string-empty-p branch) "HEAD" branch))
                  ref))
@@ -163,7 +163,7 @@ A bare or empty HEAD reads as the branch it points at."
         (cons (label left (car revs)) (label right (cdr revs)))))
      (t (cons (label (concat (name range) "^") (car revs)) (label range (cdr revs)))))))
 
-(defun review-source-git-range (directory &optional range)
+(defun diff-haven-source-git-range (directory &optional range)
   "Create a source for Git RANGE in DIRECTORY.
 Nil reviews the working tree against HEAD; --staged reviews the index.
 A..B and A...B review commit ranges; a single revision reviews that
@@ -176,17 +176,17 @@ Revisions and index blobs are pinned when the file list is first read."
          revs files loaded source)
     (cl-labels ((ensure-files ()
                   (unless loaded
-                    (setq revs (review-source--git-revs directory range)
-                          files (review-source--git-files directory revs)
+                    (setq revs (diff-haven-source--git-revs directory range)
+                          files (diff-haven-source--git-files directory revs)
                           loaded t)
-                    (setf (review-source-recipe source)
-                          (plist-put (review-source-recipe source) :revs revs))
-                    (let ((labels (review-source--git-labels directory range revs)))
-                      (setf (review-source-old-label source) (car labels)
-                            (review-source-new-label source) (cdr labels))))
+                    (setf (diff-haven-source-recipe source)
+                          (plist-put (diff-haven-source-recipe source) :revs revs))
+                    (let ((labels (diff-haven-source--git-labels directory range revs)))
+                      (setf (diff-haven-source-old-label source) (car labels)
+                            (diff-haven-source-new-label source) (cdr labels))))
                   files))
       (setq source
-       (make-review-source
+       (make-diff-haven-source
        :name "git" :title (abbreviate-file-name directory)
        :directory directory :range-label label
        :files #'ensure-files
@@ -200,11 +200,11 @@ Revisions and index blobs are pinned when the file list is first read."
                      ((or (null path) (plist-get file :binary)
                           (and (eq side 'old) (eq kind 'added))
                           (and (eq side 'new) (eq kind 'deleted))) "")
-                     ((eq side 'old) (review-source--git-show directory (car revs) path))
+                     ((eq side 'old) (diff-haven-source--git-show directory (car revs) path))
                      ((eq (cdr revs) :index)
-                      (review-source--git directory "cat-file" "blob"
+                      (diff-haven-source--git directory "cat-file" "blob"
                                           (plist-get file :index-blob)))
-                     ((cdr revs) (review-source--git-show directory (cdr revs) path))
+                     ((cdr revs) (diff-haven-source--git-show directory (cdr revs) path))
                      (t
                       ;; Prefix ./ so Git's literal ~/ directory is not HOME.
                       (let ((name (expand-file-name (concat "./" path) directory)))
@@ -232,7 +232,7 @@ Revisions and index blobs are pinned when the file list is first read."
 (declare-function mr-x/forgejo-ediff--entry-at-point "forgejo-review-ediff")
 (declare-function forgejo-api-get "forgejo-api")
 
-(defun review-source-forgejo-patch-files ()
+(defun diff-haven-source-forgejo-patch-files ()
   "Parse every entry of the Forgejo PR patch in the current buffer."
   (require 'forgejo-review-ediff)
   (save-excursion
@@ -261,7 +261,7 @@ Revisions and index blobs are pinned when the file list is first read."
           (goto-char (plist-get entry :end))))
       (nreverse files))))
 
-(defun review-source-forgejo--fetch (host owner repo path revision blob callback)
+(defun diff-haven-source-forgejo--fetch (host owner repo path revision blob callback)
   "Fetch PATH at REVISION through the contents API, check BLOB, call CALLBACK."
   (forgejo-api-get
    host (format "repos/%s/%s/contents/%s" owner repo
@@ -288,7 +288,7 @@ Revisions and index blobs are pinned when the file list is first read."
    (lambda (error)
      (funcall callback nil (format "Cannot load %s: %s" path (plist-get error :message))))))
 
-(defun review-source-forgejo-pr (host owner repo number files &optional title)
+(defun diff-haven-source-forgejo-pr (host owner repo number files &optional title)
   "Return a source for PR NUMBER of OWNER/REPO on HOST with FILES from the patch."
   (require 'forgejo-api)
   (let ((revisions nil) source)
@@ -299,30 +299,30 @@ Revisions and index blobs are pinned when the file list is first read."
                    (lambda (data _headers)
                      ;; The header shows the PR's title and branches.
                      (when-let ((pr-title (alist-get 'title data)))
-                       (setf (review-source-title source) pr-title))
+                       (setf (diff-haven-source-title source) pr-title))
                      (let ((head (alist-get 'ref (alist-get 'head data)))
                            (base (alist-get 'ref (alist-get 'base data))))
                        (when (and head base)
-                         (setf (review-source-subtitle source)
+                         (setf (diff-haven-source-subtitle source)
                                (format "%s / %s   %s -> %s" owner repo head base)))
                        ;; Pane headers: each side's branch and commit.
                        (let ((old-sha (or (alist-get 'merge_base data)
                                           (alist-get 'sha (alist-get 'base data))))
                              (new-sha (alist-get 'sha (alist-get 'head data))))
                          (when (and base (stringp old-sha))
-                           (setf (review-source-old-label source)
+                           (setf (diff-haven-source-old-label source)
                                  (format "%s @ %s" base (substring old-sha 0 (min 7 (length old-sha))))))
                          (when (and head (stringp new-sha))
-                           (setf (review-source-new-label source)
+                           (setf (diff-haven-source-new-label source)
                                  (format "%s @ %s" head (substring new-sha 0 (min 7 (length new-sha))))))))
-                     (run-hook-with-args 'review-source-updated-functions source)
+                     (run-hook-with-args 'diff-haven-source-updated-functions source)
                      (let ((revs (list (or (alist-get 'merge_base data)
                                            (alist-get 'sha (alist-get 'base data)))
                                        (alist-get 'sha (alist-get 'head data)))))
                        (if (and (stringp (car revs)) (stringp (cadr revs)))
                            (progn (setq revisions revs)
-                                  (setf (review-source-recipe source)
-                                        (plist-put (review-source-recipe source) :revs revs))
+                                  (setf (diff-haven-source-recipe source)
+                                        (plist-put (diff-haven-source-recipe source) :revs revs))
                                   (funcall k revisions))
                          (funcall failure "PR metadata has no source revisions"))))
                    :error-callback
@@ -330,7 +330,7 @@ Revisions and index blobs are pinned when the file list is first read."
                      (funcall failure (format "Cannot load PR metadata: %s"
                                               (plist-get error :message))))))))
       (setq source
-       (make-review-source
+       (make-diff-haven-source
        :name "forgejo" :title (or title (format "PR #%d" number)) :number number
        :subtitle (format "%s / %s" owner repo)
        :directory default-directory
@@ -345,7 +345,7 @@ Revisions and index blobs are pinned when the file list is first read."
                      (funcall callback "")
                    (with-revisions
                     (lambda (revs)
-                      (review-source-forgejo--fetch host owner repo path
+                      (diff-haven-source-forgejo--fetch host owner repo path
                                                     (if (eq side 'old) (car revs) (cadr revs))
                                                     blob callback))
                     (lambda (error) (funcall callback nil error))))))
@@ -360,7 +360,7 @@ Revisions and index blobs are pinned when the file list is first read."
        :recipe (list :kind 'forgejo :host host :owner owner :repo repo :number number :title title)))
       source)))
 
-(cl-defun review-source-github-pr (directory owner name number
+(cl-defun diff-haven-source-github-pr (directory owner name number
                                              &key title base-ref head-ref base-rev head-rev)
   "Return a source for GitHub PR NUMBER of OWNER/NAME, read from DIRECTORY.
 The PR is BASE-REV...HEAD-REV, the commits Forge recorded, reviewed as a
@@ -372,40 +372,40 @@ empty once the base branch contains the head, as with any merged PR."
                    (zerop (call-process "git" nil nil nil "cat-file" "-e" (concat rev "^{commit}")))))
       (user-error "PR #%d commit %s is not in this clone; refresh the PR (SPC g R g) and fetch"
                   number (or rev "unknown"))))
-  (let* ((source (review-source-git-range directory (format "%s...%s" base-rev head-rev)))
-         (origin (review-source-origin source))
-         (list-files (review-source-files source))
+  (let* ((source (diff-haven-source-git-range directory (format "%s...%s" base-rev head-rev)))
+         (origin (diff-haven-source-origin source))
+         (list-files (diff-haven-source-files source))
          (label (format "%s/%s#%d" owner name number)))
-    (setf (review-source-name source) "github"
-          (review-source-title source) (or title (format "PR #%d" number))
-          (review-source-number source) number
-          (review-source-subtitle source)
+    (setf (diff-haven-source-name source) "github"
+          (diff-haven-source-title source) (or title (format "PR #%d" number))
+          (diff-haven-source-number source) number
+          (diff-haven-source-subtitle source)
           (if (and head-ref base-ref)
               (format "%s / %s   %s -> %s" owner name head-ref base-ref)
             (format "%s / %s" owner name))
-          (review-source-range-label source) label
+          (diff-haven-source-range-label source) label
           ;; git-range labels its sides when the files first load; name the
           ;; PR's branches instead of the bare commit range.
-          (review-source-files source)
+          (diff-haven-source-files source)
           (lambda ()
             (prog1 (funcall list-files)
               (when (and base-ref head-ref)
-                (setf (review-source-old-label source)
+                (setf (diff-haven-source-old-label source)
                       (format "%s @ %s" base-ref (substring base-rev 0 (min 7 (length base-rev))))
-                      (review-source-new-label source)
+                      (diff-haven-source-new-label source)
                       (format "%s @ %s" head-ref (substring head-rev 0 (min 7 (length head-rev))))))))
-          (review-source-origin source)
+          (diff-haven-source-origin source)
           (lambda (file start end)
             (let ((o (funcall origin file start end)))
               (plist-put o :label (format "%s %s:%s" label
                                           (or (plist-get file :origin-path) (plist-get file :path))
                                           (if (= start end) start (format "%d-%d" start end))))
               (plist-put o :url (format "https://github.com/%s/%s/pull/%d/files" owner name number))))
-          (review-source-recipe source)
+          (diff-haven-source-recipe source)
           (list :kind 'github :directory directory :owner owner :name name :number number
                 :title title :base-ref base-ref :head-ref head-ref
                 :base-rev base-rev :head-rev head-rev))
     source))
 
-(provide 'review-source)
-;;; review-source.el ends here
+(provide 'diff-haven-source)
+;;; diff-haven-source.el ends here

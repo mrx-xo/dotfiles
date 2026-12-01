@@ -865,17 +865,17 @@ Payload shapes live-probed from claude-agent-acp 0.54.1 (2026-07-25)."
   (should (fboundp 'mr-x/vterm-frame))
   (should (fboundp 'mr-x/vterm-restart)))
 
-(defvar review-session-pop-out)
-(defvar review-panel-pop-out)
+(defvar diff-haven-session-pop-out)
+(defvar diff-haven-panel-pop-out)
 
 (ert-deftest config-test-review-popup-preserves-footer-and-diff ()
   "Help must not inherit the review footer's one-line window."
-  (require 'review-panel)
+  (require 'diff-haven-panel)
   (save-window-excursion
-    (let* ((review-session-pop-out nil)
-           (review-panel-pop-out nil)
-           (session (review-session-start
-                     (make-review-source
+    (let* ((diff-haven-session-pop-out nil)
+           (diff-haven-panel-pop-out nil)
+           (session (diff-haven-session-start
+                     (make-diff-haven-source
                       :name "popup-test" :title "Popup test" :range-label "old -> new"
                       :files (lambda () (list (list :path "test.el" :kind 'modified)))
                       :text (lambda (_file side callback)
@@ -884,15 +884,15 @@ Payload shapes live-probed from claude-agent-acp 0.54.1 (2026-07-25)."
            (messages (generate-new-buffer "*Warnings*")))
       (unwind-protect
           (progn
-            (review-panel-open session)
+            (diff-haven-panel-open session)
             (dolist (buffer (list help messages))
               (with-current-buffer buffer
                 (help-mode)
                 (let ((inhibit-read-only t))
                   (insert (make-string 40 ?\n)))))
             (let* ((footer (get-buffer-window "*review hints*"))
-                   (old (get-buffer-window (review-session-old-buffer session)))
-                   (new (get-buffer-window (review-session-new-buffer session)))
+                   (old (get-buffer-window (diff-haven-session-old-buffer session)))
+                   (new (get-buffer-window (diff-haven-session-new-buffer session)))
                    (edges (list (window-edges old) (window-edges new)))
                    (popup (display-buffer help)))
               (should-not (eq popup footer))
@@ -902,17 +902,17 @@ Payload shapes live-probed from claude-agent-acp 0.54.1 (2026-07-25)."
               (should (= (nth 0 (window-edges popup)) (nth 0 (window-edges old))))
               (should (= (nth 2 (window-edges popup)) (nth 2 (window-edges new))))
               (should (<= (nth 3 (window-edges popup)) (nth 1 (window-edges footer))))
-              (review-panel--show-hints session)
+              (diff-haven-panel--show-hints session)
               (should (eq (window-buffer popup) help))
               (select-window new)
               (should (eq popup (display-buffer messages)))
               (should (eq (selected-window) popup))
-              (should (eq (window-buffer old) (review-session-old-buffer session)))
-              (should (eq (window-buffer new) (review-session-new-buffer session)))
+              (should (eq (window-buffer old) (diff-haven-session-old-buffer session)))
+              (should (eq (window-buffer new) (diff-haven-session-new-buffer session)))
               (quit-window nil popup)
               (should-not (window-live-p popup))
               (should (equal edges (list (window-edges old) (window-edges new))))))
-        (review-session-quit)
+        (diff-haven-session-quit)
         (kill-buffer help)
         (kill-buffer messages)))))
 
@@ -1972,11 +1972,11 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
 (ert-deftest config-test-review-conversation-enabled-with-workflow ()
   "Loading the PR workflow enables linked chat without changing frame placement."
   (require 'pr-workflow)
-  (should (featurep 'review-conversation))
-  (should review-conversation-mode)
-  (should (eq review-walkthrough-agent-session-function #'review-conversation--ensure-shell))
-  (should review-session-pop-out)
-  (should review-panel-pop-out))
+  (should (featurep 'diff-haven-conversation))
+  (should diff-haven-conversation-mode)
+  (should (eq diff-haven-walkthrough-agent-session-function #'diff-haven-conversation--ensure-shell))
+  (should diff-haven-session-pop-out)
+  (should diff-haven-panel-pop-out))
 
 (ert-deftest config-test-mode-hydra-dispatches-pr-buffers ()
   "SPC , in a PR diff opens the PR hydra."

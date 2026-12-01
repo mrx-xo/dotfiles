@@ -1,7 +1,7 @@
 ;;; quick-ask-permission-test.el --- Quick Ask answers its agent's permission requests -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'map)
-(require 'review-panel)
+(require 'diff-haven-panel)
 
 ;; The config defines these; a focused run stands them in first.
 (defvar agent-shell-permission-responder-function nil)
@@ -39,7 +39,7 @@
              (let ((inhibit-read-only t)) (erase-buffer))
              (setq mr-x/quick-ask--phase 'waiting)
              (insert "ASK origin\nquestion\n"
-                     (propertize "*" 'review-ask-anim t) " thinking\n"
+                     (propertize "*" 'diff-haven-ask-anim t) " thinking\n"
                      "footer\n"))
            ,@body)
        (let ((kill-buffer-query-functions nil))

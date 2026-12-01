@@ -4075,7 +4075,7 @@ diff area.  Reuse that window for subsequent popups; quitting it restores
 the diff's height.  Other frames keep their usual bottom side window."
       (if (get-buffer-window "*review hints*" (selected-frame))
           (let* ((popup (seq-find
-                         (lambda (win) (window-parameter win 'review-popup))
+                         (lambda (win) (window-parameter win 'diff-haven-popup))
                          (window-list nil 'no-minibuffer)))
                  (action (cons '(inhibit-same-window . nil) alist))
                  (window
@@ -4087,7 +4087,7 @@ the diff's height.  Other frames keep their usual bottom side window."
                       (display-buffer-in-direction
                        buffer (append '((direction . bottom)) action)))))
             (when window
-              (set-window-parameter window 'review-popup t)
+              (set-window-parameter window 'diff-haven-popup t)
               ;; Quit removes the pane even after cycling through popups.
               (set-window-dedicated-p window 'soft))
             window)
@@ -4471,7 +4471,7 @@ Falls back to a one-liner if fastfetch isn't installed."
          ((derived-mode-p 'ibuffer-mode) (hydra-ibuffer/body))
          ((derived-mode-p 'Info-mode) (hydra-info/body))
          ((derived-mode-p 'ediff-mode) (hydra-ediff/body))
-         ((derived-mode-p 'review-pane-mode 'review-panel-mode) (hydra-review/body))
+         ((derived-mode-p 'diff-haven-pane-mode 'diff-haven-panel-mode) (hydra-diff-haven/body))
          ((or (derived-mode-p 'forgejo-pull-list-mode 'forgejo-pull-view-mode
                               'forge-pullreq-mode 'forge-topics-mode)
               (bound-and-true-p forgejo-diff--pr-number)
@@ -5035,7 +5035,7 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "g P" '(magit-pull-branch :wk "pull branch")
         "g r" '(mr-x/review :wk "review (PR here, else a range)")
         "g R" '(mr-x/pr-list :wk "pull requests (C-u pick repo)")
-        "g w" '(review-session-resume :wk "review: back / resume (C-u pick)")
+        "g w" '(diff-haven-session-resume :wk "review: back / resume (C-u pick)")
         "g f" '(magit-fetch :wk "fetch"))
 
       ;; Bind after agent-shell loads
@@ -7908,8 +7908,8 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
 
   ;; Rainbow parens in the review panes and walkthrough cards: they fontify
   ;; with mode hooks delayed, so the prog-mode hook never turns it on there.
-  (with-eval-after-load 'review-session
-    (add-hook 'review-session-fontify-hook
+  (with-eval-after-load 'diff-haven-session
+    (add-hook 'diff-haven-session-fontify-hook
               (lambda () (when (fboundp 'rainbow-delimiters-mode) (rainbow-delimiters-mode 1)))))
 
   ;; PR/review commands are entry points even before Magit or Forge loads.
@@ -7918,12 +7918,12 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
   (use-package pr-workflow
     :ensure nil
     :commands (hydra-pr/body mr-x/review mr-x/pr-list mr-x/pr-diff mr-x/pr-merge
-               mr-x/pr-review-session mr-x/review-git-range review-session-resume)
+               mr-x/pr-review-session mr-x/review-git-range diff-haven-session-resume)
     :config
     ;; Continue with the walkthrough's own agent inside the review frame.
     ;; Agent-shell itself stays lazy; opening a review does not start an agent.
-    (require 'review-conversation)
-    (review-conversation-mode 1)
+    (require 'diff-haven-conversation)
+    (diff-haven-conversation-mode 1)
     ;; Review comments: a floating compose box at the commented line, like
     ;; Quick Ask's card.  The package ships only the window style; the box
     ;; and the Evil state are this config's.  C-c C-t switches the two.
@@ -7940,7 +7940,7 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     (defun mr-x/review-comment--show-box (buffer window position)
       "Show BUFFER as a box at POSITION in WINDOW; centred when POSITION is nil."
       (if (not (and (require 'posframe nil t) (posframe-workable-p)))
-          (review-comment--show-window buffer window position)
+          (diff-haven-comment--show-window buffer window position)
         (let* ((show (lambda ()
                        (posframe-show buffer
                                       :position (or position (point))
@@ -7965,12 +7965,12 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
       "Hide BUFFER's box, and its window when the box fell back to one."
       (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buffer)))
       ;; Without a workable posframe the box was shown as a window.
-      (review-comment--hide-window buffer))
+      (diff-haven-comment--hide-window buffer))
 
-    (add-to-list 'review-comment-compose-styles
+    (add-to-list 'diff-haven-comment-compose-styles
                  '(box mr-x/review-comment--show-box mr-x/review-comment--hide-box))
-    (setq review-comment-compose-style 'box)
-    (add-hook 'review-comment-compose-mode-hook
+    (setq diff-haven-comment-compose-style 'box)
+    (add-hook 'diff-haven-comment-compose-mode-hook
               (lambda () (when (fboundp 'evil-insert-state) (evil-insert-state)))))
 
 

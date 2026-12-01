@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a disposable git repo of awkward diffs for the Emacs review viewer
-# (review-session, SPC g R G).  Rerun any time: it rebuilds from scratch.
+# (diff-haven-session, SPC g R G).  Rerun any time: it rebuilds from scratch.
 #
 #   review-fixture-repo.sh [DEST]      default: ~/src/review-fixtures
 #

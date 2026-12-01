@@ -16,7 +16,7 @@
 
 (defvar agent-shell-permission-responder-function)
 (defvar mr-x/quick-ask--shell-buffer)
-(declare-function review-panel-ask-permission "review-panel" (title detail &optional queued))
+(declare-function diff-haven-panel-ask-permission "diff-haven-panel" (title detail &optional queued))
 (declare-function mr-x/quick-ask--refit "agent-shell-config" (buf))
 
 (defgroup quick-ask-permission nil
@@ -99,11 +99,11 @@ search, execute, think, fetch and other."
         (delete-region start (or (next-single-property-change start 'quick-ask-permission)
                                  (point-max))))
       (when-let ((permission (car quick-ask-permission--pending)))
-        (goto-char (if-let ((anim (text-property-any (point-min) (point-max) 'review-ask-anim t)))
+        (goto-char (if-let ((anim (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
                        (progn (goto-char anim) (line-beginning-position 2))
                      (point-max)))
         (let ((start (point)))
-          (review-panel-ask-permission (or (map-elt (map-elt permission :tool-call) :title) "a tool")
+          (diff-haven-panel-ask-permission (or (map-elt (map-elt permission :tool-call) :title) "a tool")
                                        (quick-ask-permission--detail permission)
                                        (length (cdr quick-ask-permission--pending))
                                        (quick-ask-permission--keys))

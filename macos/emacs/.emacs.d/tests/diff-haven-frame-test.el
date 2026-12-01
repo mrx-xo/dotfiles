@@ -1,0 +1,151 @@
+;;; diff-haven-frame-test.el --- Graphical review placement tests -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'diff-haven-panel)
+(require 'diff-haven-session-test)
+
+(defmacro diff-haven-frame-test--with (&rest body)
+  "Run BODY on disposable, invisible frames, preserving the user's session."
+  (declare (indent 0))
+  `(progn
+     (unless (equal (bound-and-true-p server-name) "sandbox")
+       (error "Graphical review tests must run in the sandbox daemon"))
+     (skip-unless (display-graphic-p))
+     (let ((diff-haven-session--current nil)
+           (diff-haven-session-display nil)
+           (diff-haven-panel-display nil)
+           (diff-haven-session-update-hook nil)
+           (diff-haven-session-display-hook nil)
+           (make-frame-function (symbol-function 'make-frame))
+           frames)
+       (cl-letf (((symbol-function 'make-frame)
+                  (lambda (&optional parameters)
+                    (let ((frame (funcall make-frame-function
+                                          (append '((visibility . nil)
+                                                    (no-focus-on-map . t))
+                                                  parameters))))
+                      (push frame frames)
+                      frame)))
+                 ((symbol-function 'select-frame-set-input-focus) #'ignore))
+         (unwind-protect
+             (with-selected-frame (make-frame '((width . 160) (height . 45)))
+               ,@body)
+           (diff-haven-session-quit)
+           (dolist (frame frames)
+             (when (frame-live-p frame) (delete-frame frame))))))))
+
+(ert-deftest diff-haven-frame-placement-combinations-preserve-origin-and-clean-up ()
+  (diff-haven-frame-test--with
+    (dolist (placement '((nil nil) (nil t) (t nil) (t t)))
+      (let* ((diff-haven-session-pop-out (car placement))
+             (diff-haven-panel-pop-out (cadr placement))
+             (origin (selected-frame))
+             (before (current-window-configuration))
+             (session (diff-haven-session-start
+                       (diff-haven-session-test--source diff-haven-session-test--spec)))
+             (compare (diff-haven-session-frame session)))
+        (diff-haven-panel-open session)
+        (let* ((panel (diff-haven-session-panel session))
+               (panel-frame (diff-haven-session-panel-frame session))
+               (panel-window (get-buffer-window panel t)))
+          (should (eq (not (eq origin compare)) diff-haven-session-pop-out))
+          (should (eq (not (null panel-frame)) diff-haven-panel-pop-out))
+          (should (eq (window-frame panel-window) (or panel-frame compare)))
+          (when diff-haven-panel-pop-out (should-not (eq panel-frame compare)))
+          (when diff-haven-session-pop-out
+            (should (compare-window-configurations before (current-window-configuration))))
+          (with-selected-window panel-window (diff-haven-session-next-file))
+          (should (= (diff-haven-session-current session) 1))
+          (should (eq (window-frame (diff-haven-session-new-window session)) compare))
+          (should (eq panel-window (get-buffer-window panel t)))
+          (diff-haven-session-quit)
+          (should (frame-live-p origin))
+          (when diff-haven-session-pop-out (should-not (frame-live-p compare)))
+          (when panel-frame (should-not (frame-live-p panel-frame)))
+          (should-not (buffer-live-p panel))
+          (should-not (buffer-live-p (diff-haven-session-new-buffer session)))
+          (should (compare-window-configurations before (current-window-configuration))))))))
+
+(ert-deftest diff-haven-frame-manual-close-cleans-up-session ()
+  (diff-haven-frame-test--with
+    (let* ((diff-haven-session-pop-out t)
+           (diff-haven-panel-pop-out t)
+           (session (diff-haven-session-start
+                     (diff-haven-session-test--source diff-haven-session-test--spec))))
+      (diff-haven-panel-open session)
+      (let ((panel-frame (diff-haven-session-panel-frame session)))
+        (delete-frame (diff-haven-session-frame session))
+        (should-not diff-haven-session--current)
+        (should-not (frame-live-p panel-frame))
+        (should-not (buffer-live-p (diff-haven-session-new-buffer session)))))))
+
+(ert-deftest diff-haven-frame-closed-panel-cleans-up-session ()
+  (diff-haven-frame-test--with
+    (let* ((diff-haven-session-pop-out t)
+           (diff-haven-panel-pop-out t)
+           (session (diff-haven-session-start
+                     (diff-haven-session-test--source diff-haven-session-test--spec))))
+      (diff-haven-panel-open session)
+      (let ((panel-frame (diff-haven-session-panel-frame session))
+            (compare-frame (diff-haven-session-frame session)))
+        (delete-frame panel-frame)
+        (should-not diff-haven-session--current)
+        (should-not (frame-live-p compare-frame))
+        (should-not (buffer-live-p (diff-haven-session-panel session)))))))
+
+(ert-deftest diff-haven-frame-panel-reclaims-popup-and-fills-resized-window ()
+  (diff-haven-frame-test--with
+    (let* ((diff-haven-session-pop-out t) (diff-haven-panel-pop-out t)
+           (s (diff-haven-session-start (diff-haven-session-test--source diff-haven-session-test--spec))))
+      (diff-haven-panel-open s)
+      (let ((frame (diff-haven-session-panel-frame s))
+            (buffer (diff-haven-session-panel s)))
+        (with-selected-frame frame
+          (set-window-buffer (selected-window) (get-buffer-create " *review layout test*"))
+          (display-buffer-in-side-window buffer '((side . bottom) (window-height . 8)))
+          (diff-haven-panel--refresh s)
+          (should (= (length (window-list frame 'nomini)) 1))
+          (should-not (window-parameter (get-buffer-window buffer frame) 'window-side))
+          (should (eq (buffer-local-value 'popper-popup-status buffer) 'raised))
+          (set-frame-width frame 100)
+          (diff-haven-panel--resized frame)
+          (let ((width (window-body-width (get-buffer-window buffer frame))))
+            (should (> width 42))
+            (with-current-buffer buffer
+              (should (= diff-haven-panel--render-width width))
+              ;; Right-hand text is aligned to the window's own right edge.
+              (goto-char (point-min))
+              (should (text-property-search-forward
+                       'display nil (lambda (_ v) (eq (car-safe (plist-get (cdr-safe v) :align-to)) '-))))
+              (should (<= (car (window-text-pixel-size (get-buffer-window buffer frame)))
+                          (window-body-width (get-buffer-window buffer frame) t))))))))))
+
+(ert-deftest diff-haven-frame-navigation-from-files-frame-scrolls-panes-to-hunk ()
+  (diff-haven-frame-test--with
+    (let* ((diff-haven-session-pop-out t) (diff-haven-panel-pop-out t)
+           (old (mapconcat (lambda (i) (format "line %d" i)) (number-sequence 1 80) "\n"))
+           (new (replace-regexp-in-string "^line 60$" "line sixty" old))
+           (s (diff-haven-session-start (diff-haven-session-test--source
+                                     `(("a.txt" modified "a\n" "b\n")
+                                       ("long.txt" modified ,old ,new))))))
+      (diff-haven-panel-open s)
+      ;; C-j from the files frame: the panes live in another frame.
+      (with-selected-window (get-buffer-window (diff-haven-session-panel s) t)
+        (diff-haven-session-next-file))
+      (dolist (w (list (diff-haven-session-old-window s) (diff-haven-session-new-window s)))
+        (with-current-buffer (window-buffer w)
+          (should (= (line-number-at-pos (window-start w)) 57))
+          (should (= (line-number-at-pos (window-point w)) 60)))))))
+
+(ert-deftest diff-haven-frame-strip-shrinks-and-restores-its-own-frame ()
+  (diff-haven-frame-test--with
+    (let* ((diff-haven-session-pop-out t) (diff-haven-panel-pop-out t)
+           (s (diff-haven-session-start (diff-haven-session-test--source diff-haven-session-test--spec))))
+      (diff-haven-panel-open s)
+      (let ((frame (diff-haven-session-panel-frame s)))
+        (should (>= (frame-width frame) diff-haven-panel-width))
+        (diff-haven-hydra-strip)
+        (should (<= (frame-width frame) (+ 2 diff-haven-panel-strip-width)))
+        (diff-haven-hydra-strip)
+        (should (>= (frame-width frame) diff-haven-panel-width))))))
+
+(provide 'diff-haven-frame-test)

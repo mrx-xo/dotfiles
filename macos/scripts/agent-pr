@@ -151,13 +151,13 @@ def emacs(expr):
 def emacs_call(fn, *args):
     lisp_args = " ".join(a if isinstance(a, str) and a.startswith("(") else
                          (str(a) if isinstance(a, int) else elisp_string(a)) for a in args)
-    return emacs(f"(progn (require 'review-author-agent) ({fn} {lisp_args}))")
+    return emacs(f"(progn (require 'diff-haven-author-agent) ({fn} {lisp_args}))")
 
 
 def record(pr=None, head=None, notes=None):
     """The session JSON object, or None when Emacs cannot identify the agent."""
     try:
-        out = emacs_call("review-author-agent-record", os.getpid(),
+        out = emacs_call("diff-haven-author-agent-record", os.getpid(),
                          *( [pr or "(identity nil)", head or "(identity nil)", notes or ""] if (pr or notes) else []))
         return json.loads(json.loads(out))
     except (Fail, ValueError) as err:
@@ -265,7 +265,7 @@ def cmd_start(args):
                      "One line per decision, as it happens: what you chose, what you rejected,\n"
                      "why, and what you tested.\n\n")
     try:
-        emacs_call("review-author-agent-mark-start", os.getpid(), args.title)
+        emacs_call("diff-haven-author-agent-mark-start", os.getpid(), args.title)
     except Fail as err:
         print(f"agent-pr: start not marked in the session ({err})", file=sys.stderr)
     print(path)

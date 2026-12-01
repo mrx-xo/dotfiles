@@ -193,14 +193,14 @@ chat.  CHAT defaults to the chat the current buffer stands for."
 
 ;;; Origin
 
-(declare-function review-session-origin "review-session" (&optional begin end))
-(declare-function review-session-pane-selection "review-session" (&optional begin end))
+(declare-function diff-haven-session-origin "diff-haven-session" (&optional begin end))
+(declare-function diff-haven-session-pane-selection "diff-haven-session" (&optional begin end))
 
 (defun syzygy-park--region-context ()
   "Return the active region's text and deactivate it, or nil."
   (when (use-region-p)
-    (prog1 (if (derived-mode-p 'review-pane-mode)
-               (plist-get (review-session-pane-selection) :text)
+    (prog1 (if (derived-mode-p 'diff-haven-pane-mode)
+               (plist-get (diff-haven-session-pane-selection) :text)
              (buffer-substring-no-properties (region-beginning) (region-end)))
       (deactivate-mark))))
 
@@ -251,8 +251,8 @@ buffer, or nil."
 
 (defun syzygy-park--review-origin ()
   "Return the review source origin for a pane or the files panel."
-  (when (derived-mode-p 'review-pane-mode 'review-panel-mode)
-    (review-session-origin)))
+  (when (derived-mode-p 'diff-haven-pane-mode 'diff-haven-panel-mode)
+    (diff-haven-session-origin)))
 
 (defun syzygy-park--origin ()
   "Return where the current buffer is, as an origin plist, or nil in a chat."

@@ -1,6 +1,6 @@
 ;;; quick-ask-review-test.el --- Quick ask from review panes -*- lexical-binding: t; -*-
 (require 'ert)
-(require 'review-session-test)
+(require 'diff-haven-session-test)
 (require 'syzygy-park)
 (require 'posframe)
 (require 'evil)
@@ -8,7 +8,7 @@
 (require 'agent-shell-ui)
 (require 'agent-shell-markdown)
 (require 'agent-shell)
-(require 'review-conversation-test)
+(require 'diff-haven-conversation-test)
 
 ;; Focused batch runs load just the existing Quick Ask block.  Full-config
 ;; smoke runs already have it from init.el, and skip this extraction.
@@ -35,12 +35,12 @@
   (with-temp-buffer
     (mr-x/quick-ask-mode)
     (evil-local-mode 1)
-    (insert "question\n" (review-panel-ask-footer '(("RET" "ask" fg))))
+    (insert "question\n" (diff-haven-panel-ask-footer '(("RET" "ask" fg))))
     (cl-letf (((symbol-function 'mr-x/quick-ask--state-tag)
                (lambda () (format "<%s>" evil-state))))
       (evil-insert-state)
       (mr-x/quick-ask--show-state)
-      (let* ((row (text-property-any (point-min) (point-max) 'review-ask-footer t))
+      (let* ((row (text-property-any (point-min) (point-max) 'diff-haven-ask-footer t))
              (ov mr-x/quick-ask--state-overlay))
         (should row)
         (should (= (overlay-start ov) row))
@@ -58,11 +58,11 @@
   ;; context row at the top.
   (with-temp-buffer
     (mr-x/quick-ask-mode)
-    (review-panel-ask-waiting "origin" "why?")
+    (diff-haven-panel-ask-waiting "origin" "why?")
     (goto-char (point-min))
     (mr-x/quick-ask--wait-point)
     (should (= (point) (line-beginning-position)))
-    (should (text-property-any (point) (line-end-position) 'review-ask-anim t))))
+    (should (text-property-any (point) (line-end-position) 'diff-haven-ask-anim t))))
 
 (ert-deftest quick-ask-response-map-has-four-exits ()
   (dolist (binding '(("q" . mr-x/quick-ask--dismiss)
@@ -73,53 +73,53 @@
                 (cdr binding)))))
 
 (ert-deftest quick-ask-continue-preserves-panes-and-walkthrough-producer ()
-  (review-conversation-test--with s
-    (review-panel-open s)
-    (let* ((producer (review-conversation-test--shell "producer"))
-           (shell (review-conversation-test--shell "quick-ask"))
+  (diff-haven-conversation-test--with s
+    (diff-haven-panel-open s)
+    (let* ((producer (diff-haven-conversation-test--shell "producer"))
+           (shell (diff-haven-conversation-test--shell "quick-ask"))
            (mr-x/quick-ask--shell-buffer shell)
            (mr-x/quick-ask--sessions (make-hash-table :test #'equal))
-           (old (review-session-old-window s))
-           (new (review-session-new-window s)))
+           (old (diff-haven-session-old-window s))
+           (new (diff-haven-session-new-window s)))
       (unwind-protect
           (progn
-            (review-walkthrough-start review-walk-test--steps)
-            (review-conversation--accepted s producer)
+            (diff-haven-walkthrough-start diff-haven-walk-test--steps)
+            (diff-haven-conversation--accepted s producer)
             (puthash "project" shell mr-x/quick-ask--sessions)
             (with-temp-buffer
-              (setq-local mr-x/quick-ask--source-buffer (review-session-new-buffer s))
+              (setq-local mr-x/quick-ask--source-buffer (diff-haven-session-new-buffer s))
               (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss)
                          (lambda () (select-window old)))
                         ((symbol-function 'pop-to-buffer)
                          (lambda (&rest _) (ert-fail "Review chat must not use generic buffer placement"))))
                 (call-interactively (lookup-key mr-x/quick-ask-response-map (kbd "c")))))
-            (should (eq (window-buffer old) (review-session-old-buffer s)))
-            (should (eq (window-buffer new) (review-session-new-buffer s)))
-            (should (eq (window-buffer (review-conversation--window s)) shell))
-            (should (>= (nth 1 (window-edges (review-conversation--window s)))
+            (should (eq (window-buffer old) (diff-haven-session-old-buffer s)))
+            (should (eq (window-buffer new) (diff-haven-session-new-buffer s)))
+            (should (eq (window-buffer (diff-haven-conversation--window s)) shell))
+            (should (>= (nth 1 (window-edges (diff-haven-conversation--window s)))
                         (nth 3 (window-edges old))))
             (should-not mr-x/quick-ask--shell-buffer)
             (should (= 0 (hash-table-count mr-x/quick-ask--sessions)))
-            (should (equal "producer" (plist-get (plist-get (review-conversation--data s) :producer) :session-id)))
+            (should (equal "producer" (plist-get (plist-get (diff-haven-conversation--data s) :producer) :session-id)))
             (with-current-buffer shell
-              (should (string-prefix-p " [Collapse] Quick Ask agent" (review-conversation--header)))
+              (should (string-prefix-p " [Collapse] Quick Ask agent" (diff-haven-conversation--header)))
               (should (string-match-p "Review context supplied" (plist-get
-                       (review-conversation--prompt-args (list :shell-buffer shell :prompt "why?")) :prompt))))
-            (review-walkthrough-next)
-            (should (eq (window-buffer (review-conversation--window s)) shell))
-            (review-conversation-hide)
-            (should-not (review-conversation--window s))
+                       (diff-haven-conversation--prompt-args (list :shell-buffer shell :prompt "why?")) :prompt))))
+            (diff-haven-walkthrough-next)
+            (should (eq (window-buffer (diff-haven-conversation--window s)) shell))
+            (diff-haven-conversation-hide)
+            (should-not (diff-haven-conversation--window s))
             (should (buffer-live-p shell))
-            (should (eq (window-buffer old) (review-session-old-buffer s)))
-            (should (eq (window-buffer new) (review-session-new-buffer s)))
-            (review-conversation-continue)
-            (should (eq (window-buffer (review-conversation--window s)) producer)))
+            (should (eq (window-buffer old) (diff-haven-session-old-buffer s)))
+            (should (eq (window-buffer new) (diff-haven-session-new-buffer s)))
+            (diff-haven-conversation-continue)
+            (should (eq (window-buffer (diff-haven-conversation--window s)) producer)))
         (kill-buffer shell)
         (kill-buffer producer)))))
 
 (ert-deftest quick-ask-continue-outside-review-keeps-normal-placement ()
-  (review-conversation-test--with _s
-    (let* ((shell (review-conversation-test--shell "quick-ask"))
+  (diff-haven-conversation-test--with _s
+    (let* ((shell (diff-haven-conversation-test--shell "quick-ask"))
            (mr-x/quick-ask--shell-buffer shell)
            (mr-x/quick-ask--sessions (make-hash-table :test #'equal)) shown)
       (unwind-protect
@@ -132,28 +132,28 @@
         (kill-buffer shell)))))
 
 (ert-deftest quick-ask-continue-repairs-replaced-pane-and-can-reopen ()
-  (review-conversation-test--with s
-    (let ((shell (review-conversation-test--shell "quick-ask")))
+  (diff-haven-conversation-test--with s
+    (let ((shell (diff-haven-conversation-test--shell "quick-ask")))
       (unwind-protect
           (progn
-            (set-window-buffer (review-session-old-window s) shell)
-            (review-conversation-open-quick-ask s shell)
-            (should (eq (window-buffer (review-session-old-window s)) (review-session-old-buffer s)))
-            (should-not (review-conversation--data s))
-            (review-conversation-hide)
-            (review-conversation-continue)
-            (should (eq (window-buffer (review-conversation--window s)) shell)))
+            (set-window-buffer (diff-haven-session-old-window s) shell)
+            (diff-haven-conversation-open-quick-ask s shell)
+            (should (eq (window-buffer (diff-haven-session-old-window s)) (diff-haven-session-old-buffer s)))
+            (should-not (diff-haven-conversation--data s))
+            (diff-haven-conversation-hide)
+            (diff-haven-conversation-continue)
+            (should (eq (window-buffer (diff-haven-conversation--window s)) shell)))
         (kill-buffer shell)))))
 
 (ert-deftest quick-ask-park-keeps-review-origin-and-clean-context ()
-  (review-session-test--with s
+  (diff-haven-session-test--with s
     (let ((transient-mark-mode t)
-          (syzygy-park-file (make-temp-file "review-park"))
+          (syzygy-park-file (make-temp-file "diff-haven-park"))
           (syzygy-park--project-items (make-hash-table :test #'equal))
           popup)
       (unwind-protect
           (progn
-            (select-window (review-session-new-window s))
+            (select-window (diff-haven-session-new-window s))
             (goto-char (point-min)) (forward-line 1)
             (push-mark (point) t t) (goto-char (point-max))
             (mr-x/quick-ask)
@@ -162,7 +162,7 @@
               (setq mr-x/quick-ask--question "why?"
                     mr-x/quick-ask--response "because.")
               (mr-x/quick-ask--park))
-            (let* ((scope (with-current-buffer (review-session-new-buffer s)
+            (let* ((scope (with-current-buffer (diff-haven-session-new-buffer s)
                             (syzygy-park--scope-here)))
                    (items (syzygy-park--items scope))
                    (item (car items)))
@@ -174,21 +174,21 @@
         (delete-file syzygy-park-file)))))
 
 (ert-deftest quick-ask-posframe-is-anchored-in-the-source-window ()
-  (review-session-test--with s
+  (diff-haven-session-test--with s
     (let ((buf (get-buffer-create "*quick-ask*")) shown)
       (unwind-protect
           (progn
             (with-current-buffer buf
-              (setq-local mr-x/quick-ask--source-buffer (review-session-new-buffer s))
+              (setq-local mr-x/quick-ask--source-buffer (diff-haven-session-new-buffer s))
               (setq-local mr-x/quick-ask--source-region (cons 1 5)))
-            (select-window (review-session-old-window s))
+            (select-window (diff-haven-session-old-window s))
             (switch-to-buffer (get-buffer-create " *quick-ask-other*"))
             (cl-letf (((symbol-function 'posframe-show)
                        (lambda (_buf &rest args)
                          (setq shown (list (current-buffer) args)) nil))
                       ((symbol-function 'posframe-workable-p) (lambda () t)))
               (mr-x/quick-ask--display-response buf))
-            (should (eq (car shown) (review-session-new-buffer s)))
+            (should (eq (car shown) (diff-haven-session-new-buffer s)))
             (should (integer-or-marker-p (plist-get (cadr shown) :position))))
         (when (buffer-live-p buf) (kill-buffer buf))
         (kill-buffer " *quick-ask-other*")))))
@@ -202,34 +202,34 @@
     (should-not (buffer-live-p buf))))
 
 (ert-deftest quick-ask-dismiss-hides-child-frame-without-losing-panes ()
-  (review-session-test--with s
+  (diff-haven-session-test--with s
     (let ((buf (get-buffer-create "*quick-ask*")) hidden)
       (with-current-buffer buf
         (setq-local mr-x/quick-ask--posframe t
-                    mr-x/quick-ask--source-buffer (review-session-new-buffer s))
+                    mr-x/quick-ask--source-buffer (diff-haven-session-new-buffer s))
         (cl-letf (((symbol-function 'posframe-hide) (lambda (b) (setq hidden b))))
           (mr-x/quick-ask--dismiss)))
       (should hidden)
       (should-not (buffer-live-p buf))
-      (should (window-live-p (review-session-new-window s))))))
+      (should (window-live-p (diff-haven-session-new-window s))))))
 
 
 (ert-deftest quick-ask-park-survives-source-navigation ()
-  (review-session-test--with s
+  (diff-haven-session-test--with s
     (let ((transient-mark-mode t)
-          (syzygy-park-file (make-temp-file "review-park"))
+          (syzygy-park-file (make-temp-file "diff-haven-park"))
           (syzygy-park--project-items (make-hash-table :test #'equal)))
       (unwind-protect
           (progn
-            (select-window (review-session-new-window s))
+            (select-window (diff-haven-session-new-window s))
             (goto-char (point-min)) (forward-line 1)
             (push-mark (point) t t) (goto-char (point-max))
             (mr-x/quick-ask)
-            (review-session-next-file)
+            (diff-haven-session-next-file)
             (with-current-buffer "*quick-ask*"
               (setq mr-x/quick-ask--question "Still about a.el")
               (mr-x/quick-ask--park))
-            (with-current-buffer (review-session-new-buffer s)
+            (with-current-buffer (diff-haven-session-new-buffer s)
               (let ((item (car (syzygy-park--items (syzygy-park--scope-here)))))
                 (should (equal (plist-get item :context) "  2)"))
                 (should (equal (plist-get (plist-get item :origin) :label) "a.el:2-2")))))
@@ -289,12 +289,12 @@
 (ert-deftest quick-ask-popup-grows-to-its-content ()
   ;; posframe counts lines, but the card pads rows in pixels: a line-count
   ;; height hid the bottom of the answer behind a scroll.
-  (review-session-test--with s
+  (diff-haven-session-test--with s
     (let ((buf (get-buffer-create "*quick-ask*")) calls)
       (unwind-protect
           (progn
             (with-current-buffer buf
-              (setq-local mr-x/quick-ask--source-buffer (review-session-new-buffer s))
+              (setq-local mr-x/quick-ask--source-buffer (diff-haven-session-new-buffer s))
               (setq-local mr-x/quick-ask--source-region (cons 1 5)))
             (cl-letf (((symbol-function 'posframe-show)
                        (lambda (_buf &rest args) (push args calls) nil))
@@ -432,9 +432,9 @@
         (kill-buffer buf) (kill-buffer source)))))
 
 (ert-deftest quick-ask-sends-both-sides-of-a-review-selection ()
-  (review-session-test--with s
-    (review-session-next-file)
-    (select-window (review-session-new-window s))
+  (diff-haven-session-test--with s
+    (diff-haven-session-next-file)
+    (select-window (diff-haven-session-new-window s))
     (let ((transient-mark-mode t) calls hidden)
       (unwind-protect
           (quick-ask-test--posframes calls hidden
@@ -674,8 +674,8 @@
                    "▶ Thinking\n\nAn example heading.\n\nKeep it."))))
 
 (ert-deftest quick-ask-terminal-fallback-reuses-bottom-window ()
-  (review-session-test--with s
-    (select-window (review-session-new-window s))
+  (diff-haven-session-test--with s
+    (select-window (diff-haven-session-new-window s))
     (mr-x/quick-ask)
     (let* ((buf (get-buffer "*quick-ask*"))
            (window (get-buffer-window buf)))
@@ -684,7 +684,7 @@
             (with-current-buffer buf
               (mr-x/quick-ask--show-response "why" "because"))
             (should (eq (get-buffer-window buf) window))
-            (should (buffer-live-p (review-session-new-buffer s))))
+            (should (buffer-live-p (diff-haven-session-new-buffer s))))
         (when (buffer-live-p buf)
           (with-current-buffer buf (mr-x/quick-ask--dismiss)))))))
 
@@ -797,20 +797,20 @@
         (kill-buffer buf) (kill-buffer source)))))
 
 (ert-deftest quick-ask-file-links-in-a-review-follow-the-review-visit-style ()
-  ;; From a review pane the link opens like `review-session-visit' does:
-  ;; in-frame, panes replaced, `review-session-return' brings them back.
-  (review-session-test--with s
-    (let* ((pane (window-buffer (review-session-new-window s)))
+  ;; From a review pane the link opens like `diff-haven-session-visit' does:
+  ;; in-frame, panes replaced, `diff-haven-session-return' brings them back.
+  (diff-haven-session-test--with s
+    (let* ((pane (window-buffer (diff-haven-session-new-window s)))
            (file (make-temp-file "qa" nil ".el" "x\ny\n"))
            (buf (quick-ask-test--answer-buffer pane))
-           (review-session-visit-style 'in-frame))
+           (diff-haven-session-visit-style 'in-frame))
       (unwind-protect
           (let ((window (with-current-buffer buf
                           (funcall agent-shell-markdown-open-file-function file))))
             (should (window-live-p window))
             (should (equal (buffer-file-name (window-buffer window)) file))
-            (should (review-session-return-state s))
-            (should-not (window-live-p (review-session-old-window s))))
+            (should (diff-haven-session-return-state s))
+            (should-not (window-live-p (diff-haven-session-old-window s))))
         (when-let* ((fb (get-file-buffer file))) (kill-buffer fb))
         (delete-file file)
         (kill-buffer buf)))))
@@ -825,22 +825,22 @@ through in the body colour, a light notch at the left of the second line."
   (let* ((prefix (get-text-property pos 'wrap-prefix))
          (face (and (stringp prefix) (get-text-property 0 'face prefix))))
     (and (stringp prefix)
-         (equal (plist-get face :background) (review-panel--hex 'bg-hard)))))
+         (equal (plist-get face :background) (diff-haven-panel--hex 'bg-hard)))))
 
 (ert-deftest quick-ask-dark-rows-stay-dark-when-they-wrap ()
   ;; A long origin, like a walkthrough step, wraps the context row; so can
   ;; the keycaps in a narrow box.  Every dark row keeps its colour.
   (with-temp-buffer
     (mr-x/quick-ask-mode)
-    (insert (review-panel-ask-context "step 2: a label long enough to wrap  /  ~/home-lab"))
+    (insert (diff-haven-panel-ask-context "step 2: a label long enough to wrap  /  ~/home-lab"))
     (should (quick-ask-review-test--dark-wrap-p (point-min)))
     (let ((footer (point)))
-      (insert (review-panel-ask-footer '(("RET" "ask" fg) ("C-g" "cancel" dim))))
+      (insert (diff-haven-panel-ask-footer '(("RET" "ask" fg) ("C-g" "cancel" dim))))
       (should (quick-ask-review-test--dark-wrap-p
-               (text-property-any footer (point-max) 'review-ask-footer t)))))
+               (text-property-any footer (point-max) 'diff-haven-ask-footer t)))))
   (with-temp-buffer
     (mr-x/quick-ask-mode)
-    (review-panel-ask-card "a long origin  /  ~/home-lab" "why?" "because.")
+    (diff-haven-panel-ask-card "a long origin  /  ~/home-lab" "why?" "because.")
     (should (quick-ask-review-test--dark-wrap-p (point-min)))
     (goto-char (point-max))
     (forward-line -2)

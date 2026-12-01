@@ -15,24 +15,24 @@
 (require 'forgejo-review)
 (require 'forgejo-merge)
 (require 'forgejo-review-ediff)
-(require 'review-source)
-(require 'review-session)
-(require 'review-panel)
-(require 'review-store)
-(require 'review-walkthrough)
-(require 'review-walkthrough-agent)
-(require 'review-comment)
+(require 'diff-haven-source)
+(require 'diff-haven-session)
+(require 'diff-haven-panel)
+(require 'diff-haven-store)
+(require 'diff-haven-walkthrough)
+(require 'diff-haven-walkthrough-agent)
+(require 'diff-haven-comment)
 
-(with-eval-after-load 'review-store
-  (add-to-list 'review-store-refresh-functions
+(with-eval-after-load 'diff-haven-store
+  (add-to-list 'diff-haven-store-refresh-functions
                (cons 'forgejo (lambda (recipe record)
                                 (mr-x/pr--review-forgejo (plist-get recipe :host) (plist-get recipe :owner)
                                                          (plist-get recipe :repo) (plist-get recipe :number)
                                                          (lambda (session)
-                                                           (review-store-refresh-complete session record)))))))
+                                                           (diff-haven-store-refresh-complete session record)))))))
 
-(with-eval-after-load 'review-walkthrough
-  (add-to-list 'review-walkthrough-open-functions
+(with-eval-after-load 'diff-haven-walkthrough
+  (add-to-list 'diff-haven-walkthrough-open-functions
                (cons 'forgejo (lambda (target)
                                 (mr-x/pr--review-forgejo (plist-get target :host) (plist-get target :owner)
                                                          (plist-get target :repo) (plist-get target :number))
@@ -41,18 +41,18 @@
 (defvar-local mr-x/pr--diff-context nil
   "PR identity and range for a diff opened through the shared workflow.")
 
-(defvar review-pane--session)
-(defvar review-panel--session)
-(declare-function review-session-source "review-session")
-(declare-function review-source-recipe "review-source")
-(declare-function review-session--other-frame "review-session")
+(defvar diff-haven-pane--session)
+(defvar diff-haven-panel--session)
+(declare-function diff-haven-session-source "diff-haven-session")
+(declare-function diff-haven-source-recipe "diff-haven-source")
+(declare-function diff-haven-session--other-frame "diff-haven-session")
 
 (defun mr-x/pr--session-context ()
   "The PR context of the review session this pane or panel shows.
 Nil outside a review, and for a review of a git range, which has no PR."
-  (when-let* ((session (or (bound-and-true-p review-pane--session)
-                           (bound-and-true-p review-panel--session)))
-              (recipe (review-source-recipe (review-session-source session))))
+  (when-let* ((session (or (bound-and-true-p diff-haven-pane--session)
+                           (bound-and-true-p diff-haven-panel--session)))
+              (recipe (diff-haven-source-recipe (diff-haven-session-source session))))
     (pcase (plist-get recipe :kind)
       ('forgejo
        (list :backend 'forgejo :host (plist-get recipe :host)
@@ -347,7 +347,7 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
          (dir (or (forge-get-worktree repo)
                   (user-error "Review needs a local clone of %s/%s"
                               (plist-get c :owner) (plist-get c :name)))))
-    (review-source-github-pr dir (plist-get c :owner) (plist-get c :name) (plist-get c :number)
+    (diff-haven-source-github-pr dir (plist-get c :owner) (plist-get c :name) (plist-get c :number)
                              :title (oref pr title)
                              :base-ref (oref pr base-ref) :head-ref (oref pr head-ref)
                              :base-rev (oref pr base-rev) :head-rev (oref pr head-rev))))
@@ -358,17 +358,17 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
   (let ((source
          (cond
           ((mr-x/forgejo-ediff-available-p)
-           (review-source-forgejo-pr forgejo-repo--host forgejo-repo--owner forgejo-repo--name
-                                     forgejo-diff--pr-number (review-source-forgejo-patch-files)))
+           (diff-haven-source-forgejo-pr forgejo-repo--host forgejo-repo--owner forgejo-repo--name
+                                     forgejo-diff--pr-number (diff-haven-source-forgejo-patch-files)))
           ((mr-x/pr--github-review-context)
            (mr-x/pr--github-review-source (mr-x/pr--github-review-context)))
           (t (user-error "Open a Forgejo PR diff (SPC , d) or a GitHub PR first")))))
     ;; A review quit with a walkthrough comes back as it was left.
     (if fresh
-        (let ((session (review-session-start source)))
-          (review-panel-open session)
+        (let ((session (diff-haven-session-start source)))
+          (diff-haven-panel-open session)
           session)
-      (review-store-open source))))
+      (diff-haven-store-open source))))
 
 (defun mr-x/pr--review-forgejo (host owner repo number &optional after-refresh)
   "Fetch Forgejo PR NUMBER of OWNER/REPO on HOST, then review it.
@@ -386,7 +386,7 @@ With AFTER-REFRESH, open fresh source content and call it with the new session."
        (let ((response (current-buffer)))
          (unwind-protect
              (condition-case err
-                 (if (and after-refresh review-session--current)
+                 (if (and after-refresh diff-haven-session--current)
                      (message "PR refresh skipped: another review is already open")
                    (if-let ((failure (plist-get status :error)))
                      (message "PR review: fetching %s/%s#%d failed: %S" owner repo number failure)
@@ -425,19 +425,19 @@ URL is the PR's web address: https://HOST/OWNER/REPO/pulls/NUMBER."
   "Run COMMAND, a PR action, for the PR this review pane or panel shows.
 The action's PR view or compose buffer opens in the main frame, the first
 visible frame that is not a review frame, so the review stays up;
-\\[review-session-resume] returns to it.  With HERE, the command runs in
+\\[diff-haven-session-resume] returns to it.  With HERE, the command runs in
 the review frame inside a window excursion: for an action that only asks
 questions, so its prompts appear where the user is looking and the PR
 view never replaces a pane.  A Forgejo PR view loads asynchronously;
 while it does, the action tries again on its own."
   (let ((pane (current-buffer))
-        (session (or (bound-and-true-p review-pane--session)
-                     (bound-and-true-p review-panel--session))))
+        (session (or (bound-and-true-p diff-haven-pane--session)
+                     (bound-and-true-p diff-haven-panel--session))))
     (unless session (user-error "Not in a review"))
     (unless (mr-x/pr--session-context)
       (user-error "This review is a git range, not a PR"))
     (unless here
-      (select-frame-set-input-focus (or (review-session--other-frame session) (make-frame))))
+      (select-frame-set-input-focus (or (diff-haven-session--other-frame session) (make-frame))))
     (mr-x/review-pr--attempt command pane session mr-x/review-pr-action-retries here)))
 
 (defun mr-x/review-pr--attempt (command pane session retries &optional here)
@@ -460,9 +460,9 @@ HERE keeps the windows as they were once COMMAND returns."
 
 (defun mr-x/review-pr--draft-session ()
   "The review session of this pane or panel when it holds draft comments."
-  (when-let ((session (or (bound-and-true-p review-pane--session)
-                          (bound-and-true-p review-panel--session))))
-    (and (review-session-comments session) session)))
+  (when-let ((session (or (bound-and-true-p diff-haven-pane--session)
+                          (bound-and-true-p diff-haven-panel--session))))
+    (and (diff-haven-session-comments session) session)))
 
 ;;;###autoload
 (defun mr-x/review-pr-comment ()
@@ -471,7 +471,7 @@ With draft line comments, post them as one review; else compose a
 general comment in the main frame."
   (interactive)
   (if-let ((session (mr-x/review-pr--draft-session)))
-      (review-comment-submit session 'comment)
+      (diff-haven-comment-submit session 'comment)
     (mr-x/review-pr-action #'mr-x/pr-comment)))
 
 ;;;###autoload
@@ -479,7 +479,7 @@ general comment in the main frame."
   "Approve the PR this review shows, with its draft line comments if any."
   (interactive)
   (if-let ((session (mr-x/review-pr--draft-session)))
-      (review-comment-submit session 'approve)
+      (diff-haven-comment-submit session 'approve)
     (mr-x/review-pr-action #'mr-x/pr-approve)))
 
 ;;;###autoload
@@ -487,7 +487,7 @@ general comment in the main frame."
   "Request changes on the PR this review shows, with its draft line comments if any."
   (interactive)
   (if-let ((session (mr-x/review-pr--draft-session)))
-      (review-comment-submit session 'request-changes)
+      (diff-haven-comment-submit session 'request-changes)
     (mr-x/review-pr-action #'mr-x/pr-request-changes)))
 
 ;;;###autoload
@@ -538,8 +538,8 @@ general comment in the main frame."
                    drafts))))))
 
 (defun mr-x/pr-submit-review (session verdict summary drafts success failure)
-  "Post a review of SESSION's PR.  For `review-comment-submit-function'."
-  (let* ((recipe (review-source-recipe (review-session-source session)))
+  "Post a review of SESSION's PR.  For `diff-haven-comment-submit-function'."
+  (let* ((recipe (diff-haven-source-recipe (diff-haven-session-source session)))
          (number (plist-get recipe :number))
          (posted (lambda (&rest _)
                    (funcall success)
@@ -556,7 +556,7 @@ general comment in the main frame."
         (lambda (err) (funcall failure (or (plist-get err :message) (format "%S" err))))))
       ('github
        (let ((repo (plist-get (with-temp-buffer
-                                (setq-local review-pane--session session)
+                                (setq-local diff-haven-pane--session session)
                                 (mr-x/pr--session-context))
                               :repository)))
          (if (not repo)
@@ -568,7 +568,7 @@ general comment in the main frame."
                           (funcall failure (if (stringp err) err (format "%S" err))))))))
       (_ (funcall failure "This review is not a PR")))))
 
-(setq review-comment-submit-function #'mr-x/pr-submit-review)
+(setq diff-haven-comment-submit-function #'mr-x/pr-submit-review)
 
 ;;;; Merge readiness in the viewer's top bar
 
@@ -649,7 +649,7 @@ Return (APPROVALS . CHANGES-REQUESTED)."
 (defun mr-x/pr-readiness--text (ready)
   "The top bar's readiness segment for READY, a readiness plist."
   (let ((txt (lambda (s token &optional bold)
-               (review-panel--txt s token :height 0.92 :weight (and bold 'medium)))))
+               (diff-haven-panel--txt s token :height 0.92 :weight (and bold 'medium)))))
     (if (plist-get ready :error)
         (funcall txt "readiness ?" 'dim)
       (mapconcat
@@ -677,21 +677,21 @@ Return (APPROVALS . CHANGES-REQUESTED)."
 
 (defun mr-x/pr-readiness-segment (session)
   "The readiness segment for SESSION's top bar, or nil.
-For `review-panel-bar-functions'."
+For `diff-haven-panel-bar-functions'."
   (let ((ready (gethash session mr-x/pr-readiness--table)))
     (and (listp ready) ready (mr-x/pr-readiness--text ready))))
 
 (defun mr-x/pr-readiness--store (session ready)
   "Keep READY for SESSION and redraw its bar."
   (puthash session ready mr-x/pr-readiness--table)
-  (when (eq session review-session--current)
-    (review-panel--show-bar session)))
+  (when (eq session diff-haven-session--current)
+    (diff-haven-panel--show-bar session)))
 
 (defun mr-x/pr-readiness-fetch (&optional session)
   "Fetch merge readiness for SESSION's PR and show it in the top bar.
 Nothing happens for a review of a git range."
-  (let* ((session (or session review-session--current))
-         (recipe (and session (review-source-recipe (review-session-source session)))))
+  (let* ((session (or session diff-haven-session--current))
+         (recipe (and session (diff-haven-source-recipe (diff-haven-session-source session)))))
     (pcase (plist-get recipe :kind)
       ('forgejo (mr-x/pr-readiness--fetch-forgejo session recipe))
       ('github (mr-x/pr-readiness--fetch-github session recipe)))))
@@ -706,14 +706,14 @@ Nothing happens for a review of a git range."
 ;; handoff is collected from it with no extra request.
 (defun mr-x/pr-handoff--collect (session pr)
   "Store the author handoff in PR's body on SESSION, against PR's head."
-  (when (require 'review-handoff nil t)
+  (when (require 'diff-haven-handoff nil t)
     (let ((body (alist-get 'body pr)))
-      (review-handoff-collect session (and (stringp body) body)
+      (diff-haven-handoff-collect session (and (stringp body) body)
                               (alist-get 'sha (alist-get 'head pr)))
-      (when (fboundp 'review-author-agent-pr-state)
-        (ignore-errors (review-author-agent-pr-state session (mr-x/pr-readiness--state pr)))))
-    (when (eq session review-session--current)
-      (review-panel--show-bar session))))
+      (when (fboundp 'diff-haven-author-agent-pr-state)
+        (ignore-errors (diff-haven-author-agent-pr-state session (mr-x/pr-readiness--state pr)))))
+    (when (eq session diff-haven-session--current)
+      (diff-haven-panel--show-bar session))))
 
 (defun mr-x/pr-readiness--fetch-forgejo (session recipe)
   "Fetch Forgejo readiness for SESSION from RECIPE."
@@ -742,7 +742,7 @@ Nothing happens for a review of a git range."
 (defun mr-x/pr-readiness--fetch-github (session recipe)
   "Fetch GitHub readiness for SESSION from RECIPE, through Forge."
   (let* ((context (with-temp-buffer
-                    (setq-local review-pane--session session)
+                    (setq-local diff-haven-pane--session session)
                     (mr-x/pr--session-context)))
          (repo (plist-get context :repository))
          (number (plist-get recipe :number))
@@ -781,9 +781,9 @@ Nothing happens for a review of a git range."
   "Refetch readiness after `gr' reloads the review."
   (mr-x/pr-readiness-fetch))
 
-(add-hook 'review-panel-bar-functions #'mr-x/pr-readiness-segment)
-(add-hook 'review-session-display-hook #'mr-x/pr-readiness--on-display)
-(advice-add 'review-session-refresh :after #'mr-x/pr-readiness--on-refresh)
+(add-hook 'diff-haven-panel-bar-functions #'mr-x/pr-readiness-segment)
+(add-hook 'diff-haven-session-display-hook #'mr-x/pr-readiness--on-display)
+(advice-add 'diff-haven-session-refresh :after #'mr-x/pr-readiness--on-refresh)
 
 (defvar mr-x/review-git-range-history nil
   "History of review presets and manually entered Git ranges.")
@@ -807,7 +807,7 @@ Return an empty string for the working tree, which remains the default."
             "Review (pick or type a Git range): "
             (lambda (string predicate action)
               (if (eq action 'metadata)
-                  `(metadata (category . review-git-range)
+                  `(metadata (category . diff-haven-git-range)
                              (annotation-function . ,annotate)
                              (display-sort-function . identity)
                              (cycle-sort-function . identity))
@@ -822,8 +822,8 @@ Empty input means the working tree against HEAD; \"--staged\" the index."
   (interactive)
   (let* ((root (or (magit-toplevel) (user-error "Not inside a git repository")))
          (range (or range (mr-x/review--read-git-range)))
-         (source (review-source-git-range root (unless (string-empty-p range) range))))
-    (review-store-open source)))
+         (source (diff-haven-source-git-range root (unless (string-empty-p range) range))))
+    (diff-haven-store-open source)))
 
 (defun mr-x/review ()
   "Review the PR in this buffer, or else pick a git range to review.

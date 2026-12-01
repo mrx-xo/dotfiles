@@ -1,48 +1,48 @@
-;;; review-diff.el --- Aligned rows and hunks from two texts -*- lexical-binding: t; -*-
+;;; diff-haven-diff.el --- Aligned rows and hunks from two texts -*- lexical-binding: t; -*-
 ;;; Commentary:
-;; Pure functions.  `review-diff-ops' shells out to `diff' in normal
+;; Pure functions.  `diff-haven-diff-ops' shells out to `diff' in normal
 ;; format because its "12,14c20,22" headers carry both line numbers, which
 ;; unified output makes you count back.  Everything else is list work.
 ;;; Code:
 (require 'cl-lib)
 (require 'subr-x)
 
-(defcustom review-diff-program "diff"
+(defcustom diff-haven-diff-program "diff"
   "The diff program used to compare two texts."
-  :type 'string :group 'review)
+  :type 'string :group 'diff-haven)
 
-(defun review-diff--lines (text)
+(defun diff-haven-diff--lines (text)
   "Split TEXT into lines; a trailing newline does not add an empty line."
   (if (string-empty-p text) nil
     (let ((lines (split-string text "\n")))
       (if (string-empty-p (car (last lines))) (butlast lines) lines))))
 
-(defun review-diff--range (spec)
+(defun diff-haven-diff--range (spec)
   "Parse a normal-diff range SPEC like \"12,14\" or \"5\" into (START . END)."
   (if (string-match "\\`\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?\\'" spec)
       (let ((a (string-to-number (match-string 1 spec))))
         (cons a (if (match-string 2 spec) (string-to-number (match-string 2 spec)) a)))
     (error "Bad diff range %S" spec)))
 
-(defun review-diff--run (old new)
+(defun diff-haven-diff--run (old new)
   "Return `diff' normal output comparing OLD and NEW texts."
-  (let ((a (make-temp-file "review-old")) (b (make-temp-file "review-new")))
+  (let ((a (make-temp-file "diff-haven-old")) (b (make-temp-file "diff-haven-new")))
     (unwind-protect
         (progn
           (with-temp-file a (insert old))
           (with-temp-file b (insert new))
           (with-temp-buffer
-            (let ((status (call-process review-diff-program nil t nil "--" a b)))
+            (let ((status (call-process diff-haven-diff-program nil t nil "--" a b)))
               (unless (memq status '(0 1))
                 (error "diff failed (%s): %s" status (buffer-string))))
             (buffer-string)))
       (delete-file a) (delete-file b))))
 
-(defun review-diff-ops (old new)
+(defun diff-haven-diff-ops (old new)
   "Return the line ops that turn OLD into NEW, in row order.
 Each op is (:kind ctx|del|add :old N :new N :text STRING)."
-  (let* ((old-lines (vconcat (review-diff--lines old)))
-         (new-lines (vconcat (review-diff--lines new)))
+  (let* ((old-lines (vconcat (diff-haven-diff--lines old)))
+         (new-lines (vconcat (diff-haven-diff--lines new)))
          (out nil) (o 1) (n 1))
     (cl-flet ((ctx-until (old-stop)
                 (while (< o old-stop)
@@ -56,15 +56,15 @@ Each op is (:kind ctx|del|add :old N :new N :text STRING)."
                 (cl-loop for i from from to to
                          do (push (list :kind 'add :old nil :new i :text (aref new-lines (1- i))) out))
                 (setq n (1+ to))))
-      (dolist (line (split-string (review-diff--run old new) "\n" t))
+      (dolist (line (split-string (diff-haven-diff--run old new) "\n" t))
         (when (string-match "\\`\\([0-9,]+\\)\\([acd]\\)\\([0-9,]+\\)\\'" line)
-          ;; Read all three groups before `review-diff--range' runs its own
+          ;; Read all three groups before `diff-haven-diff--range' runs its own
           ;; `string-match' and clobbers the match data.
           (let* ((lhs-spec (match-string 1 line))
                  (op (match-string 2 line))
                  (rhs-spec (match-string 3 line))
-                 (lhs (review-diff--range lhs-spec))
-                 (rhs (review-diff--range rhs-spec)))
+                 (lhs (diff-haven-diff--range lhs-spec))
+                 (rhs (diff-haven-diff--range rhs-spec)))
             (pcase op
               ("a" (ctx-until (1+ (car lhs))) (adds (car rhs) (cdr rhs)))
               ("d" (ctx-until (car lhs)) (dels (car lhs) (cdr lhs)))
@@ -72,7 +72,7 @@ Each op is (:kind ctx|del|add :old N :new N :text STRING)."
       (ctx-until (1+ (length old-lines))))
     (nreverse out)))
 
-(defun review-diff-rows (ops)
+(defun diff-haven-diff-rows (ops)
   "Pair OPS into aligned rows.
 A run of dels followed by a run of adds is zipped: shared rows are `both',
 the longer tail keeps its own kind with a blank partner."
@@ -95,7 +95,7 @@ the longer tail keeps its own kind with a blank partner."
                       rows)))))))
     (nreverse rows)))
 
-(defcustom review-diff-label-regexp
+(defcustom diff-haven-diff-label-regexp
   (concat "\\`\\(?:"
           "(\\(?:cl-\\|ert-\\)?def[a-z-]*[[:space:]]"          ; lisp defun/defvar/defcustom
           "\\|(\\(?:define-\\|transient-define-\\)[a-z-]+[[:space:]]"
@@ -105,21 +105,21 @@ the longer tail keeps its own kind with a blank partner."
           "\\|\\*+[[:space:]]"                                  ; org heading
           "\\)")
   "A column-0 line matching this is a definition or heading for hunk labels."
-  :type 'regexp :group 'review)
+  :type 'regexp :group 'diff-haven)
 
-(defun review-diff-label (lines index)
+(defun diff-haven-diff-label (lines index)
   "Return the nearest definition or heading line at or above INDEX in LINES.
-Only lines matching `review-diff-label-regexp' count, so prose and plain
+Only lines matching `diff-haven-diff-label-regexp' count, so prose and plain
 statements at column 0 do not become labels."
   (let ((i (min index (1- (length lines)))) (found ""))
     (while (and (>= i 0) (string-empty-p found))
       (let ((l (nth i lines)))
-        (when (string-match-p review-diff-label-regexp l)
+        (when (string-match-p diff-haven-diff-label-regexp l)
           (setq found l)))
       (cl-decf i))
     found))
 
-(defun review-diff-hunks (rows &optional context)
+(defun diff-haven-diff-hunks (rows &optional context)
   "Group changed ROWS into hunks, merging changes within CONTEXT rows (3)."
   (let* ((context (or context 3)) (rows (vconcat rows))
          (n (length rows)) (hunks nil) (i 0)
@@ -135,7 +135,7 @@ statements at column 0 do not become labels."
         (aset old-counts (1+ row-index) (+ (aref old-counts row-index) (if old 1 0)))
         (aset new-counts (1+ row-index) (+ (aref new-counts row-index) (if new 1 0)))
         (when new
-          (when (string-match-p review-diff-label-regexp (plist-get row :new))
+          (when (string-match-p diff-haven-diff-label-regexp (plist-get row :new))
             (setq label (plist-get row :new)))
           (aset new-labels new label))))
     (while (< i n)
@@ -158,5 +158,5 @@ statements at column 0 do not become labels."
           (setq i (1+ end)))))
     (nreverse hunks)))
 
-(provide 'review-diff)
-;;; review-diff.el ends here
+(provide 'diff-haven-diff)
+;;; diff-haven-diff.el ends here

@@ -222,11 +222,11 @@
     (should-error (mr-x/forgejo-diff-location))))
 
 (ert-deftest forgejo-review-visit-prefers-worktree ()
-  (require 'review-session)
-  (let* ((source (make-review-source :name "forgejo" :directory "/tmp/"
+  (require 'diff-haven-session)
+  (let* ((source (make-diff-haven-source :name "forgejo" :directory "/tmp/"
                                      :recipe '(:kind forgejo :host "h" :owner "o" :repo "r" :number 2
                                                :revs ("base" "head"))))
-         (session (make-review-session :source source :directory "/tmp/"))
+         (session (make-diff-haven-session :source source :directory "/tmp/"))
          (file '(:path "a.el" :old-path "a.el" :blobs ("b1" "b2")))
          shown)
     (cl-letf (((symbol-function 'mr-x/forgejo-source-worktree)
@@ -237,16 +237,16 @@
       (should (equal shown '((buffer "/tmp/wt/a.el") 12))))))
 
 (ert-deftest forgejo-review-visit-ignores-other-sources ()
-  (require 'review-session)
-  (let ((session (make-review-session :source (make-review-source :recipe '(:kind git-range)))))
+  (require 'diff-haven-session)
+  (let ((session (make-diff-haven-session :source (make-diff-haven-source :recipe '(:kind git-range)))))
     (should-not (mr-x/forgejo-review-visit session '(:path "a") 'new 1))))
 
 (ert-deftest forgejo-review-visit-errors-on-missing-side ()
-  (require 'review-session)
-  (let* ((source (make-review-source :name "forgejo" :directory "/tmp/"
+  (require 'diff-haven-session)
+  (let* ((source (make-diff-haven-source :name "forgejo" :directory "/tmp/"
                                      :recipe '(:kind forgejo :host "h" :owner "o" :repo "r" :number 2
                                                :revs ("base" "head"))))
-         (session (make-review-session :source source :directory "/tmp/"))
+         (session (make-diff-haven-session :source source :directory "/tmp/"))
          (file '(:path "a.el" :kind added :blobs (nil "b2"))))
     (cl-letf (((symbol-function 'mr-x/forgejo-source-worktree)
                (lambda (&rest _) (error "worktree lookup must not run"))))
