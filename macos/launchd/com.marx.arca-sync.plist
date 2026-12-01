@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.marx.arca-sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__HOME__/.dotfiles/macos/scripts/arca-sync.sh</string>
+  </array>
+  <!-- Every five minutes, so a change made on a phone reaches Org; at once
+       when an Org task file is saved or the trigger file is touched. The
+       script does nothing on a machine that is not the syncing one, and the
+       helper's own applied pull re-triggers one run that finds nothing. -->
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>WatchPaths</key>
+  <array>
+    <string>__HOME__/roaming/notes/arca-tasks.org</string>
+    <string>__HOME__/roaming/notes/arca-calendar.org</string>
+    <string>__HOME__/.local/state/arca-sync/kick</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/arca-sync.out</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/arca-sync.err</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

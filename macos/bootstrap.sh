@@ -179,6 +179,13 @@ rm -f "$HOME/Library/LaunchAgents/com.marx.airdrop-inbox.plist"
 sed "s|__HOME__|$HOME|g" "$DOTDIR/launchd/com.marx.airdrop-inbox.plist" \
     > "$HOME/Library/LaunchAgents/com.marx.airdrop-inbox.plist"
 
+# Org task sync outside Emacs (lisp/arca-sync-helper.el): every five minutes
+# and when a task file or the trigger file changes. Installed everywhere; the
+# script does nothing unless ~/.config/machine-id names the syncing machine.
+rm -f "$HOME/Library/LaunchAgents/com.marx.arca-sync.plist"
+sed "s|__HOME__|$HOME|g" "$DOTDIR/launchd/com.marx.arca-sync.plist" \
+    > "$HOME/Library/LaunchAgents/com.marx.arca-sync.plist"
+
 # Nightly transcript summarization (agent-recall searchable summaries).
 # No secrets needed: the summarizer reads the OpenRouter key from OpenCode's
 # auth store. Runs at 4:15am and skips anything touched in the last 6 hours,

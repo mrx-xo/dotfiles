@@ -2795,9 +2795,9 @@ Together these hid 106 lines of roaming/notes/homelab.org."
       (should-not (mr-x/arca-caldav-enable-timer)))))
 
 (ert-deftest config-test-arca-caldav-guard-passes-on-mrx ()
-  "In the main daemon on mrx the wrapper calls org-caldav-sync."
+  "In the main daemon on mrx the wrapper calls org-caldav-sync, when the sync is kept in the daemon."
   (dolist (daemon '("server" t))
-    (let ((called nil))
+    (let ((called nil) (mr-x/arca-caldav-in-daemon t))
       (cl-letf (((symbol-function 'mr-x/machine-id) (lambda () "mrx"))
                 ((symbol-function 'daemonp) (lambda () daemon))
                 ((symbol-function 'mr-x/arca-caldav-url) (lambda () "https://example.invalid/dav"))
@@ -2850,9 +2850,90 @@ Together these hid 106 lines of roaming/notes/homelab.org."
     (let ((mr-x/arca-caldav--remove-ids nil))
       (should-error (mr-x/arca-caldav--answer-prompt "Delete this entry locally? ")))))
 
+(ert-deftest config-test-arca-sync-apply-takes-the-helpers-copy ()
+  "The daemon swaps a pulled copy into its buffer, keeping point on its heading."
+  (let* ((dir (file-name-as-directory (make-temp-file "arca-apply" t)))
+         (mr-x/arca-sync-directory (expand-file-name "sync/" dir))
+         (real (expand-file-name "tasks.org" dir))
+         (work (expand-file-name "work/tasks.org" mr-x/arca-sync-directory))
+         (other (expand-file-name "elsewhere.org" dir))
+         buffer)
+    (unwind-protect
+        (cl-letf (((symbol-function 'mr-x/arca-caldav--files) (lambda () (list real))))
+          (make-directory (file-name-directory work) t)
+          (with-temp-file real (insert "* TODO One\n* TODO Two\n"))
+          (with-temp-file work (insert "* TODO New from the phone\n* TODO One\n* TODO Two\n"))
+          (with-temp-file other (insert "* TODO New from the phone\n"))
+          (setq buffer (find-file-noselect real))
+          (with-current-buffer buffer (goto-char (point-min)) (search-forward "Two"))
+          (let ((md5 (mr-x/arca-sync--md5 real)))
+            (should (mr-x/arca-sync-clean-p))
+            ;; Refused: not the file the helper copied, a copy from outside
+            ;; the helper's directory, a file that is not synced.
+            (should-not (mr-x/arca-sync-apply work real "0123"))
+            (should-not (mr-x/arca-sync-apply other real md5))
+            (should-not (mr-x/arca-sync-apply work other (mr-x/arca-sync--md5 other)))
+            ;; Refused: unsaved edits. Nothing of them is lost.
+            (with-current-buffer buffer (save-excursion (goto-char (point-max)) (insert "typing")))
+            (should-not (mr-x/arca-sync-clean-p))
+            (should-not (mr-x/arca-sync-apply work real md5))
+            (should (string-suffix-p "typing" (with-current-buffer buffer (buffer-string))))
+            (with-current-buffer buffer (set-buffer-modified-p nil) (revert-buffer t t))
+            (with-current-buffer buffer (goto-char (point-min)) (search-forward "Two"))
+            ;; Applied.
+            (should (eq t (mr-x/arca-sync-apply work real md5)))
+            (should (equal (mr-x/arca-sync--md5 real) (mr-x/arca-sync--md5 work)))
+            (with-current-buffer buffer
+              (should-not (buffer-modified-p))
+              (should (looking-back "TODO Two" (line-beginning-position))))
+            ;; With no buffer open the file is simply replaced.
+            (kill-buffer buffer)
+            (with-temp-file work (insert "* TODO Later\n"))
+            (should (mr-x/arca-sync-apply work real (mr-x/arca-sync--md5 real)))
+            (should (equal (mr-x/arca-sync--md5 real) (mr-x/arca-sync--md5 work)))))
+      (when (buffer-live-p buffer) (with-current-buffer buffer (set-buffer-modified-p nil)) (kill-buffer buffer))
+      (delete-directory dir t))))
+
+(ert-deftest config-test-arca-sync-kick-names-removals-and-touches-the-trigger ()
+  "A kick appends well-formed IDs for the helper and touches its trigger file."
+  (let* ((mr-x/arca-sync-directory (file-name-as-directory (make-temp-file "arca-kick" t)))
+         (ids (expand-file-name "remove-ids" mr-x/arca-sync-directory))
+         (slurp (lambda (f) (with-temp-buffer (insert-file-contents f) (buffer-string)))))
+    (unwind-protect
+        (progn
+          (should (mr-x/arca-sync-kick))
+          (should (file-exists-p (expand-file-name "kick" mr-x/arca-sync-directory)))
+          (should-not (file-exists-p ids))
+          (mr-x/arca-sync-kick '("AB-12" "bad id" 7 "x@y.z"))
+          (mr-x/arca-sync-kick '("C"))
+          (should (equal (funcall slurp ids) "AB-12\nx@y.z\nC\n")))
+      (delete-directory mr-x/arca-sync-directory t))))
+
+(ert-deftest config-test-arca-sync-runs-outside-the-daemon-by-default ()
+  "With the sync out of the daemon, the command and the nudge only kick the helper."
+  (should-not (default-value 'mr-x/arca-caldav-in-daemon))
+  (let ((mr-x/arca-caldav-in-daemon nil) (kicks nil) (synced nil)
+        (mr-x/arca-caldav-nudge-ids nil) (mr-x/arca-caldav-nudge-timer nil))
+    (cl-letf (((symbol-function 'mr-x/arca-caldav-on-sync-machine-p) (lambda () t))
+              ((symbol-function 'mr-x/arca-sync-kick) (lambda (&optional ids) (push ids kicks) t))
+              ((symbol-function 'org-caldav-sync) (lambda () (setq synced t)))
+              ((symbol-function 'run-with-idle-timer) (lambda (&rest _) (error "no timer may be made"))))
+      (should (mr-x/arca-caldav-sync))
+      (should (mr-x/arca-caldav-nudge '("A")))
+      (should-not (mr-x/arca-caldav-enable-timer))
+      (should (equal kicks '(("A") nil)))
+      (should-not synced)
+      (should-not mr-x/arca-caldav-nudge-timer))
+    ;; Off the sync machine nothing is kicked.
+    (cl-letf (((symbol-function 'mr-x/arca-caldav-on-sync-machine-p) (lambda () nil))
+              ((symbol-function 'mr-x/arca-sync-kick) (lambda (&rest _) (error "must not kick"))))
+      (should-not (mr-x/arca-caldav-sync))
+      (should-not (mr-x/arca-caldav-nudge '("A"))))))
+
 (ert-deftest config-test-arca-caldav-nudge-syncs-once-with-the-collected-ids ()
-  "Several nudges make one idle timer; its sync may delete exactly their IDs."
+  "Kept in the daemon: several nudges make one idle timer; its sync may delete exactly their IDs."
   (let ((mr-x/arca-caldav-nudge-ids nil) (mr-x/arca-caldav-nudge-timer nil)
+        (mr-x/arca-caldav-in-daemon t)
         (timers 0) (seen 'unset) (mode nil))
     (cl-letf (((symbol-function 'mr-x/arca-caldav-on-sync-machine-p) (lambda () t))
               ((symbol-function 'run-with-idle-timer)

@@ -2237,12 +2237,104 @@ Replaces the pop-up result buffer suppressed by
                 :filter-return #'mr-x/arca-caldav--completed-wins)
     (advice-add 'org-caldav-sync :after #'mr-x/arca-caldav--summarize-sync))
 
+  ;; Since 2026-11-30 the sync runs outside this daemon. org-caldav holds
+  ;; whichever Emacs runs it for a second or two (network, and comparing every
+  ;; entry), so launchd runs it in a throwaway batch Emacs instead
+  ;; (lisp/arca-sync-helper.el, macos/scripts/arca-sync.sh). The helper syncs
+  ;; copies of the files, and when a copy changed it asks this daemon to take
+  ;; it: `mr-x/arca-sync-apply' below, which is milliseconds and refuses
+  ;; whenever the buffer has unsaved edits. This daemon stays the only writer
+  ;; of the real files and never runs org-caldav.
+  (defcustom mr-x/arca-caldav-in-daemon nil
+    "Non-nil keeps the org-caldav sync inside this daemon, as before 2026-11-30.
+The rollback switch: set it, then `mr-x/arca-caldav-enable-timer'."
+    :type 'boolean)
+
+  (defvar mr-x/arca-sync-directory (expand-file-name "~/.local/state/arca-sync/")
+    "The sync helper's directory: work copies, state, removal list, log.")
+
+  (defun mr-x/arca-sync--md5 (file)
+    "MD5 of FILE's bytes, as the helper computes it, or nil."
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally file)
+        (secure-hash 'md5 (current-buffer)))))
+
+  (defun mr-x/arca-sync-clean-p ()
+    "True when no file synced with ARCA has unsaved edits in a buffer.
+The helper asks before it starts; it does not sync over unsaved edits."
+    (cl-notany (lambda (file)
+                 (let ((buffer (find-buffer-visiting file)))
+                   (and buffer (buffer-modified-p buffer))))
+               (mr-x/arca-caldav--files)))
+
+  (defun mr-x/arca-sync-apply (work real md5)
+    "Take the helper's synced copy WORK as the contents of REAL.
+Return t when REAL now holds it. Refuse, with nil, when REAL is not a
+synced file, WORK is not the helper's, REAL's buffer has unsaved edits, or
+REAL is no longer the file the helper copied (MD5). The buffer's contents
+are replaced in place, so point and markers stay on their text."
+    (let* ((real (expand-file-name real))
+           (work (expand-file-name work))
+           (buffer (find-buffer-visiting real)))
+      (cond
+       ((not (member real (mr-x/arca-caldav--files))) nil)
+       ((not (and (file-in-directory-p work mr-x/arca-sync-directory)
+                  (file-readable-p work)))
+        nil)
+       ((and buffer (buffer-modified-p buffer)) nil)
+       ((not (equal md5 (mr-x/arca-sync--md5 real))) nil)
+       ((not buffer) (copy-file work real t) t)
+       (t
+        (with-current-buffer buffer
+          (condition-case err
+              ;; Nothing here may ask: a question from a background sync
+              ;; lands on a frame nobody is looking at.
+              (cl-letf (((symbol-function 'y-or-n-p) #'mr-x/arca-caldav--refuse-prompt)
+                        ((symbol-function 'yes-or-no-p) #'mr-x/arca-caldav--refuse-prompt)
+                        ((symbol-function 'ask-user-about-supersession-threat)
+                         #'mr-x/arca-caldav--refuse-prompt))
+                (unless (verify-visited-file-modtime buffer)
+                  (revert-buffer :ignore-auto :noconfirm))
+                (let ((source (generate-new-buffer " *arca-sync*")))
+                  (unwind-protect
+                      (progn
+                        (with-current-buffer source (insert-file-contents work))
+                        (replace-buffer-contents source))
+                    (kill-buffer source)))
+                (save-buffer)
+                t)
+            (error
+             (message "arca sync: could not apply %s: %s"
+                      (file-name-nondirectory real) (error-message-string err))
+             ;; Back to what is on disk; the helper pulls again next run.
+             (ignore-errors (revert-buffer :ignore-auto :noconfirm))
+             nil)))))))
+
+  (defun mr-x/arca-sync-kick (&optional remove-ids)
+    "Have the helper sync soon; REMOVE-IDS may then be deleted on either side.
+launchd watches the trigger file this touches. Returns t."
+    (make-directory mr-x/arca-sync-directory t)
+    (let ((ids (seq-filter (lambda (id)
+                             (and (stringp id)
+                                  (string-match-p "\\`[A-Za-z0-9._@-]\\{1,255\\}\\'" id)))
+                           remove-ids)))
+      (when ids
+        (write-region (concat (mapconcat #'identity ids "\n") "\n") nil
+                      (expand-file-name "remove-ids" mr-x/arca-sync-directory)
+                      'append 'silent)))
+    (write-region (format-time-string "%s\n") nil
+                  (expand-file-name "kick" mr-x/arca-sync-directory) nil 'silent)
+    t)
+
   (defun mr-x/arca-caldav-sync (&optional interactive)
-    "Run `org-caldav-sync', on MrX only.
+    "Sync with ARCA, on MrX only: start the helper, which runs `org-caldav-sync'.
+With `mr-x/arca-caldav-in-daemon', run `org-caldav-sync' here instead.
 Elsewhere do nothing and return nil; say so when called INTERACTIVE-ly."
     (interactive "p")
     (if (mr-x/arca-caldav-on-sync-machine-p)
-        (progn (org-caldav-sync) t)
+        (progn (if mr-x/arca-caldav-in-daemon (org-caldav-sync) (mr-x/arca-sync-kick)) t)
       (when interactive
         (message "org-caldav: sync runs on %s only; this is %s"
                  mr-x/arca-caldav-machine (mr-x/machine-id)))
@@ -2344,16 +2436,19 @@ entry, and every other PROMPT with ARGS is an error, as before."
   (defun mr-x/arca-caldav-nudge (&optional remove-ids)
     "Sync with ARCA at the next short pause; REMOVE-IDS may then be deleted.
 Called by host-agent when Casa changed a task. Returns t when a sync is
-arranged, nil on a machine that does not sync."
-    (when (mr-x/arca-caldav-on-sync-machine-p)
+arranged, nil on a machine that does not sync. Unless the sync is kept in
+this daemon (`mr-x/arca-caldav-in-daemon'), this only starts the helper."
+    (when (and (mr-x/arca-caldav-on-sync-machine-p) (not mr-x/arca-caldav-in-daemon))
+      (mr-x/arca-sync-kick remove-ids))
+    (when (and (mr-x/arca-caldav-on-sync-machine-p) mr-x/arca-caldav-in-daemon)
       (dolist (id remove-ids)
         (when (stringp id)
           (cl-pushnew id mr-x/arca-caldav-nudge-ids :test #'string=)))
       (unless (timerp mr-x/arca-caldav-nudge-timer)
         (setq mr-x/arca-caldav-nudge-timer
               (run-with-idle-timer mr-x/arca-caldav-nudge-idle-seconds nil
-                                   #'mr-x/arca-caldav-nudged-sync)))
-      t))
+                                   #'mr-x/arca-caldav-nudged-sync))))
+    (and (mr-x/arca-caldav-on-sync-machine-p) t))
 
   (defvar mr-x/arca-caldav-timer nil
     "Idle timer that runs `mr-x/arca-caldav-sync', or nil.")
@@ -2370,9 +2465,10 @@ arranged, nil on a machine that does not sync."
     (setq mr-x/arca-caldav-timer nil))
 
   (defun mr-x/arca-caldav-enable-timer ()
-    "Start the idle sync timer on MrX. Return the timer, or nil elsewhere."
+    "Start the idle sync timer on MrX. Return the timer, or nil elsewhere.
+Does nothing unless the sync is kept in this daemon."
     (interactive)
-    (when (mr-x/arca-caldav-on-sync-machine-p)
+    (when (and mr-x/arca-caldav-in-daemon (mr-x/arca-caldav-on-sync-machine-p))
       (mr-x/arca-caldav-disable-timer)
       (setq mr-x/arca-caldav-timer
             (run-with-idle-timer (* 60 mr-x/arca-caldav-idle-minutes) t
