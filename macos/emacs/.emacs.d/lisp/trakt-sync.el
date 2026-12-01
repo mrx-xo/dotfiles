@@ -716,10 +716,12 @@ Searches Trakt, shows the picker, prompts for date, then:
 - Syncs to Trakt history
 - Removes from Trakt watchlist (if present)"
   (interactive)
-  (let ((query (mr-x/popup-prompt "What did you watch?"
-                                  "Pick from your watchlist or type a title"
-                                  (trakt-sync--watchlist-titles)
-                                  :header "LOG WATCHED")))
+  (let ((query (mr-x/select-or-input
+                "What did you watch?"
+                (trakt-sync--watchlist-titles)
+                :description "Pick from your watchlist or type a title"
+                :header "LOG WATCHED"
+                :height 0.6)))
     (unless query (user-error "Cancelled"))
     (message "Searching Trakt...")
     (let ((results (trakt-sync--run-python "search" (shell-quote-argument query))))
