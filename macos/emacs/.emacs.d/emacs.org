@@ -13295,9 +13295,13 @@ candidate fits or survives."
           result))
 
       (defvar-local mr-x/quick-ask--place nil
-        "The review place this popup was given, as (X Y AWAY) in frame pixels.
-AWAY is non-nil when it is not beside the rows asked about.  Kept while the
-box waits, while an answer streams and while its input line has text.")
+        "The review place of this showing of the popup: (X Y AWAY SIGNATURE ABOVE).
+X and Y are frame pixels, AWAY is non-nil when there is a gap to the rows
+asked about, SIGNATURE is the source window's start and size when it was
+chosen.  ABOVE is (BOTTOM CAP), set for a place above the rows: BOTTOM is
+the pixel row its bottom edge keeps, CAP the most pixels it may take.
+Kept, in every phase, for as long as the box stays shown and SIGNATURE
+still holds; hiding the box forgets it.")
       (defvar-local mr-x/quick-ask--anchor-x nil
         "Pixel column the popup would take below its anchor, for `mr-x/quick-ask--best-place'.")
       (defvar-local mr-x/quick-ask--accent nil
@@ -13391,7 +13395,12 @@ beside its rows as before."
           (let ((signature (mr-x/quick-ask--source-signature buf)))
             (if (and mr-x/quick-ask--place signature
                      (equal (nth 3 mr-x/quick-ask--place) signature))
-                mr-x/quick-ask--place
+                (let* ((held mr-x/quick-ask--place) (above (nth 4 held)))
+                  (if (null above) held
+                    ;; Above the rows the bottom edge is what stays: Y follows the
+                    ;; box's current height, up to the rows reserved for it.
+                    (let ((shown (min (+ height 4) (nth 1 above))))
+                      (list (car held) (- (nth 0 above) shown) (nth 2 held) signature above))))
               (when-let* ((geometry (mr-x/quick-ask--review-geometry buf)))
                 (let* ((cw (plist-get geometry :cw)) (ch (plist-get geometry :ch))
                        (frame (plist-get geometry :frame))
@@ -13408,9 +13417,10 @@ beside its rows as before."
                     (pcase-let* ((`(,index ,top ,bottom) selection)
                                  (pane (nth index panes))
                                  (row (- (cdr place) (nth 1 pane)))
-                                 ;; Above the selection the box's own bottom meets it; the
-                                 ;; reserved rows above are what it may grow into.
-                                 (row (if (<= (+ row rows) top) (- top (min actual rows)) row))
+                                 ;; Above the selection the box's own bottom meets it; it
+                                 ;; grows upward into the rows reserved above.
+                                 (above (<= (+ row rows) top))
+                                 (row (if above (- top (min actual rows)) row))
                                  (shown (min actual rows))
                                  (beside (and (< (car place) (+ (car pane) (nth 3 pane)))
                                               (> (+ (car place) cols) (car pane))
@@ -13418,7 +13428,10 @@ beside its rows as before."
                       (list (max 0 (min (* (car place) cw) (- (frame-pixel-width frame) width 4)))
                             (+ (* (+ row (nth 1 pane)) ch) (plist-get geometry :yoff))
                             (not beside)
-                            signature)))))))))
+                            signature
+                            (and above
+                                 (list (+ (* (+ top (nth 1 pane)) ch) (plist-get geometry :yoff))
+                                       (* rows ch))))))))))))
 
       (defun mr-x/quick-ask--float-cap (rows frame-height line want)
         "Most lines the popup may take beside ROWS in a FRAME-HEIGHT px frame.
@@ -13481,6 +13494,10 @@ that was tall a moment ago ends up over the rows it should avoid."
           (with-current-buffer buf (setq mr-x/quick-ask--place place))
           (mr-x/quick-ask--set-accent buf (and place (nth 2 place)))
           (cond (place
+                 ;; A box above the rows may take only the rows reserved for it.
+                 (when-let* ((above (nth 4 place))
+                             ((> (frame-pixel-height frame) (nth 1 above))))
+                   (set-frame-height frame (- (nth 1 above) 4) nil t))
                  (redisplay t)
                  (set-frame-position frame (car place) (cadr place)))
                 ((and rows (frame-live-p parent))

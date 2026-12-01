@@ -482,6 +482,47 @@
           (setq place '(40 . 5))
           (should (nth 2 (mr-x/quick-ask--review-place (current-buffer) 40 3 0))))))))
 
+(ert-deftest quick-ask-held-place-above-the-selection-keeps-its-bottom-edge-as-the-box-grows ()
+  (let ((facts (quick-ask-test--facts 60)) (calls 0))
+    (quick-ask-test--with-review-geometry
+        (list :panes (list (list 0 0 facts 40) (list 40 0 facts 40)) :selection (list 0 30 31)
+              :yoff 0 :cw 1 :ch 1 :frame (selected-frame))
+      (cl-letf (((symbol-function 'mr-x/quick-ask--best-place)
+                 (lambda (&rest _) (cl-incf calls) '(0 . 5)))
+                ((symbol-function 'mr-x/quick-ask--source-signature) (lambda (_buf) '(1 40 60))))
+        (with-temp-buffer
+          (let ((first (mr-x/quick-ask--review-place (current-buffer) 40 3 0)))
+            ;; A 3-row box (7 rows with its border) ends at the selection's top.
+            (should (= (+ (cadr first) 7) 30))
+            (setq mr-x/quick-ask--place first)
+            ;; It grows: the same place is used, the bottom edge stays, no row
+            ;; of the selection (30-31) is covered.
+            (dolist (case '((8 . 12) (10 . 14) (40 . 14)))
+              (let* ((placed (mr-x/quick-ask--review-place (current-buffer) 40 (car case) 0))
+                     (shown (cdr case)))
+                (should (= (car placed) (car first)))
+                (should (= (+ (cadr placed) shown) 30))
+                (should (< (+ (cadr placed) shown -1) 30))
+                (should-not (nth 2 placed))
+                ;; Taller than the 14 reserved rows: capped, never moved above them.
+                (should (>= (cadr placed) 16))
+                (setq mr-x/quick-ask--place placed)))
+            (should (= calls 1))))))))
+
+(ert-deftest quick-ask-settle-caps-a-box-above-the-selection-to-its-reserved-rows ()
+  (let (height)
+    (cl-letf (((symbol-function 'mr-x/quick-ask--posframe-frame) (lambda (_buf) (selected-frame)))
+              ((symbol-function 'frame-parent) (lambda (&rest _) (selected-frame)))
+              ((symbol-function 'frame-pixel-height) (lambda (&rest _) 500))
+              ((symbol-function 'frame-pixel-width) (lambda (&rest _) 500))
+              ((symbol-function 'frame-position) (lambda (&rest _) (cons 0 0)))
+              ((symbol-function 'redisplay) #'ignore)
+              ((symbol-function 'set-frame-position) #'ignore)
+              ((symbol-function 'set-frame-height) (lambda (_f h &rest _) (setq height h)))
+              ((symbol-function 'mr-x/quick-ask--review-place) (lambda (&rest _) '(0 100 nil nil (400 300)))))
+      (with-temp-buffer (mr-x/quick-ask--settle-float (current-buffer)))
+      (should (= height 296)))))
+
 (ert-deftest quick-ask-reopening-drops-the-accent ()
   (let ((source (generate-new-buffer " *qa-source*")) (buf (generate-new-buffer " *qa-box*")))
     (unwind-protect
