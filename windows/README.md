@@ -15,6 +15,80 @@ Personal Windows configs, managed as symlinks from this repo.
 The repo is the source of truth — edit files here (or in their live location, since
 they're symlinked, it's the same file) and git tracks the changes.
 
+## Personal agent tools
+
+Shared instruction installation is separate from tool installation. Its
+canonical procedure is `~/docs/agents/README.md` in the private docs repository.
+Copying those rules does not install the skills or hooks they require.
+
+`scripts/install-agent-tools.py` installs personal skill directory junctions
+for Claude and Codex, launchers for the canonical `macos/scripts/agent-pr`,
+and Windows adapters for the shared PR and secret guards. It preserves
+existing plugins and hook entries and never rewrites generated `AGENTS.md`.
+The private skills checkout must already exist at `~/skills`; use the private
+installation runbook for its canonical remote and source-machine access.
+
+Prerequisites: Git for Windows, `jq` on PATH, Python 3.11 or later, and the
+npm-installed Codex CLI. A uv-managed Python works; the installer records its
+resolved executable instead of using the Windows Store Python alias.
+
+Run from the dotfiles root in PowerShell (the two lines form one command unit):
+
+```powershell
+$agentPython = uv python find --managed-python 3.12
+& $agentPython -X utf8 windows/scripts/install-agent-tools.py
+```
+
+The installer adds `~/.local/bin` to the user PATH. New processes see it;
+existing Emacs can be updated through `emacsclient` by adding that directory
+to `exec-path` and its `PATH` environment variable. Do not restart Emacs.
+Full-path invocation also works immediately:
+
+```powershell
+& "$env:USERPROFILE/.local/bin/agent-pr.cmd" --help
+```
+
+`agent-guard.py` normalizes native PowerShell reads, Windows executable names,
+and tool aliases before running the shared Bash policies. It returns explicit
+JSON denials so PowerShell exit-code translation cannot turn a denial into a
+nonblocking error. Missing Bash/jq or policy failures produce a denial with a
+repair message. These are guards against common mistakes, not a full shell
+parser or credential-exfiltration boundary. The Mac `secret` helper and Mac
+services are not installed; no credentials are copied.
+
+The installer gets guard IDs/hashes from the installed Codex app-server and
+trusts only its two exact commands. Rerunning verifies trust and should leave
+configuration unchanged. Fresh agent sessions load the new hooks and skills;
+an already-running conversation may retain its previous configuration.
+
+Verification, from the dotfiles root using the same `$agentPython`:
+
+```powershell
+& $agentPython windows/scripts/tests/agent-guard.test.py
+```
+
+```powershell
+& $agentPython macos/scripts/tests/agent-pr.test.py
+```
+
+The unchanged policy tables remain in
+`macos/scripts/tests/{pr,secret}-guard-hook.test.sh`. On Windows, run them from
+a temporary LF-normalized copy with Git Bash and jq; do not rewrite the
+checkout's line endings. A fresh Codex smoke test can attempt only
+`gh pr create --help`: it is safe even if the guard fails, and a working
+guard denies it before help prints. Inspect the tool result, not just the
+agent's summary. Also verify a second installer run is byte-identical for
+both hook configurations, Codex config, and launchers.
+
+Before changing existing files the installer saves timestamped backups under
+`~/.local/state/agent-tools/backups/`. They include the prior user PATH when
+changed. To recover, inspect that backup's exact files and restore the
+affected configuration only if no newer user changes would be overwritten.
+For a later rollback, remove only this installer's guard entries and their
+matching Codex trust records; preserve other hooks and settings. An initially
+absent `~/.codex/hooks.json` has no backup. Do not recursively delete a skill
+junction: its target is the canonical skills checkout.
+
 ## Emacs at login
 
 `Emacs Frame.lnk` is the sole Emacs Startup entry. It runs
