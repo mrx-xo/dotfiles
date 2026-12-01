@@ -206,9 +206,7 @@
               (mr-x/quick-ask--display-response buf))
             (should (eq (car shown) (diff-haven-session-new-buffer s)))
             (should (integer-or-marker-p (plist-get (cadr shown) :position)))
-            ;; Placement still goes through the one poshandler, and the
-            ;; border carries the accent colour.
-            (should (eq (plist-get (cadr shown) :poshandler) #'mr-x/quick-ask--poshandler))
+            ;; The border carries the accent colour.
             (should (equal (plist-get (cadr shown) :border-color)
                            (face-background 'mr-x/quick-ask-accent nil t))))
         (when (buffer-live-p buf) (kill-buffer buf))
@@ -427,29 +425,116 @@
     ;; reserve, tall -> its own height.
     (should (equal (nreverse heights) (list mr-x/quick-ask-reserve-lines 34)))))
 
-(ert-deftest quick-ask-review-place-keeps-its-place-while-waiting-streaming-or-typing ()
-  (let ((facts (quick-ask-test--facts 40)) (calls 0))
+(ert-deftest quick-ask-review-place-is-kept-in-every-phase-until-the-source-window-changes ()
+  (let ((facts (quick-ask-test--facts 40)) (calls 0) (signature '(1 40 30)))
     (quick-ask-test--with-review-geometry
         (list :panes (list (list 0 0 facts 40)) :selection (list 0 3 4)
               :yoff 0 :cw 1 :ch 1 :frame (selected-frame))
       (cl-letf (((symbol-function 'mr-x/quick-ask--best-place)
-                 (lambda (&rest _) (cl-incf calls) (cons calls 20))))
+                 (lambda (&rest _) (cl-incf calls) (cons calls 20)))
+                ((symbol-function 'mr-x/quick-ask--source-signature) (lambda (_buf) signature)))
         (with-temp-buffer
-          (setq-local mr-x/quick-ask--phase 'response)
           (let ((first (mr-x/quick-ask--review-place (current-buffer) 40 3 0)))
             (setq mr-x/quick-ask--place first)
-            ;; Empty input line: the box is placed again.
+            ;; Input, waiting, response, streaming, typing: the same place.
+            (dolist (phase '(input waiting response))
+              (setq mr-x/quick-ask--phase phase)
+              (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first)))
+            (setq mr-x/quick-ask--awaiting (cons "q" 1) mr-x/quick-ask--typed "half")
+            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
+            (should (= calls 1))
+            ;; The review scrolled, or its window resized: placed again.
+            (setq signature '(50 40 30))
             (should-not (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
-            (should (= calls 2))
-            (setq mr-x/quick-ask--phase 'waiting)
-            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
-            (setq mr-x/quick-ask--phase 'response
-                  mr-x/quick-ask--awaiting (cons "q" 1))
-            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
-            (setq mr-x/quick-ask--awaiting nil
-                  mr-x/quick-ask--typed "half a follow-up")
-            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
-            (should (= calls 2))))))))
+            (setq signature '(1 20 30))
+            (mr-x/quick-ask--review-place (current-buffer) 40 3 0)
+            (should (= calls 3))))))))
+
+(ert-deftest quick-ask-hide-forgets-the-place ()
+  (let ((buf (get-buffer-create "*quick-ask*")))
+    (unwind-protect
+        (with-current-buffer buf
+          (setq mr-x/quick-ask--place '(1 2 nil (1 40 30)))
+          (cl-letf (((symbol-function 'posframe-hide) #'ignore))
+            (mr-x/quick-ask-hide))
+          (should-not mr-x/quick-ask--place))
+      (kill-buffer buf))))
+
+(ert-deftest quick-ask-review-place-above-the-selection-meets-it-and-accents-only-a-gap ()
+  (let ((facts (quick-ask-test--facts 60)) place)
+    (quick-ask-test--with-review-geometry
+        (list :panes (list (list 0 0 facts 40) (list 40 0 facts 40)) :selection (list 0 30 31)
+              :yoff 0 :cw 1 :ch 1 :frame (selected-frame))
+      (cl-letf (((symbol-function 'mr-x/quick-ask--best-place) (lambda (&rest _) place)))
+        (with-temp-buffer
+          ;; Candidate far above, found for the 14 reserved rows; the box is
+          ;; 3 rows (+4 px border = 7 rows at ch 1): its bottom meets the selection.
+          (setq place '(0 . 5))
+          (let ((result (mr-x/quick-ask--review-place (current-buffer) 40 3 0)))
+            (should (= (cadr result) (- 30 7)))
+            (should-not (nth 2 result)))
+          ;; Directly below: no gap.
+          (setq place '(0 . 32))
+          (should-not (nth 2 (mr-x/quick-ask--review-place (current-buffer) 40 3 0)))
+          ;; Below with a gap, and beside in the other pane: accent.
+          (setq place '(0 . 40))
+          (should (nth 2 (mr-x/quick-ask--review-place (current-buffer) 40 3 0)))
+          (setq place '(40 . 5))
+          (should (nth 2 (mr-x/quick-ask--review-place (current-buffer) 40 3 0))))))))
+
+(ert-deftest quick-ask-reopening-drops-the-accent ()
+  (let ((source (generate-new-buffer " *qa-source*")) (buf (generate-new-buffer " *qa-box*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer source (insert "one\ntwo\n"))
+          (with-current-buffer buf
+            (mr-x/quick-ask-mode)
+            (setq mr-x/quick-ask--source-buffer source
+                  mr-x/quick-ask--source-region (cons 1 4))
+            (mr-x/quick-ask--set-accent buf t)
+            (should (overlayp mr-x/quick-ask--accent))
+            ;; The command reuses the buffer and starts with the mode.
+            (mr-x/quick-ask-mode))
+          (with-current-buffer source
+            (should-not (get-char-property 1 'face))
+            (should-not (overlays-in 1 4))))
+      (kill-buffer source) (kill-buffer buf))))
+
+(ert-deftest quick-ask-poshandler-and-settle-use-the-review-place-else-the-old-position ()
+  (let ((source (generate-new-buffer " *qa-source*")) (buf (generate-new-buffer " *qa-box*"))
+        place moved)
+    (unwind-protect
+        (progn
+          (with-current-buffer source (insert "one\ntwo\n"))
+          (with-current-buffer buf
+            (setq mr-x/quick-ask--source-buffer source mr-x/quick-ask--source-region (cons 1 4)))
+          (cl-letf (((symbol-function 'mr-x/quick-ask--review-place) (lambda (&rest _) place))
+                    ((symbol-function 'posframe-poshandler-point-bottom-left-corner)
+                     (lambda (_info) (cons 10 100)))
+                    ((symbol-function 'mr-x/quick-ask--posframe-frame) (lambda (_buf) (selected-frame)))
+                    ((symbol-function 'frame-parent) (lambda (&rest _) (selected-frame)))
+                    ((symbol-function 'frame-pixel-width) (lambda (&rest _) 1000))
+                    ((symbol-function 'frame-pixel-height) (lambda (&rest _) 1000))
+                    ((symbol-function 'frame-position) (lambda (&rest _) (cons 10 100)))
+                    ((symbol-function 'redisplay) #'ignore)
+                    ((symbol-function 'set-frame-position) (lambda (_f x y) (setq moved (cons x y)))))
+            (let ((info (list :posframe-buffer buf :posframe-height 50 :posframe-width 200
+                              :parent-frame-height 1000 :parent-frame-width 1000)))
+              ;; A review place wins; nil leaves the old position.
+              (setq place '(7 5 nil))
+              (should (equal (mr-x/quick-ask--poshandler info) '(7 . 5)))
+              (setq place nil)
+              (should (equal (mr-x/quick-ask--poshandler info) '(10 . 100)))
+              ;; Settling: an away place gets the accent, a beside one clears it.
+              (setq place '(3 4 t))
+              (mr-x/quick-ask--settle-float buf)
+              (should (equal moved '(3 . 4)))
+              (should (overlayp (buffer-local-value 'mr-x/quick-ask--accent buf)))
+              (setq place '(3 4 nil))
+              (mr-x/quick-ask--settle-float buf)
+              (should-not (buffer-local-value 'mr-x/quick-ask--accent buf))
+              (with-current-buffer source (should-not (overlays-in 1 4))))))
+      (kill-buffer source) (kill-buffer buf))))
 
 (ert-deftest quick-ask-review-place-is-nil-outside-a-review ()
   (with-temp-buffer

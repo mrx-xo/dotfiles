@@ -3088,40 +3088,58 @@ outside a review, or when `diff-haven-session-row-facts' has nothing for a pane.
                   (when selection
                     (list :panes panes :selection selection :yoff yoff :cw cw :ch ch :frame frame))))))))
 
-      (defun mr-x/quick-ask--place-held-p ()
-        "Non-nil while the box keeps the place it has: waiting, streaming or typing."
-        (or (eq mr-x/quick-ask--phase 'waiting) mr-x/quick-ask--awaiting
-            (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
+      (defun mr-x/quick-ask--source-signature (buf)
+        "What decides where BUF's rows are: its source window's start and body size."
+        (let* ((source (buffer-local-value 'mr-x/quick-ask--source-buffer buf))
+               (window (and (buffer-live-p source) (get-buffer-window source t))))
+          (and window (list (window-start window) (window-body-width window)
+                            (window-body-height window)))))
+
+      (defun mr-x/quick-ask--forget-accent ()
+        "Drop the accent when a Quick Ask buffer is reset, which loses its variables."
+        (when (derived-mode-p 'mr-x/quick-ask-mode) (mr-x/quick-ask--clear-accent)))
+      (add-hook 'change-major-mode-hook #'mr-x/quick-ask--forget-accent)
 
       (defun mr-x/quick-ask--review-place (buf width height anchor-x)
-        "Where BUF's WIDTH by HEIGHT pixel popup goes over a review, as (X Y AWAY) in pixels.
-ANCHOR-X is the pixel column below its anchor.  The place the box already
-has stays while `mr-x/quick-ask--place-held-p'.  Nil outside a review and
-when no place fits: the caller then places it beside its rows as before."
+        "Where BUF's WIDTH by HEIGHT pixel popup goes over a review, as (X Y AWAY SIGNATURE).
+X and Y are frame pixels; ANCHOR-X is the pixel column below the anchor.
+The place a showing of the box has stays, in every phase, while the source
+window's start and size (SIGNATURE) are unchanged; hiding the box forgets it.
+AWAY is non-nil when there is a gap between the box and the rows asked about.
+Nil outside a review and when no place fits: the caller then places it
+beside its rows as before."
         (with-current-buffer buf
-          (if (and mr-x/quick-ask--place (mr-x/quick-ask--place-held-p))
-              mr-x/quick-ask--place
-            (when-let* ((geometry (mr-x/quick-ask--review-geometry buf)))
-              (let* ((cw (plist-get geometry :cw)) (ch (plist-get geometry :ch))
-                     (frame (plist-get geometry :frame))
-                     (selection (plist-get geometry :selection))
-                     (panes (plist-get geometry :panes))
-                     (cols (ceiling (+ width 4) cw))
-                     ;; The box is as tall as it is, or as the reserve; never past the frame.
-                     (rows (min (max 10 (- (frame-height frame) 4))
-                                (max (ceiling (+ height 4) ch) mr-x/quick-ask-reserve-lines)))
-                     (place (mr-x/quick-ask--best-place panes cols rows selection
-                                                        (and anchor-x (floor anchor-x cw)))))
-                (when place
-                  (pcase-let* ((`(,index ,top ,bottom) selection)
-                               (pane (nth index panes))
-                               (row (- (cdr place) (nth 1 pane)))
-                               (beside (and (< (car place) (+ (car pane) (nth 3 pane)))
-                                            (> (+ (car place) cols) (car pane))
-                                            (or (= row (1+ bottom)) (= (+ row rows) top)))))
-                    (list (max 0 (min (* (car place) cw) (- (frame-pixel-width frame) width 4)))
-                          (+ (* (cdr place) ch) (plist-get geometry :yoff))
-                          (not beside)))))))))
+          (let ((signature (mr-x/quick-ask--source-signature buf)))
+            (if (and mr-x/quick-ask--place signature
+                     (equal (nth 3 mr-x/quick-ask--place) signature))
+                mr-x/quick-ask--place
+              (when-let* ((geometry (mr-x/quick-ask--review-geometry buf)))
+                (let* ((cw (plist-get geometry :cw)) (ch (plist-get geometry :ch))
+                       (frame (plist-get geometry :frame))
+                       (selection (plist-get geometry :selection))
+                       (panes (plist-get geometry :panes))
+                       (cols (ceiling (+ width 4) cw))
+                       (actual (ceiling (+ height 4) ch))
+                       (max-rows (max 10 (- (frame-height frame) 4)))
+                       ;; Chosen for the box's height or the reserve, never past the frame.
+                       (rows (min max-rows (max actual mr-x/quick-ask-reserve-lines)))
+                       (place (mr-x/quick-ask--best-place panes cols rows selection
+                                                          (and anchor-x (floor anchor-x cw)))))
+                  (when place
+                    (pcase-let* ((`(,index ,top ,bottom) selection)
+                                 (pane (nth index panes))
+                                 (row (- (cdr place) (nth 1 pane)))
+                                 ;; Above the selection the box's own bottom meets it; the
+                                 ;; reserved rows above are what it may grow into.
+                                 (row (if (<= (+ row rows) top) (- top (min actual rows)) row))
+                                 (shown (min actual rows))
+                                 (beside (and (< (car place) (+ (car pane) (nth 3 pane)))
+                                              (> (+ (car place) cols) (car pane))
+                                              (or (= row (1+ bottom)) (= (+ row shown) top)))))
+                      (list (max 0 (min (* (car place) cw) (- (frame-pixel-width frame) width 4)))
+                            (+ (* (+ row (nth 1 pane)) ch) (plist-get geometry :yoff))
+                            (not beside)
+                            signature)))))))))
 
       (defun mr-x/quick-ask--float-cap (rows frame-height line want)
         "Most lines the popup may take beside ROWS in a FRAME-HEIGHT px frame.
@@ -3303,7 +3321,8 @@ that was tall a moment ago ends up over the rows it should avoid."
         (let ((buf (get-buffer "*quick-ask*")))
           (unless (buffer-live-p buf) (user-error "No Quick Ask open"))
           (with-current-buffer buf
-            (setq mr-x/quick-ask--hidden t)
+            (setq mr-x/quick-ask--hidden t
+                  mr-x/quick-ask--place nil)
             (mr-x/quick-ask--clear-accent)
             (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buf)))
             (dolist (window (get-buffer-window-list buf nil t))
