@@ -865,6 +865,72 @@ Payload shapes live-probed from claude-agent-acp 0.54.1 (2026-07-25)."
   (should (fboundp 'mr-x/vterm-frame))
   (should (fboundp 'mr-x/vterm-restart)))
 
+(defvar review-session-pop-out)
+(defvar review-panel-pop-out)
+
+(ert-deftest config-test-review-popup-preserves-footer-and-diff ()
+  "Help must not inherit the review footer's one-line window."
+  (require 'review-panel)
+  (save-window-excursion
+    (let* ((review-session-pop-out nil)
+           (review-panel-pop-out nil)
+           (session (review-session-start
+                     (make-review-source
+                      :name "popup-test" :title "Popup test" :range-label "old -> new"
+                      :files (lambda () (list (list :path "test.el" :kind 'modified)))
+                      :text (lambda (_file side callback)
+                              (funcall callback (if (eq side 'old) "old\n" "new\n"))))))
+           (help (generate-new-buffer "*Help*"))
+           (messages (generate-new-buffer "*Warnings*")))
+      (unwind-protect
+          (progn
+            (review-panel-open session)
+            (dolist (buffer (list help messages))
+              (with-current-buffer buffer
+                (help-mode)
+                (let ((inhibit-read-only t))
+                  (insert (make-string 40 ?\n)))))
+            (let* ((footer (get-buffer-window "*review hints*"))
+                   (old (get-buffer-window (review-session-old-buffer session)))
+                   (new (get-buffer-window (review-session-new-buffer session)))
+                   (edges (list (window-edges old) (window-edges new)))
+                   (popup (display-buffer help)))
+              (should-not (eq popup footer))
+              (should (> (window-body-height popup) 2))
+              (should (eq (selected-window) popup))
+              (should (eq (window-buffer footer) (get-buffer "*review hints*")))
+              (should (= (nth 0 (window-edges popup)) (nth 0 (window-edges old))))
+              (should (= (nth 2 (window-edges popup)) (nth 2 (window-edges new))))
+              (should (<= (nth 3 (window-edges popup)) (nth 1 (window-edges footer))))
+              (review-panel--show-hints session)
+              (should (eq (window-buffer popup) help))
+              (select-window new)
+              (should (eq popup (display-buffer messages)))
+              (should (eq (selected-window) popup))
+              (should (eq (window-buffer old) (review-session-old-buffer session)))
+              (should (eq (window-buffer new) (review-session-new-buffer session)))
+              (quit-window nil popup)
+              (should-not (window-live-p popup))
+              (should (equal edges (list (window-edges old) (window-edges new))))))
+        (review-session-quit)
+        (kill-buffer help)
+        (kill-buffer messages)))))
+
+(ert-deftest config-test-popup-outside-review-keeps-side-window ()
+  "The review exception must not change ordinary popup placement."
+  (save-window-excursion
+    (let ((buffer (generate-new-buffer "*Help*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer buffer
+              (help-mode)
+              (let ((inhibit-read-only t)) (insert (make-string 40 ?\n))))
+            (let ((window (display-buffer buffer)))
+              (should (eq (window-parameter window 'window-side) 'bottom))
+              (should (> (window-body-height window) 2))
+              (quit-window nil window)))
+        (kill-buffer buffer)))))
+
 (ert-deftest config-test-popup-placement-policy ()
   "Popup placement lives in display-buffer-alist; popper only tracks.
 Popper must NOT control display, the popup rule must be present, and a
@@ -874,7 +940,7 @@ Popper must NOT control display, the popup rule must be present, and a
   (should (fboundp 'mr-x/popup-window-height))
   (let ((rule (assq 'mr-x/popup-buffer-p display-buffer-alist)))
     (should rule)
-    (should (memq 'display-buffer-in-side-window (cadr rule)))
+    (should (memq 'mr-x/display-popup (cadr rule)))
     (should (equal '(side . bottom) (assq 'side (cddr rule)))))
   ;; membership: vterm names in, raised buffers out, mdox names out
   (let ((buf (generate-new-buffer "*vterm-policy-test*")))
@@ -1163,7 +1229,9 @@ in any window come back too; LAYOUT-ONLY hands over none."
 (ert-deftest config-test-mr-x-popup-loaded ()
   "mr-x-popup should be loaded."
   (should (featurep 'mr-x-popup))
-  (should (fboundp 'mr-x/popup-prompt)))
+  (should (fboundp 'mr-x/popup-prompt))
+  (dolist (preset '(mr-x/ask mr-x/select mr-x/select-or-input mr-x/confirm))
+    (should (fboundp preset))))
 
 (ert-deftest config-test-point-stack-available ()
   "point-stack commands should be autoloaded (deferred via :bind)."
@@ -1284,7 +1352,7 @@ explicit profile arg must win over the frame default."
 
 (ert-deftest config-test-markdown-mermaid-normalizes-pandoc-html ()
   "Pandoc Mermaid fences must become elements Mermaid.js can discover."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (should (fboundp 'mr-x/markdown-normalize-pandoc-mermaid-html))
   (let* ((input
           (concat
@@ -1311,7 +1379,7 @@ explicit profile arg must win over the frame default."
 
 (ert-deftest config-test-markdown-mermaid-file-preserves-encoding ()
   "Normalizing generated HTML must retain its UTF-8 bytes and CRLF endings."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (let* ((file (make-temp-file "markdown-mermaid-" nil ".html"))
          (input (concat "<p>café</p>\n"
                         "<pre class=\"mermaid\"><code>A</code></pre>\n"))
@@ -1332,7 +1400,7 @@ explicit profile arg must win over the frame default."
 
 (ert-deftest config-test-markdown-mermaid-header-is-customizable ()
   "Generated Mermaid config must expose the approved editable defaults."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (should (fboundp 'mr-x/markdown-mermaid-header-html))
   (let ((mr-x/markdown-mermaid-look "classic")
         (mr-x/markdown-mermaid-font-family "Iosevka, monospace"))
@@ -1350,7 +1418,7 @@ explicit profile arg must win over the frame default."
                    1)))))
   ;; Preserve markdown-xwidget's existing theme knob; `base' remains the
   ;; configured default, but a deliberate package-level override still works.
-  (let ((markdown-xwidget-mermaid-theme "forest"))
+  (let ((mr-x/markdown-mermaid-theme "forest"))
     (should (string-match-p
              "\\\"theme\\\":\\\"forest\\\""
              (mr-x/markdown-mermaid-header-html))))
@@ -1360,13 +1428,13 @@ explicit profile arg must win over the frame default."
 
 (ert-deftest config-test-markdown-mermaid-toggle-refreshes-preview ()
   "The Mermaid look key must toggle and immediately refresh a live preview."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (should (fboundp 'mr-x/markdown-mermaid-toggle-look))
   (require 'markdown-mode)
   (should (eq (keymap-lookup markdown-mode-map "C-c C-c m")
               'mr-x/markdown-mermaid-toggle-look))
   (let ((mr-x/markdown-mermaid-look "classic")
-        (markdown-xwidget-preview-mode t)
+        (mr-x/markdown-portal-preview-mode t)
         (markdown-xhtml-header-content "stale")
         (refreshes 0))
     (cl-letf (((symbol-function 'markdown-live-preview-export)
@@ -1382,7 +1450,7 @@ explicit profile arg must win over the frame default."
   ;; Interactive invocation requests persistence without touching Custom in
   ;; this test process.
   (let ((mr-x/markdown-mermaid-look "classic")
-        (markdown-xwidget-preview-mode nil)
+        (mr-x/markdown-portal-preview-mode nil)
         persisted)
     (cl-letf (((symbol-function 'customize-save-variable)
                (lambda (variable value)
@@ -1395,7 +1463,7 @@ explicit profile arg must win over the frame default."
 
 (ert-deftest config-test-markdown-mermaid-layout-caps-inline-preview ()
   "Inline Mermaid stays moderate while full-viewport mode remains optional."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (should (fboundp 'mr-x/markdown-mermaid-layout-style))
   (let ((mr-x/markdown-mermaid-full-width nil)
         (mr-x/markdown-mermaid-gutter 24)
@@ -1439,8 +1507,8 @@ explicit profile arg must win over the frame default."
                header)))))
 
 (ert-deftest config-test-markdown-mermaid-viewer-is-in-generated-page ()
-  "Generated previews must carry the diagram viewer and Chrome protocol."
-  (require 'markdown-xwidget)
+  "Generated previews must carry the diagram viewer and Portal window action."
+  (require 'markdown-mode)
   (should (fboundp 'mr-x/markdown-mermaid-viewer-script))
   (let ((header (mr-x/markdown-preview-header-html)))
     (with-temp-buffer
@@ -1448,13 +1516,13 @@ explicit profile arg must win over the frame default."
       (should (= (how-many "id=\"mr-x-mermaid-viewer-script\""
                            (point-min) (point-max))
                  1)))
-    (should (string-match-p "mr-x-mermaid-chrome=app:" header))
-    (should (string-match-p "mr-x-mermaid-chrome=tab:" header))
+    (should (string-match-p "portal-view" header))
+    (should (string-match-p "window.open" header))
     (should (string-match-p "mr-x-mermaid-view=" header))))
 
 (ert-deftest config-test-markdown-mermaid-exports-one-diagram-page ()
   "An agent fence must export through the rig's themed Mermaid preview."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (let ((directory (make-temp-file "agent-mermaid-export-" t))
         output)
     (unwind-protect
@@ -1475,166 +1543,75 @@ explicit profile arg must win over the frame default."
                      "id=\"mr-x-mermaid-viewer-script\"" nil t))))
       (delete-directory directory t))))
 
-(ert-deftest config-test-agent-shell-mermaid-pop-out-launches-app-viewer ()
-  "A selected agent diagram must open directly in app-window inspector mode."
-  (require 'markdown-xwidget)
+(ert-deftest config-test-agent-shell-mermaid-pop-out-launches-portal ()
+  "A selected agent diagram must open directly in a Portal inspector."
+  (require 'markdown-mode)
   (let ((directory (make-temp-file "agent-mermaid-pop-out-" t))
         launch
         output)
     (unwind-protect
         (let ((mr-x/markdown-preview-directory directory))
-          (cl-letf (((symbol-function 'mr-x/markdown-mermaid-launch-chrome-uri)
-                     (lambda (uri mode index)
-                       (setq launch (list uri mode index))
-                       'chrome-process)))
+          (cl-letf (((symbol-function 'portal-open-url)
+                     (lambda (uri)
+                       (setq launch uri))))
             (setq output
                   (mr-x/markdown-mermaid-pop-out
                    "flowchart TD\n  Start --> Finish")))
           (should (file-exists-p output))
           (should (equal launch
-                         (list (concat "file://" output) 'app 0))))
+                         (concat (browse-url-file-url output) "#mr-x-mermaid-view=0"))))
       (delete-directory directory t))))
 
-(ert-deftest config-test-markdown-mermaid-launches-both-chrome-modes ()
-  "Chrome tab and app-window actions must launch distinct macOS commands."
-  (require 'markdown-xwidget)
-  (should (fboundp 'mr-x/markdown-mermaid-launch-chrome))
-  (let ((mr-x/markdown-mermaid-chrome-application "Google Chrome")
-        (mr-x/markdown-mermaid-chrome-profile-directory
-         "/tmp/markdown-mermaid-chrome-profile")
-        directories
-        calls)
-    (cl-letf (((symbol-function 'xwidget-webkit-uri)
-               (lambda (_xwidget)
-                 (concat "file:///tmp/network-diagrams.html"
-                         "?mr-x-mermaid-chrome=tab:3")))
-              ((symbol-function 'start-process)
-               (lambda (&rest arguments)
-                 (push arguments calls)
-                 'chrome-process))
-              ((symbol-function 'make-directory)
-               (lambda (directory parents)
-                 (push (list directory parents) directories))))
-      (should (eq (mr-x/markdown-mermaid-launch-chrome
-                   'preview-xwidget 'tab 3)
-                  'chrome-process))
-      (should (eq (mr-x/markdown-mermaid-launch-chrome
-                   'preview-xwidget 'app 3)
-                  'chrome-process)))
-    (should
-     (equal
-      (nreverse calls)
-      '(("markdown-mermaid-chrome-tab" nil "/usr/bin/open"
-         "-a" "Google Chrome"
-         "file:///tmp/network-diagrams.html#mr-x-mermaid-view=3")
-        ("markdown-mermaid-chrome-app" nil "/usr/bin/open"
-         "-na" "Google Chrome" "--args"
-         "--user-data-dir=/tmp/markdown-mermaid-chrome-profile"
-         "--no-first-run" "--no-default-browser-check"
-         "--app=file:///tmp/network-diagrams.html#mr-x-mermaid-view=3"))))
-    ;; Native compilation can create its own cache directory while the
-    ;; `start-process' call is stubbed, so assert specifically on our profile.
-    (should (member '("/tmp/markdown-mermaid-chrome-profile" t)
-                    directories))))
-
-(ert-deftest config-test-markdown-xwidget-callback-routes-chrome-actions ()
-  "Viewer action navigations route to Chrome; ordinary events delegate."
-  (require 'markdown-xwidget)
-  (should (fboundp 'mr-x/markdown-xwidget-callback))
-  (let (launches delegated current-uri)
-    (cl-letf (((symbol-function 'mr-x/markdown-mermaid-launch-chrome)
-               (lambda (xwidget mode index)
-                 (push (list xwidget mode index) launches)))
-              ((symbol-function 'xwidget-webkit-uri)
-               (lambda (_xwidget) current-uri))
-              ((symbol-function 'xwidget-webkit-execute-script)
-               (lambda (&rest _arguments)))
-              ((symbol-function 'xwidget-webkit-callback)
-               (lambda (xwidget event)
-                 (push (list xwidget event) delegated))))
-      ;; WebKit does not emit an xwidget event for same-document hash changes.
-      ;; A temporary query navigation reliably emits `load-started', which is
-      ;; early enough to launch once before the remaining load events delegate.
-      (setq current-uri
-            "file:///tmp/diagram.html?mr-x-mermaid-chrome=app:2")
-      (let ((last-input-event
-             '(xwidget-event load-changed preview-xwidget "load-started")))
-        (mr-x/markdown-xwidget-callback 'preview-xwidget 'load-changed))
-      (setq current-uri
-            "file:///tmp/diagram.html?mr-x-mermaid-chrome=tab:4")
-      (let ((last-input-event
-             '(xwidget-event load-changed preview-xwidget "load-started")))
-        (mr-x/markdown-xwidget-callback 'preview-xwidget 'load-changed))
-      (setq current-uri "file:///tmp/diagram.html")
-      (let ((last-input-event
-             '(xwidget-event load-changed preview-xwidget "load-finished")))
-        (mr-x/markdown-xwidget-callback 'preview-xwidget 'load-changed)))
-    (should (equal (nreverse launches)
-                   '((preview-xwidget app 2)
-                     (preview-xwidget tab 4))))
-    (should (equal delegated
-                   '((preview-xwidget load-changed))))))
-
-(ert-deftest config-test-markdown-xwidget-preview-fits-display-window ()
-  "A preview's native xwidget must fit the window that displays its buffer."
-  (require 'markdown-xwidget)
-  (should (fboundp 'mr-x/markdown-xwidget-preview-file))
-  (let ((preview-buffer (generate-new-buffer " *markdown-xwidget-test*"))
-        (display-window (selected-window))
-        normalized-file
-        displayed
-        resized
-        callback-installed
-        hscroll-reset)
+(ert-deftest config-test-markdown-portal-preview-file ()
+  "Generated HTML is normalized before Portal opens it, returning its buffer."
+  (require 'markdown-mode)
+  (let ((file (make-temp-file "portal-preview-" nil ".html"))
+        (preview (generate-new-buffer " *portal-preview-test*")))
     (unwind-protect
-        (cl-letf (((symbol-function
-                    'mr-x/markdown-normalize-pandoc-mermaid-file)
-                   (lambda (file)
-                     (setq normalized-file file)
-                     file))
-                  ((symbol-function 'markdown-xwidget-preview)
-                   (lambda (_file) preview-buffer))
-                  ((symbol-function 'display-buffer)
-                   (lambda (buffer action)
-                     (setq displayed (list buffer action))
-                     display-window))
-                  ((symbol-function 'xwidget-webkit-current-session)
-                   (lambda () 'preview-session))
-                  ((symbol-function 'xwidget-webkit-adjust-size-to-window)
-                   (lambda (session window)
-                     (setq resized (list session window))))
-                  ((symbol-function 'xwidget-put)
-                   (lambda (xwidget property value)
-                     (setq callback-installed
-                           (list xwidget property value))))
-                  ((symbol-function 'set-window-hscroll)
-                   (lambda (window columns)
-                     (setq hscroll-reset (list window columns)))))
-          (should (eq (mr-x/markdown-xwidget-preview-file "/tmp/diagram.html")
-                      preview-buffer))
-          (should (equal normalized-file "/tmp/diagram.html"))
-          (should (equal displayed
-                         (list preview-buffer '(display-buffer-same-window))))
-          (should (equal resized (list 'preview-session display-window)))
-          (should (equal callback-installed
-                         (list 'preview-session 'callback
-                               #'mr-x/markdown-xwidget-callback)))
-          (should (equal hscroll-reset (list display-window 0))))
-      (kill-buffer preview-buffer)))
-  ;; Exercise the preview-mode boundary too: defining the helper without
-  ;; installing it would leave users on the old stale-size lambda.
-  (let ((markdown-live-preview-window-function nil)
-        (markdown-css-paths nil)
-        (markdown-command "pandoc")
-        (markdown-xhtml-header-content nil))
-    (cl-letf (((symbol-function 'markdown-live-preview-mode) #'ignore))
-      (markdown-xwidget-preview-mode--enable))
-    (should (eq markdown-live-preview-window-function
-                #'mr-x/markdown-xwidget-preview-file))))
+        (progn
+          (with-temp-file file (insert "<pre class=\"mermaid\"><code>A</code></pre>"))
+          ;; Stub only native display, retaining the actual HTML transform.
+          (cl-letf (((symbol-function 'portal-render-html)
+                     (lambda (path)
+                       (should (equal path file))
+                       (with-temp-buffer
+                         (insert-file-contents path)
+                         (should (search-forward "<code class=\"mermaid\">" nil t)))
+                       (set-buffer preview))))
+            (save-current-buffer
+              (should (eq (mr-x/markdown-portal-preview-file file) preview)))))
+      (kill-buffer preview)
+      (delete-file file))))
 
-(ert-deftest config-test-markdown-xwidget-preview-replaces-source-window ()
+(ert-deftest config-test-markdown-portal-preview-restores-settings ()
+  "Preview configuration is buffer-local and restored when disabled."
+  (require 'markdown-mode)
+  (with-temp-buffer
+    (markdown-mode)
+    (setq-local markdown-css-paths '("original.css"))
+    (let ((before (default-value 'markdown-live-preview-window-function)))
+      (cl-letf (((symbol-function 'markdown-live-preview-mode) #'ignore))
+        (mr-x/markdown-portal-preview-mode 1)
+        (should (eq markdown-live-preview-window-function #'mr-x/markdown-portal-preview-file))
+        (should-not markdown-live-preview-delete-export)
+        (should (eq before (default-value 'markdown-live-preview-window-function)))
+        ;; The exporter changes buffers while building the header.  Exercise
+        ;; that boundary so buffer-local settings cannot drop the scripts.
+        (insert "# Preview\n\n```mermaid\nflowchart LR\n  A --> B\n```\n")
+        (let ((output (markdown-standalone " *portal-header-test*")))
+          (unwind-protect
+              (with-current-buffer output
+                (goto-char (point-min))
+                (should (search-forward "mermaid.initialize(" nil t))
+                (should (search-forward "id=\"mr-x-mermaid-viewer-script\"" nil t)))
+            (kill-buffer output)))
+        (mr-x/markdown-portal-preview-mode -1)
+        (should (equal markdown-css-paths '("original.css")))
+        (should-not (local-variable-p 'markdown-live-preview-window-function))))))
+
+(ert-deftest config-test-markdown-portal-preview-replaces-source-window ()
   "Opening a Markdown preview replaces its source without changing other windows."
-  (require 'markdown-xwidget)
+  (require 'markdown-mode)
   (let ((source (generate-new-buffer " *markdown-source-test*"))
         (preview (generate-new-buffer " *markdown-preview-test*"))
         (neighbor (generate-new-buffer " *markdown-neighbor-test*")))
@@ -1653,9 +1630,9 @@ explicit profile arg must win over the frame default."
             (set-window-buffer neighbor-window neighbor)
             (set-window-dedicated-p neighbor-window 'soft)
             (with-current-buffer preview
-              (setq major-mode 'xwidget-webkit-mode))
+              (setq major-mode 'portal-web-mode))
             (with-current-buffer source
-              (setq-local markdown-xwidget-preview-mode t))
+              (setq-local mr-x/markdown-portal-preview-mode t))
             ;; Keep the real export/display lifecycle; only HTML generation
             ;; and native WebKit rendering are unavailable in batch Emacs.
             (cl-letf (((symbol-function 'markdown-live-preview-get-filename)
@@ -1911,8 +1888,15 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
   "SPC c send commands must resolve correctly."
   (should (eq (config-test--leader-key "c p") 'mr-x/agent-shell-apply-preset))
   (should (eq (config-test--leader-key "c r") 'mr-x/agent-send-region-no-switch))
-  (should (eq (config-test--leader-key "c R") 'mr-x/agent-send-region))
+  (should (eq (config-test--leader-key "c R")
+              'mr-x/agent-shell-refs-capture-pick-and-go))
   (should (eq (config-test--leader-key "c f") 'mr-x/agent-send-file))
+  (should (eq (config-test--leader-key "c s s") 'mr-x/agent-send-screenshot))
+  (should (eq (config-test--leader-key "c s w") 'mr-x/agent-send-window-screenshot))
+  (should (eq (config-test--leader-key "c s c") 'mr-x/agent-send-clipboard-image))
+  (dolist (n '(1 2 3 4 5))
+    (should (eq (config-test--leader-key (format "c s %d" n))
+                (intern (format "mr-x/agent-send-screen-%d" n)))))
   (should (eq (config-test--leader-key "c d") 'agent-shell-send-dwim)))
 
 (ert-deftest config-test-leader-agent-shell-permissions ()
@@ -2830,9 +2814,34 @@ Together these hid 106 lines of roaming/notes/homelab.org."
                                     (error 'refused))
                                   (condition-case nil
                                       (progn (ask-user-about-lock "f" "someone") 'asked)
-                                    (error 'refused)))))))
+                                    (error 'refused))
+                                  ;; A popup parks the timer in a recursive
+                                  ;; edit, which keeps the overrides above in
+                                  ;; force for the whole daemon.
+                                  (condition-case nil
+                                      (progn (mr-x/select "q" '("a")) 'asked)
+                                    (error 'refused))
+                                  ;; The old entry point lands on the same
+                                  ;; container, so it is refused too.
+                                  (condition-case nil
+                                      (progn (with-no-warnings
+                                               (mr-x/popup-prompt "q" "d" '("a")))
+                                             'asked)
+                                    (error 'refused))
+                                  ;; A task ticked off in ARCA arrives through
+                                  ;; `org-todo'; its next-action hook must stay
+                                  ;; quiet rather than abort the sync.
+                                  (with-temp-buffer
+                                    (org-mode)
+                                    (insert "* Proj\n** TODO a\n** TODO b\n")
+                                    (goto-char (point-min))
+                                    (forward-line 1)
+                                    (let ((org-state "DONE"))
+                                      (condition-case nil
+                                          (progn (mr-x/prompt-for-next-action) 'quiet)
+                                        (error 'refused)))))))))
       (mr-x/arca-caldav-idle-sync))
-    (should (equal seen '(always never never refused refused)))
+    (should (equal seen '(always never never refused refused refused refused quiet)))
     (should (eq org-caldav-resume-aborted 'ask))))
 
 (ert-deftest config-test-arca-caldav-nudge-deletes-only-named-headings ()
@@ -3061,3 +3070,19 @@ The firmware sends HYPR(<letter>), so an unbound letter is a dead key."
 (ert-deftest config-test-syzygy-loads-from-shared ()
   "SYZYGY lives in the shared tree (spec 6.6)."
   (should (string-match-p "/shared/emacs/lisp/syzygy/" (locate-library "syzygy"))))
+
+(ert-deftest config-test-surf-routes-through-portal ()
+  "Surf commands and generic web links must enter Portal."
+  (let (opened)
+    (cl-letf (((symbol-function 'portal-open-url) (lambda (url) (push url opened))))
+      (mr-x/surf-web)
+      (mr-x/surf-search "two words & more")
+      (with-temp-buffer
+        (insert "https://example.com/path")
+        (goto-char (point-min))
+        (mr-x/surf-link-at-point))
+      (funcall browse-url-browser-function "https://example.org" t))
+    (should (equal (nreverse opened)
+                   '("https://duckduckgo.com"
+                     "https://duckduckgo.com/?q=two%20words%20%26%20more"
+                     "https://example.com/path" "https://example.org")))))

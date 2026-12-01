@@ -71,9 +71,21 @@
         ;; reload/resume.)
         (setq agent-shell-session-restore-verbosity 'full)
 
-        ;; Rebind: S-<tab> cycles mode, C-<tab> is free for popper
-        (define-key agent-shell-mode-map (kbd "<backtab>") #'agent-shell-cycle-session-mode)
+        ;; C-<tab> / C-S-<tab> belong to major-pane tab switching (global),
+        ;; so strip upstream's session-mode cycle from every agent-shell map.
+        ;; Mode cycling stays on SPC c m c.
         (define-key agent-shell-mode-map (kbd "C-<tab>") nil)
+        (with-eval-after-load 'agent-shell-viewport
+          (dolist (map (list agent-shell-viewport-edit-mode-map
+                             agent-shell-viewport-view-mode-map))
+            (define-key map (kbd "C-<tab>") nil)))
+        ;; evil-collection re-adds it in normal state on its own setup.
+        (with-eval-after-load 'evil-collection-agent-shell
+          (advice-add 'evil-collection-agent-shell-setup :after
+                      (lambda (&rest _)
+                        (evil-define-key 'normal agent-shell-mode-map
+                          (kbd "C-<tab>") nil))
+                      '((name . mr-x/agent-shell-free-c-tab))))
         
         ;; CMD+Enter to submit prompt from normal OR insert mode (lazy mode)
         (evil-define-key 'normal agent-shell-mode-map (kbd "s-<return>") #'shell-maker-submit)
@@ -1189,7 +1201,7 @@ with  secret --cache \"gemini-api-token\"."
         (setq agent-shell-mcp-servers
               `(((name . "ask-user")
     	     (command . "node")
-    	     (args . ["/Users/marcosandrade/roaming/projects/MCP servers/ask-user-mcp/build/index.js"])
+    	     (args . ["/Users/marcosandrade/src/ask-user-mcp/build/index.js"])
     	     (env . []))
 
                 ;; chrome-devtools-mcp through a wrapper that connects every
@@ -1569,6 +1581,31 @@ silent context-only capture with no marker."
             (agent-shell-refs-insert-marker n))
           (mr-x/agent-shell-smart-insert)))
 
+      (defun mr-x/agent-shell-refs-capture-pick-and-go ()
+        "Capture region as a ref on a PICKED conversation, then go write.
+`mr-x/agent-shell-refs-capture-and-go' with a picker in front: the
+ref and its [ref N] marker land in whichever conversation you choose
+instead of the one the current buffer refers to.  SPC c a r stays
+picker-free on purpose."
+        (interactive)
+        ;; Snapshot before the picker: a minibuffer or hydra in between
+        ;; can drop the region or leave another buffer current.
+        (let ((src (current-buffer))
+              (sel (agent-shell-refs--selection)))
+          (unless (or sel (derived-mode-p 'image-mode))
+            (user-error "No region selected"))
+          (major-pane-pick-buffer
+           (lambda (buf)
+             (when (buffer-live-p src)
+               (with-current-buffer src
+                 (agent-shell-refs-capture buf sel))
+               (major-pane-goto-conversation buf)
+               (agent-shell-refs-insert-marker
+                (length (buffer-local-value 'agent-shell-refs--list buf))
+                buf)
+               (mr-x/agent-shell-smart-insert)))
+           'send-region)))
+
       (defun mr-x/agent-shell-refs-reply-and-go (n)
         "Insert a [ref N] reply marker at the prompt, land in insert mode."
         (interactive "NReply to ref: ")
@@ -1661,7 +1698,7 @@ silent context-only capture with no marker."
                                       (major-pane--attention-reason-text buffer)))))))
         ;; Evil keybindings — preview, filter, and navigation all built-in now
         (evil-define-key 'normal agent-shell-manager-mode-map
-          (kbd "p") #'agent-shell-manager-enter-preview
+          (kbd "p") #'agent-shell-manager-toggle-preview
           (kbd "o") #'agent-shell-manager-peek
           (kbd "RET") #'agent-shell-manager-select
           (kbd "q") #'agent-shell-manager-quit
@@ -1836,6 +1873,10 @@ silent context-only capture with no marker."
         ;; first use, so s-i can bind unconditionally at startup.
         :init
         (global-set-key (kbd "s-i") #'major-pane-toggle)
+        (global-set-key (kbd "C-<tab>") #'major-pane-next-tab)
+        ;; GUI sends C-S-<tab>; some builds/terminals send C-<iso-lefttab>.
+        (global-set-key (kbd "C-S-<tab>") #'major-pane-prev-tab)
+        (global-set-key (kbd "C-<iso-lefttab>") #'major-pane-prev-tab)
         (global-set-key (kbd "s-M-<right>") #'major-pane-next-tab)
         (global-set-key (kbd "s-M-<left>") #'major-pane-prev-tab)
         ;; Same chord + shift chases green tabs: jump straight to the
@@ -1906,7 +1947,12 @@ silent context-only capture with no marker."
                    mr-x/agent-send-region-no-switch
                    mr-x/agent-send-file
                    mr-x/agent-send-other-file
-                   mr-x/agent-send-screenshot))
+                   mr-x/agent-send-screenshot
+                   mr-x/agent-send-window-screenshot
+                   mr-x/agent-send-clipboard-image
+                   mr-x/agent-send-screen-1 mr-x/agent-send-screen-2
+                   mr-x/agent-send-screen-3 mr-x/agent-send-screen-4
+                   mr-x/agent-send-screen-5))
 
       (use-package agent-shell-macext
         :ensure (:host github :repo "cxa/agent-shell-macext")

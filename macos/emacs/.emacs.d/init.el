@@ -845,7 +845,7 @@ colors onto the Mac.)  Size/slant stay global; they're display-neutral."
 
       (defun mr-x/prompt-for-next-action ()
         "After marking a task DONE, prompt to set the next action in the project.
-Uses mr-x/popup-prompt to let the user pick from remaining TODO siblings."
+Uses `mr-x/select' to let the user pick from remaining TODO siblings."
         (when (and (member org-state '("DONE" "CANC"))
                    (not (string= (or (org-entry-get nil "STYLE") "") "habit")))
           (save-excursion
@@ -869,10 +869,10 @@ Uses mr-x/popup-prompt to let the user pick from remaining TODO siblings."
                 ;; If no NEXT exists and there are remaining TODOs, prompt
                 (when (and (not has-next) siblings)
                   (setq siblings (nreverse siblings))
-                  (let ((choice (mr-x/popup-prompt
+                  (let ((choice (mr-x/select
                                  (format "Set next action for [%s]:" project-name)
-                                 "Pick the next task to work on (cancel to skip)"
-                                 (mapcar #'car siblings))))
+                                 (mapcar #'car siblings)
+                                 :description "Pick the next task to work on (cancel to skip)")))
                     (when choice
                       (let ((marker (cdr (assoc choice siblings))))
                         (when (and marker (marker-buffer marker))
@@ -1477,21 +1477,22 @@ Uses mr-x/popup-prompt to let the user pick from remaining TODO siblings."
     :commands toc-org-enable
     :hook (org-mode . toc-org-mode))
 
-  ;; Org HTML Preview with xwidget-webkit
+  ;; Org HTML Preview with Portal
   (defvar mr-x/org-preview-css-file
     (expand-file-name "etc/org-gruvbox.css" user-emacs-directory)
     "CSS file to use for org HTML preview.")
 
   (defun mr-x/org-preview-html ()
-    "Export current org buffer to HTML and preview in xwidget-webkit."
+    "Export current org buffer to HTML and preview in Portal."
     (interactive)
     (let* ((org-file (buffer-file-name))
            (html-file (concat (file-name-sans-extension org-file) ".html"))
-           (org-html-head (format "<link rel=\"stylesheet\" type=\"text/css\" href=\"file://%s\" />"
-                                  mr-x/org-preview-css-file))
+           (org-html-head (concat "<style>" (with-temp-buffer
+                                            (insert-file-contents mr-x/org-preview-css-file)
+                                            (buffer-string)) "</style>"))
            (org-html-head-include-default-style nil))
       (org-export-to-file 'html html-file nil nil nil nil nil)
-      (xwidget-webkit-browse-url (concat "file://" html-file))))
+      (portal-render-html html-file)))
 
   ;; Org heading insertion keybindings
   ;; s- (Cmd) = sibling, M- = context-aware (heading/list/etc), adding S- = TODO variant
@@ -2263,7 +2264,20 @@ entry, and every other PROMPT with ARGS is an error, as before."
                     ((symbol-function 'ask-user-about-supersession-threat)
                      #'mr-x/arca-caldav--refuse-prompt)
                     ((symbol-function 'ask-user-about-lock)
-                     #'mr-x/arca-caldav--refuse-prompt))
+                     #'mr-x/arca-caldav--refuse-prompt)
+                    ;; A popup blocks in a recursive edit. Parked there, the
+                    ;; timer never unwinds, so the overrides above stay in
+                    ;; force for the whole daemon and every later y-or-n-p
+                    ;; ("Interrupt?", "kill it?") is refused. (Found
+                    ;; 2026-11-29.)
+                    ;; `mr-x/popup--run' is the one function every blocking
+                    ;; popup passes through, presets and custom ones alike.
+                    ((symbol-function 'mr-x/popup--run)
+                     #'mr-x/arca-caldav--refuse-prompt)
+                    ;; A task ticked off in ARCA arrives through `org-todo',
+                    ;; whose hook offers to pick the next action. Nobody is
+                    ;; there to pick; stay quiet rather than abort the sync.
+                    ((symbol-function 'mr-x/prompt-for-next-action) #'ignore))
             (mr-x/arca-caldav-sync))))))
 
   ;; A change made in Casa should reach Org at once, not at the next long
@@ -2673,7 +2687,15 @@ Output lands in the *calliope* buffer."
              portal-hello)
   :init
   ;; Escape twice leaves a page, as Escape leaves insert state.
-  (setq portal-input-double-escape 0.3)
+  (setq portal-input-double-escape 0.3
+        portal-web-search-url "https://duckduckgo.com/?q=%s")
+  (defun mr-x/portal-browse-url (url &rest _args)
+    "Open web URL in Portal; delegate non-web schemes to macOS."
+    (if (string-match-p "\\`\\(?:https?\\|file\\|data\\|about\\):" url)
+        (portal-open-url url)
+      (browse-url-default-browser url)))
+  (setq browse-url-browser-function #'mr-x/portal-browse-url
+        browse-url-secondary-browser-function #'mr-x/portal-browse-url)
   :config
   (with-eval-after-load 'portal-web
     (when (fboundp 'portal-web-hints)   ; the fork's page actions
@@ -3211,26 +3233,26 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
         (org-mode)))
 
     (defun mr-x/surf-web ()
-      "Open xwidget-webkit with DuckDuckGo."
+      "Open Portal with DuckDuckGo."
       (interactive)
-      (xwidget-webkit-browse-url "https://duckduckgo.com"))
+      (portal-open-url "https://duckduckgo.com"))
 
     (defun mr-x/surf-web-other-window ()
-      "Open xwidget-webkit with DuckDuckGo in other window."
+      "Open Portal with DuckDuckGo in other window."
       (interactive)
       (split-window-right)
       (other-window 1)
-      (xwidget-webkit-browse-url "https://duckduckgo.com"))
+      (portal-open-url "https://duckduckgo.com"))
 
     (defun mr-x/surf-search (query)
-      "Prompt for QUERY and search DuckDuckGo in xwidget-webkit."
+      "Prompt for QUERY and search DuckDuckGo in Portal."
       (interactive "sSearch: ")
-      (xwidget-webkit-browse-url
+      (portal-open-url
        (concat "https://duckduckgo.com/?q=" (url-hexify-string query))))
 
     ;; Spotlight-style floating search prompt (SPC s s).
     ;; A focusable posframe you type into: RET searches DDG in
-    ;; xwidget-webkit (a full URL opens directly), ESC/C-g cancels.
+    ;; Portal (a full URL opens directly), ESC/C-g cancels.
     (defvar mr-x/surf-posframe-buffer " *surf-posframe*"
       "Buffer used for the floating search prompt.")
 
@@ -3262,7 +3284,7 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
         (mr-x/surf-posframe--cancel)
         (unless (string-empty-p query)
           (if (string-match-p "\\`https?://" query)
-              (xwidget-webkit-browse-url query)
+              (portal-open-url query)
             (mr-x/surf-search query)))))
 
     (defun mr-x/surf-posframe--cancel ()
@@ -3273,7 +3295,7 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
         (select-frame-set-input-focus mr-x/surf-posframe--parent)))
 
     (defun mr-x/surf-posframe ()
-      "Open a centered floating prompt; RET searches DDG in xwidget-webkit."
+      "Open a centered floating prompt; RET searches DDG in Portal."
       (interactive)
       (setq mr-x/surf-posframe--parent (selected-frame))
       (let ((buf (get-buffer-create mr-x/surf-posframe-buffer)))
@@ -3300,35 +3322,21 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
           (select-frame-set-input-focus frame))))
 
     (defun mr-x/surf-link-at-point ()
-      "Open URL at point in xwidget-webkit."
+      "Open URL at point in Portal."
       (interactive)
       (if-let ((url (thing-at-point 'url)))
-          (xwidget-webkit-browse-url url)
+          (portal-open-url url)
         (message "No URL at point")))
 
     (defun mr-x/surf-url-other-window ()
       "Prompt for URL and open in other window."
       (interactive)
-      (split-window-right)
-      (other-window 1)
-      (call-interactively #'xwidget-webkit-browse-url))
-
-    ;; Persist cookies across sessions so sites stop treating every
-    ;; launch as a fresh bot client. Built for the GTK backend; may be
-    ;; a no-op on the macOS NS build.
-    (setq xwidget-webkit-cookie-file
-          (expand-file-name "xwidget-cookies.txt" user-emacs-directory))
-
-
-     (use-package xwwp
-       :ensure t
-       :after evil
-       :custom
-       (xwwp-follow-link-completion-system 'default)
-       :config
-       (evil-define-key 'normal xwidget-webkit-mode-map
-         "f" 'xwwp-follow-link))
-
+      (require 'portal-web)
+      ;; Read before splitting, so cancelling leaves the layout intact.
+      (let ((url (portal-web-read-url "Open URL or search: ")))
+        (split-window-right)
+        (other-window 1)
+        (portal-open-url url)))
 
     (add-hook 'text-mode-hook #'mr-x/general-setup)
     (add-hook 'prog-mode-hook #'mr-x/general-setup)
@@ -3723,13 +3731,12 @@ Covers the plain =buffer= category and consult-buffer's
   (global-set-key (kbd "<escape>") #'mr-x/escape-quit)
 
   ;; Point Stack — cursor breadcrumbs for navigation jumps
-  ;; Auto-saves position before xref, imenu, isearch, consult-ripgrep, etc.
+  ;; Keep manual bookmarks; bracket navigation uses the global jump history below.
   ;; Vendored from https://github.com/Gleek/.emacs/blob/master/packages/point-stack.el
   (use-package point-stack
     :ensure nil
-    :bind (("s-\\" . point-stack-push)
-           ("s-[" . point-stack-pop)
-           ("s-]" . point-stack-forward-stack-pop))
+    :commands (point-stack-pop point-stack-forward-stack-pop)
+    :bind (("s-\\" . point-stack-push))
     :config
     (point-stack-setup-advices))
 
@@ -3985,7 +3992,6 @@ not visible yet."
     :ensure t
     :demand t  ;; Load at startup so popup rules are active immediately
     :bind (("C-`"     . popper-toggle)
-           ("C-<tab>" . popper-cycle)
            ("C-M-`"   . popper-toggle-type))
     :init
     ;; Group popups by perspective
@@ -4062,11 +4068,36 @@ returning a number is a silent no-op."
                               (or fixed (floor (frame-height) 3))
                               (or fixed (floor (frame-height) 6)))))
 
-    ;; THE popup placement rule: bottom side window, selected on display
+    (defun mr-x/display-popup (buffer alist)
+      "Display popup BUFFER using ALIST without replacing review chrome.
+When the review footer is visible, use a normal window below the whole
+diff area.  Reuse that window for subsequent popups; quitting it restores
+the diff's height.  Other frames keep their usual bottom side window."
+      (if (get-buffer-window "*review hints*" (selected-frame))
+          (let* ((popup (seq-find
+                         (lambda (win) (window-parameter win 'review-popup))
+                         (window-list nil 'no-minibuffer)))
+                 (action (cons '(inhibit-same-window . nil) alist))
+                 (window
+                  (or (and popup
+                           (display-buffer-use-some-window
+                            buffer (cons (cons 'some-window
+                                               (lambda (_buffer _alist) popup))
+                                         action)))
+                      (display-buffer-in-direction
+                       buffer (append '((direction . bottom)) action)))))
+            (when window
+              (set-window-parameter window 'review-popup t)
+              ;; Quit removes the pane even after cycling through popups.
+              (set-window-dedicated-p window 'soft))
+            window)
+        (display-buffer-in-side-window buffer alist)))
+
+    ;; THE popup placement rule: bottom window, selected on display
     ;; (parity with the old popper-select-popup-at-bottom).
     (add-to-list 'display-buffer-alist
                  '(mr-x/popup-buffer-p
-                   (display-buffer-in-side-window)
+                   (mr-x/display-popup)
                    (side . bottom)
                    (slot . 0)
                    (window-height . mr-x/popup-window-height)
@@ -4303,6 +4334,8 @@ Falls back to a one-liner if fastfetch isn't installed."
   (setq evil-want-C-i-jump nil)
   (setq evil-respect-visual-line-mode t)
   (setq evil-undo-system 'undo-redo)
+  ;; / and ? stop at the buffer edge instead of wrapping around
+  (setq evil-search-wrap nil)
   :config
   (evil-mode 1)
   ;; ESC in normal state → progressive escape instead of evil-force-normal-state
@@ -4329,6 +4362,8 @@ Falls back to a one-liner if fastfetch isn't installed."
 
 (require 'mr-x-jump-back)
 (mr-x-jump-back-mode 1)
+(global-set-key (kbd "s-[") #'mr-x/jump-back)
+(global-set-key (kbd "s-]") #'mr-x/jump-forward)
 (with-eval-after-load 'general
   (general-define-key
    :keymaps 'override
@@ -4371,6 +4406,8 @@ Falls back to a one-liner if fastfetch isn't installed."
         "a c" '(mr-x/org-agenda-custom :wk "classic")
         "a d" '(mr-x/org-agenda-dashboard :wk "dashboard")
         "a f" '(mr-x/org-agenda-focus :wk "focus")
+        "a t" '(arca-task-add :wk "add task")
+        "a T" '(arca-task-add-undated :wk "add task (no day)")
         "a F" '(mr-x/org-agenda-focus-no-habits :wk "focus (no habits)")
         "a v" '(mr-x/org-agenda-full :wk "full view")
         "." '(:ignore t :wk "calliope")
@@ -4424,6 +4461,7 @@ Falls back to a one-liner if fastfetch isn't installed."
         (cond
          ((derived-mode-p 'music-assistant-mode)
           (hydra-music-assistant/body))
+         ((derived-mode-p 'portal-web-mode) (hydra-portal/body))
          ((derived-mode-p 'org-agenda-mode) (hydra-org-agenda/body))
          ((derived-mode-p 'org-mode) (hydra-org/body))
          ((derived-mode-p 'pdf-view-mode) (hydra-pdf/body))
@@ -4508,13 +4546,10 @@ Falls back to a one-liner if fastfetch isn't installed."
       ;; Portal (see the Portal heading); commands autoload from ~/src/portal
       (mr-x/leader-def
         "k" '(:ignore t :wk "portal")
-        "k u" '(portal-open-url :wk "open url")
         "k t" '(portal-terminal :wk "terminal")
         "k T" '(portal-terminal-new :wk "new terminal")
         "k m" '(portal-render-markdown :wk "markdown preview")
-        "k x" '(portal-excalidraw :wk "excalidraw")
-        "k b" '(portal-web-bookmark-open :wk "open bookmark")
-        "k B" '(portal-web-bookmark-set :wk "bookmark page"))
+        "k x" '(portal-excalidraw :wk "excalidraw"))
 
       (mr-x/leader-def
         "y" '(:ignore t :wk "yank")
@@ -4902,12 +4937,20 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "c , r" '(mr-x/agent-shell-test-prompt :wk "Random test prompt")
         "c p" '(mr-x/agent-shell-apply-preset :wk "Preset → current shell")
         "c r" '(mr-x/agent-send-region-no-switch :wk "Send region (stay)")
-        "c R" '(mr-x/agent-send-region :wk "Send region (go)")
+        "c R" '(mr-x/agent-shell-refs-capture-pick-and-go :wk "Ref -> picked chat (go)")
         "c f" '(mr-x/agent-send-file :wk "Send file")
         "c F" '(mr-x/agent-send-other-file :wk "Send other file")
         "c d" '(agent-shell-send-dwim :wk "Send DWIM (region/error)")
         "c !" '(mr-x/agent-shell-block-to-vterm :wk "Block -> vterm (RET to run)")
-        "c s" '(mr-x/agent-send-screenshot :wk "Send screenshot")
+        "c s" '(:ignore t :wk "Screenshot")
+        "c s s" '(mr-x/agent-send-screenshot :wk "Select region")
+        "c s w" '(mr-x/agent-send-window-screenshot :wk "Window")
+        "c s c" '(mr-x/agent-send-clipboard-image :wk "Clipboard image")
+        "c s 1" '(mr-x/agent-send-screen-1 :wk "TIBER")
+        "c s 2" '(mr-x/agent-send-screen-2 :wk "LUPA")
+        "c s 3" '(mr-x/agent-send-screen-3 :wk "ROMULUS")
+        "c s 4" '(mr-x/agent-send-screen-4 :wk "REMUS")
+        "c s 5" '(mr-x/agent-send-screen-5 :wk "NYX")
         "c i" '(agent-shell-interrupt :wk "Interrupt")
         "c I" '(agent-shell-inbox-arm :wk "Arm phone inbox")
         "c H" '(syzygy-resume-handoff :wk "Handoff resume (other machine)")
@@ -4969,9 +5012,11 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "s s" '(mr-x/surf-posframe :wk "Search web (posframe)")
         "s S" '(mr-x/surf-web-other-window :wk "Surf web (other window)")
         "s h" '(mr-x/surf-web :wk "Surf home (DDG)")
-        "s u" '(xwidget-webkit-browse-url :wk "Surf URL")
+        "s u" '(portal-open-url :wk "Open URL or search")
         "s U" '(mr-x/surf-url-other-window :wk "Surf URL (other window)")
         "s l" '(mr-x/surf-link-at-point :wk "Surf link at point")
+        "s b" '(portal-web-bookmark-open :wk "Open web bookmark")
+        "s B" '(portal-web-bookmark-set :wk "Bookmark page")
         "s m" '(music-assistant :wk "Music Assistant")
         "s o" '(mr-x/org-preview-html :wk "Preview org as HTML"))
 
@@ -5765,6 +5810,20 @@ adb fallback — see the script."
       (apply orig-fn args)))
   (advice-add 'save-buffer :around #'mr-x/save-buffer-or-persist-scratch)
 
+  ;; persistent-scratch saves via `rename-file', which lsp-mode advises to
+  ;; send a blocking workspace/willRenameFiles to the *current buffer's*
+  ;; server.  When the idle timer fires in a TS buffer, ts-ls's broad
+  ;; filters match var/persistent-scratch.el and a slow tsserver times the
+  ;; save out ("Timeout while waiting for response").  The scratch store is
+  ;; never a project file, so skip the LSP round-trip.
+  (defun mr-x/persistent-scratch-save-no-lsp-rename (orig-fn &rest args)
+    "Run `persistent-scratch-save' without lsp-mode's rename-file hook."
+    (defvar lsp-apply-edits-after-file-operations) ; dynamic even pre-lsp
+    (let ((lsp-apply-edits-after-file-operations nil))
+      (apply orig-fn args)))
+  (advice-add 'persistent-scratch-save :around
+              #'mr-x/persistent-scratch-save-no-lsp-rename)
+
   :hook (elpaca-after-init . (lambda () (persistent-scratch-setup-default))))
 
 
@@ -5791,20 +5850,6 @@ Handlers in mr-x/--restore-buffer-from-spec must stay in sync with this."
        ((eq major-mode 'vterm-mode)
         `(vterm :dir ,default-directory))
        ((and (derived-mode-p 'agent-shell-mode) (eq (bound-and-true-p major-pane--excluded) t))
-  ;; persistent-scratch saves via `rename-file', which lsp-mode advises to
-  ;; send a blocking workspace/willRenameFiles to the *current buffer's*
-  ;; server.  When the idle timer fires in a TS buffer, ts-ls's broad
-  ;; filters match var/persistent-scratch.el and a slow tsserver times the
-  ;; save out ("Timeout while waiting for response").  The scratch store is
-  ;; never a project file, so skip the LSP round-trip.
-  (defun mr-x/persistent-scratch-save-no-lsp-rename (orig-fn &rest args)
-    "Run `persistent-scratch-save' without lsp-mode's rename-file hook."
-    (defvar lsp-apply-edits-after-file-operations) ; dynamic even pre-lsp
-    (let ((lsp-apply-edits-after-file-operations nil))
-      (apply orig-fn args)))
-  (advice-add 'persistent-scratch-save :around
-              #'mr-x/persistent-scratch-save-no-lsp-rename)
-
         '(excluded-agent))
        ((derived-mode-p 'agent-shell-mode)
         (when (fboundp 'agent-shell--state)
@@ -6758,6 +6803,47 @@ from the old one. The change is persisted with `bookmark-save'."
 
 (require 'mr-x-bookmark-popup)
 
+(defun mr-x/hammerspoon-call (lua)
+  "Run LUA in Hammerspoon without blocking; report a failure in the echo area."
+  (let ((buffer (generate-new-buffer " *hs-call*")))
+    (make-process
+     :name "hs-call" :buffer buffer :noquery t
+     :command (list "/opt/homebrew/bin/hs" "-t" "5" "-c" lua)
+     :sentinel (lambda (proc _event)
+                 (unless (process-live-p proc)
+                   (unless (zerop (process-exit-status proc))
+                     (message "Hammerspoon call failed: %s"
+                              (string-trim (with-current-buffer buffer (buffer-string)))))
+                   (kill-buffer buffer))))))
+
+(defun mr-x/keymap-overlay-toggle ()
+  "Show or hide the floating keymap overlay."
+  (interactive)
+  (mr-x/hammerspoon-call "keymapWidget.toggleOverlay()"))
+
+(defun mr-x/keymap-overlay-toggle-drag ()
+  "Turn mouse dragging of the keymap overlay on or off."
+  (interactive)
+  (mr-x/hammerspoon-call "keymapWidget.toggleDrag()"))
+
+(defun mr-x/keymap-overlay-recenter ()
+  "Put the keymap overlay back in the middle of its display."
+  (interactive)
+  (mr-x/hammerspoon-call "keymapWidget.recenterOverlay()"))
+
+(defun mr-x/keymap-overlay-toggle-remember ()
+  "Make the keymap overlay keep (or stop keeping) its dragged spot between summons."
+  (interactive)
+  (mr-x/hammerspoon-call "keymapWidget.toggleRememberPosition()"))
+
+(with-eval-after-load 'bookmark
+  (dolist (entry '(("Keymap overlay: show or hide" . mr-x/keymap-overlay-toggle)
+                   ("Keymap overlay: drag on or off" . mr-x/keymap-overlay-toggle-drag)
+                   ("Keymap overlay: recenter" . mr-x/keymap-overlay-recenter)
+                   ("Keymap overlay: remember spot on or off"
+                    . mr-x/keymap-overlay-toggle-remember)))
+    (mr-x/bookmark-define-command (car entry) (cdr entry))))
+
 
 (use-package lispyville
   :ensure t
@@ -7296,6 +7382,48 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
       ("?" describe-mode :exit t)
       ("q" music-assistant-quit :exit t))
 
+    ;; Portal uses the existing SPC , dispatcher and its normal-state keys.
+    ;; Leave the transient map before prompts or native page input take over.
+    (defhydra hydra-portal (:hint nil :foreign-keys run)
+      "
+  ╭─── Portal ───────────────────────────────────────────────╮
+   Navigate              Scroll             Find / Zoom
+   _H_/_L_: back/forward   _j_/_k_: down/up     _/_/_?_: find
+   _r_: reload            _h_/_l_: left/right  _n_/_N_: next/prev
+   _o_: address/search    _d_/_u_: half page   _+_/_-_: zoom
+   _t_: new page          _gg_/_G_: top/end    _0_: reset zoom
+   _b_: open bookmark     _f_: link hints     _i_: enter page
+   _B_: bookmark page
+  ╰────────────────────── _q_: quit menu ────────────────────╯"
+      ("H" portal-web-back)
+      ("L" portal-web-forward)
+      ("r" portal-web-reload)
+      ("j" portal-web-scroll-down)
+      ("k" portal-web-scroll-up)
+      ("h" portal-web-scroll-left)
+      ("l" portal-web-scroll-right)
+      ("d" portal-web-scroll-half-down)
+      ("u" portal-web-scroll-half-up)
+      ("C-d" portal-web-scroll-half-down)
+      ("C-u" portal-web-scroll-half-up)
+      ("gg" portal-web-scroll-top)
+      ("G" portal-web-scroll-bottom)
+      ("/" portal-web-find :exit t)
+      ("?" portal-web-find-backward :exit t)
+      ("n" portal-web-find-next)
+      ("N" portal-web-find-previous)
+      ("+" portal-web-zoom-in)
+      ("=" portal-web-zoom-in)
+      ("-" portal-web-zoom-out)
+      ("0" portal-web-zoom-reset)
+      ("o" portal-web-load-url :exit t)
+      ("t" portal-open-url :exit t)
+      ("b" portal-web-bookmark-open :exit t)
+      ("B" portal-web-bookmark-set :exit t)
+      ("f" portal-web-hints :exit t)
+      ("i" portal-input-focus :exit t)
+      ("q" nil :exit t))
+
     ;; ── Org-Mode Hydra ──────────────────────────────────────────
     (defhydra hydra-org (:hint nil :foreign-keys run)
       "
@@ -7348,7 +7476,7 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
       ("RET" agent-shell-manager-select :exit t)
       ("v" agent-shell-manager-peek)
       ("<S-return>" agent-shell-manager-peek)
-      ("p" agent-shell-manager-enter-preview)
+      ("p" agent-shell-manager-toggle-preview)
       ("c" agent-shell-manager-new)
       ("i" agent-shell-manager-interrupt)
       ("K" agent-shell-manager-kill)
@@ -8042,6 +8170,83 @@ If the buffers already exist, kills them first."
             queue-buf)))
       (message "Clearing and restarting rec dev environment")))
 
+  ;; Casa (home-lab): one vterm, because services/casa/dev.sh runs the fake
+  ;; backend and Vite together on Marcos's reserved ports 5173/8774 (it stops
+  ;; an agent's copy squatting on them).
+  (defconst mr-x/casa-dev-root "~/home-lab/")
+  (defconst mr-x/casa-dev-buffer "*casa: dev*")
+  (defconst mr-x/casa-dev-command "services/casa/dev.sh")
+
+  (defun mr-x/casa-project-p ()
+    "Non-nil when the current project is the home-lab checkout."
+    (let ((root (ignore-errors (projectile-project-root))))
+      (and root (string= (file-truename root) (file-truename mr-x/casa-dev-root)))))
+
+  (defun mr-x/casa-dev--start (frame)
+    "Show a fresh `mr-x/casa-dev-buffer' running Casa's dev server as FRAME's only window.
+The vterm is built off-screen and marked raised: vterm buffers are popups
+here (`mr-x/popup-buffer-p'), and a popup lands in a side window, which
+`delete-other-windows' refuses to leave alone."
+    (when (get-buffer mr-x/casa-dev-buffer)
+      (let ((kill-buffer-query-functions nil)) (kill-buffer mr-x/casa-dev-buffer)))
+    (with-selected-frame frame
+      (let* ((default-directory mr-x/casa-dev-root)
+             (buf (save-window-excursion (multi-vterm) (current-buffer))))
+        (with-current-buffer buf
+          (rename-buffer mr-x/casa-dev-buffer)
+          (setq-local popper-popup-status 'raised))
+        (let ((win (or (window-main-window frame) (frame-first-window frame))))
+          (when (window-parameter win 'window-side) (setq win (frame-first-window frame)))
+          (select-window win)
+          (delete-other-windows-internal win)
+          (set-window-buffer win buf))
+        (with-current-buffer buf
+          (vterm-send-string mr-x/casa-dev-command)
+          (vterm-send-return))
+        buf)))
+
+  (defun mr-x/spawn-casa-dev ()
+    "Show Casa's dev server in the frame 'Dev: casa' (made if missing), running."
+    (interactive)
+    (let ((frame (or (seq-find (lambda (f) (equal (frame-parameter f 'name) "Dev: casa")) (frame-list))
+                     (make-frame '((name . "Dev: casa"))))))
+      (select-frame-set-input-focus frame)
+      (mr-x/casa-dev--start frame)
+      (message "Casa dev: http://localhost:5173/")))
+
+  (defun mr-x/restart-casa-dev (&optional clear)
+    "Stop Casa's dev server with C-c and start it again; CLEAR the screen first if non-nil."
+    (interactive)
+    (let ((buf (get-buffer mr-x/casa-dev-buffer)))
+      (if (not buf)
+          (mr-x/spawn-casa-dev)
+        (with-current-buffer buf
+          (vterm-send-C-c)
+          ;; dev.sh's trap needs a moment to stop both halves and free the ports.
+          (run-at-time "1 sec" nil
+            (lambda (b)
+              (with-current-buffer b
+                (when clear (vterm-send-string "clear") (vterm-send-return))
+                (vterm-send-string mr-x/casa-dev-command)
+                (vterm-send-return)))
+            buf))
+        (message "Restarting Casa dev"))))
+
+  (defun mr-x/spawn-project-dev ()
+    "Casa's dev server in home-lab, else the rec dev environment."
+    (interactive)
+    (if (mr-x/casa-project-p) (mr-x/spawn-casa-dev) (mr-x/spawn-dev-environment)))
+
+  (defun mr-x/restart-project-dev ()
+    "Restart Casa's dev server in home-lab, else rec's."
+    (interactive)
+    (if (mr-x/casa-project-p) (mr-x/restart-casa-dev) (mr-x/restart-dev-environment)))
+
+  (defun mr-x/clear-and-restart-project-dev ()
+    "Clear and restart Casa's dev server in home-lab, else rec's."
+    (interactive)
+    (if (mr-x/casa-project-p) (mr-x/restart-casa-dev t) (mr-x/clear-and-restart-dev-environment)))
+
 
 (use-package ox-hugo
   :ensure t
@@ -8121,83 +8326,6 @@ Starts the live-server first if nothing is listening yet."
   :mode ("\\.pdf\\'" . pdf-view-mode)
   :config
   (pdf-tools-install)
-  ;; Casa (home-lab): one vterm, because services/casa/dev.sh runs the fake
-  ;; backend and Vite together on Marcos's reserved ports 5173/8774 (it stops
-  ;; an agent's copy squatting on them).
-  (defconst mr-x/casa-dev-root "~/home-lab/")
-  (defconst mr-x/casa-dev-buffer "*casa: dev*")
-  (defconst mr-x/casa-dev-command "services/casa/dev.sh")
-
-  (defun mr-x/casa-project-p ()
-    "Non-nil when the current project is the home-lab checkout."
-    (let ((root (ignore-errors (projectile-project-root))))
-      (and root (string= (file-truename root) (file-truename mr-x/casa-dev-root)))))
-
-  (defun mr-x/casa-dev--start (frame)
-    "Show a fresh `mr-x/casa-dev-buffer' running Casa's dev server as FRAME's only window.
-The vterm is built off-screen and marked raised: vterm buffers are popups
-here (`mr-x/popup-buffer-p'), and a popup lands in a side window, which
-`delete-other-windows' refuses to leave alone."
-    (when (get-buffer mr-x/casa-dev-buffer)
-      (let ((kill-buffer-query-functions nil)) (kill-buffer mr-x/casa-dev-buffer)))
-    (with-selected-frame frame
-      (let* ((default-directory mr-x/casa-dev-root)
-             (buf (save-window-excursion (multi-vterm) (current-buffer))))
-        (with-current-buffer buf
-          (rename-buffer mr-x/casa-dev-buffer)
-          (setq-local popper-popup-status 'raised))
-        (let ((win (or (window-main-window frame) (frame-first-window frame))))
-          (when (window-parameter win 'window-side) (setq win (frame-first-window frame)))
-          (select-window win)
-          (delete-other-windows-internal win)
-          (set-window-buffer win buf))
-        (with-current-buffer buf
-          (vterm-send-string mr-x/casa-dev-command)
-          (vterm-send-return))
-        buf)))
-
-  (defun mr-x/spawn-casa-dev ()
-    "Show Casa's dev server in the frame 'Dev: casa' (made if missing), running."
-    (interactive)
-    (let ((frame (or (seq-find (lambda (f) (equal (frame-parameter f 'name) "Dev: casa")) (frame-list))
-                     (make-frame '((name . "Dev: casa"))))))
-      (select-frame-set-input-focus frame)
-      (mr-x/casa-dev--start frame)
-      (message "Casa dev: http://localhost:5173/")))
-
-  (defun mr-x/restart-casa-dev (&optional clear)
-    "Stop Casa's dev server with C-c and start it again; CLEAR the screen first if non-nil."
-    (interactive)
-    (let ((buf (get-buffer mr-x/casa-dev-buffer)))
-      (if (not buf)
-          (mr-x/spawn-casa-dev)
-        (with-current-buffer buf
-          (vterm-send-C-c)
-          ;; dev.sh's trap needs a moment to stop both halves and free the ports.
-          (run-at-time "1 sec" nil
-            (lambda (b)
-              (with-current-buffer b
-                (when clear (vterm-send-string "clear") (vterm-send-return))
-                (vterm-send-string mr-x/casa-dev-command)
-                (vterm-send-return)))
-            buf))
-        (message "Restarting Casa dev"))))
-
-  (defun mr-x/spawn-project-dev ()
-    "Casa's dev server in home-lab, else the rec dev environment."
-    (interactive)
-    (if (mr-x/casa-project-p) (mr-x/spawn-casa-dev) (mr-x/spawn-dev-environment)))
-
-  (defun mr-x/restart-project-dev ()
-    "Restart Casa's dev server in home-lab, else rec's."
-    (interactive)
-    (if (mr-x/casa-project-p) (mr-x/restart-casa-dev) (mr-x/restart-dev-environment)))
-
-  (defun mr-x/clear-and-restart-project-dev ()
-    "Clear and restart Casa's dev server in home-lab, else rec's."
-    (interactive)
-    (if (mr-x/casa-project-p) (mr-x/restart-casa-dev t) (mr-x/clear-and-restart-dev-environment)))
-
   (evil-define-key 'normal pdf-view-mode-map (kbd "SPC") nil)  ;; compiles the epdfinfo server
   ;; Auto-refresh PDF buffers when the file changes on disk (e.g. after LaTeX recompile)
   (add-hook 'pdf-view-mode-hook #'auto-revert-mode))
@@ -8458,38 +8586,74 @@ _q_: quit
     :ensure (:host github
              :repo "cfclrk/markdown-xwidget"
              :files (:defaults "resources"))
+    :no-require t ; asset bundle only; never load the xwidget renderer
     :after markdown-mode
+    :demand t
     :bind (:map markdown-mode-map
-           ("C-c C-c x" . markdown-xwidget-preview-mode)
+           ("C-c C-c x" . mr-x/markdown-portal-preview-mode)
            ("C-c C-c m" . mr-x/markdown-mermaid-toggle-look))
-    :custom
-    (markdown-xwidget-code-block-theme "gruvbox-dark-medium")
-    (markdown-xwidget-github-theme "dark")
-    (markdown-xwidget-mermaid-theme "base")
     :config
     (require 'json)
+    (defgroup mr-x/markdown-preview nil
+      "Markdown and Mermaid previews in Portal." :group 'markdown)
+    (defcustom mr-x/markdown-mermaid-theme "base"
+      "Mermaid theme used by Portal previews."
+      :type 'string :group 'mr-x/markdown-preview)
+    (defvar mr-x/markdown-preview-directory
+      (expand-file-name "var/markdown-previews" user-emacs-directory))
+    (defvar mr-x/markdown-preview-assets-ready nil)
+    (defun mr-x/markdown-preview-resource (relative)
+      "Return bundled RELATIVE asset within Portal's readable preview tree."
+      (let ((destination (expand-file-name "assets" mr-x/markdown-preview-directory)))
+        (unless (and (file-directory-p destination)
+                     (member destination mr-x/markdown-preview-assets-ready))
+          (make-directory destination t)
+          (copy-directory
+           (expand-file-name "resources" (file-name-directory (locate-library "markdown-xwidget")))
+           destination nil t t)
+          (push destination mr-x/markdown-preview-assets-ready))
+        (expand-file-name relative destination)))
+    (defun mr-x/markdown-preview-css-paths (custom-css)
+      "Keep styles inside the preview tree, where Portal can read them."
+      (let ((copy (mr-x/markdown-preview-resource (file-name-nondirectory custom-css))))
+        (copy-file custom-css copy t)
+        (list (mr-x/markdown-preview-resource "github_css/dark.css")
+              (mr-x/markdown-preview-resource "highlight_css/gruvbox-dark-medium.css")
+              copy)))
+    (defun mr-x/markdown-preview-base-header ()
+      "Read the bundled HTML template without loading its old renderer."
+      (let ((header (with-temp-buffer
+                      (insert-file-contents (mr-x/markdown-preview-resource "header.html"))
+                      (buffer-string))))
+        (dolist (entry '(("mathjax-js" . "tex-mml-chtml.js")
+                         ("highlight-js" . "highlight.min.js")
+                         ("mermaid-js" . "mermaid.min.js")))
+          (setq header (string-replace
+                        (concat "{{ " (car entry) " }}")
+                        (browse-url-file-url (mr-x/markdown-preview-resource (cdr entry))) header)))
+        (string-replace "{{ mermaid-theme }}" "base" header)))
 
     ;; Global Mermaid defaults.  These are deliberately separate defcustoms:
     ;; `M-x customize-option' can change them without editing package code, and
     ;; diagram-local YAML frontmatter still wins when one diagram needs a
     ;; different look, theme, or layout.
     (defcustom mr-x/markdown-mermaid-look "classic"
-      "Default Mermaid drawing style used by Markdown xwidget previews.
+      "Default Mermaid drawing style used by Markdown Portal previews.
 The `mr-x/markdown-mermaid-toggle-look' command switches this between
 `classic' and `handDrawn'.  Diagram-local frontmatter can override it."
       :type '(choice (const "classic") (const "handDrawn"))
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-font-family
       "Iosevka, ui-monospace, SFMono-Regular, Menlo, monospace"
       "Font stack used inside Mermaid diagrams."
       :type 'string
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-hand-drawn-seed 17
       "Stable Mermaid roughness seed used by the hand-drawn look."
       :type 'integer
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-theme-variables
       '((background . "#282828")
@@ -8514,7 +8678,7 @@ The `mr-x/markdown-mermaid-toggle-look' command switches this between
 Add or replace entries here to restyle every preview; use `classDef' in
 a diagram when only particular nodes should change."
       :type '(alist :key-type symbol :value-type string)
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-flowchart-options
       '((htmlLabels . t)
@@ -8529,7 +8693,7 @@ Mermaid's stock `wrappingWidth' of 200 pixels wraps every label into a
 ragged column roughly twenty monospace characters wide, so it is raised
 here.  Diagram-local `%%{init: {\"flowchart\": {...}}}%%' still wins."
       :type '(alist :key-type symbol :value-type sexp)
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-theme-css
       (concat
@@ -8604,38 +8768,24 @@ here.  Diagram-local `%%{init: {\"flowchart\": {...}}}%%' still wins."
 Also defines the site-wide `card-accent', `card-muted', `card-warn', and
 `card-ghost' node classes, applied in a diagram with `:::card-accent'."
       :type 'string
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-full-width nil
       "When non-nil, let Mermaid diagrams use the full preview viewport.
-Regular Markdown prose keeps markdown-xwidget's readable 980-pixel column."
+Regular Markdown prose keeps the preview’s readable 980-pixel column."
       :type 'boolean
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-gutter 24
       "Horizontal viewport gutter in pixels around Mermaid blocks."
       :type 'natnum
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     (defcustom mr-x/markdown-mermaid-inline-max-width 1100
       "Maximum width in pixels for an inline Mermaid diagram.
 Set `mr-x/markdown-mermaid-full-width' non-nil to ignore this cap."
       :type 'natnum
-      :group 'markdown-xwidget)
-
-    (defcustom mr-x/markdown-mermaid-chrome-application "Google Chrome"
-      "macOS application name used by the Mermaid Chrome viewer buttons."
-      :type 'string
-      :group 'markdown-xwidget)
-
-    (defcustom mr-x/markdown-mermaid-chrome-profile-directory
-      (expand-file-name "var/markdown-mermaid-chrome-profile"
-                        user-emacs-directory)
-      "Dedicated Chrome profile directory used by app-window previews.
-A separate profile makes Chrome honor `--app' even when the normal browser
-is already running.  The regular Chrome-tab action does not use this profile."
-      :type 'directory
-      :group 'markdown-xwidget)
+      :group 'mr-x/markdown-preview)
 
     ;; Custom CSS files for markdown preview
     (defvar mr-x/markdown-gruvbox-css-file
@@ -8656,7 +8806,7 @@ is already running.  The regular Chrome-tab action does not use this profile."
       (let ((theme-variables (copy-tree mr-x/markdown-mermaid-theme-variables)))
         (setf (alist-get 'fontFamily theme-variables)
               mr-x/markdown-mermaid-font-family)
-        `((theme . ,markdown-xwidget-mermaid-theme)
+        `((theme . ,mr-x/markdown-mermaid-theme)
           (look . ,mr-x/markdown-mermaid-look)
           (handDrawnSeed . ,mr-x/markdown-mermaid-hand-drawn-seed)
           (startOnLoad . t)
@@ -8667,7 +8817,7 @@ is already running.  The regular Chrome-tab action does not use this profile."
     ;; The phone renders the same diagrams with the same engine, so it
     ;; reads this same config rather than keeping a second copy of the
     ;; palette.  Exporting here means the JSON is refreshed whenever
-    ;; markdown-xwidget loads; `syzygy-export-mermaid-config' is also a
+    ;; the preview configuration loads; `syzygy-export-mermaid-config' is also a
     ;; command for a manual refresh after a Customize edit.
     (when (require 'syzygy-mermaid nil t)
       (syzygy-export-mermaid-config))
@@ -8685,7 +8835,7 @@ is already running.  The regular Chrome-tab action does not use this profile."
         (concat
          "\n<style id=\"mr-x-mermaid-layout\">\n"
          ;; GitHub's `.markdown-body { margin: 0; }' has greater specificity
-         ;; than markdown-xwidget's `body { margin: 0 auto; }'.  Restore the
+         ;; than the bundled template's `body { margin: 0 auto; }'.  Restore the
          ;; centering the package intended before sizing the diagram block.
          "body.markdown-body {\n"
          "  margin-left: auto !important;\n"
@@ -8738,10 +8888,10 @@ is already running.  The regular Chrome-tab action does not use this profile."
        "\n</script>\n"))
 
     (defun mr-x/markdown-mermaid-header-html ()
-      "Return markdown-xwidget's header with the editable Mermaid config.
+      "Return the bundled header with the editable Mermaid config.
 Replace the package's initializer so Mermaid is initialized exactly once."
       (let* ((header-html
-              (markdown-xwidget-header-html markdown-xwidget-mermaid-theme))
+              (mr-x/markdown-preview-base-header))
              (initializer-regexp
               "mermaid\\.initialize({\\(?:.\\|\n\\)*?});")
              (initializer
@@ -8749,7 +8899,7 @@ Replace the package's initializer so Mermaid is initialized exactly once."
                       (json-encode (mr-x/markdown-mermaid-config))
                       ");")))
         (unless (string-match initializer-regexp header-html)
-          (error "markdown-xwidget's Mermaid initializer was not found"))
+          (error "The bundled Mermaid initializer was not found"))
         (replace-match initializer t t header-html)))
 
     (defun mr-x/markdown--remove-html-class (attributes class-name)
@@ -8802,7 +8952,7 @@ Return (NEW-ATTRIBUTES . REMOVED-P), preserving every other attribute."
     (defun mr-x/markdown-normalize-pandoc-mermaid-html (html)
       "Move Pandoc's Mermaid class to the code element in HTML.
 Pandoc emits `<pre class=\"mermaid\"><code>...', while Mermaid.js and
-markdown-xwidget discover `<code class=\"mermaid\">...'."
+the preview discover `<code class=\"mermaid\">...'."
       (let ((opening-regexp
              "<pre\\([^>]*\\)>\\([[:space:]]*\\)<code\\([^>]*\\)>"))
         (replace-regexp-in-string
@@ -8867,12 +9017,7 @@ markdown-xwidget discover `<code class=\"mermaid\">...'."
              (output
               (expand-file-name
                (format "agent-shell-mermaid-%s.html" digest)
-               mr-x/markdown-preview-directory))
-             (github-theme
-              (markdown-xwidget-github-css-path markdown-xwidget-github-theme))
-             (code-block-theme
-              (markdown-xwidget-highlightjs-css-path
-               markdown-xwidget-code-block-theme)))
+               mr-x/markdown-preview-directory)))
         (with-temp-buffer
           (markdown-mode)
           (insert "```mermaid\n" source)
@@ -8880,10 +9025,7 @@ markdown-xwidget discover `<code class=\"mermaid\">...'."
             (insert "\n"))
           (insert "```\n")
           (setq-local markdown-css-paths
-                      (list github-theme code-block-theme
-                            mr-x/markdown-gruvbox-css-file))
-          (setq-local markdown-command
-                      (or markdown-xwidget-command markdown-command))
+                      (mr-x/markdown-preview-css-paths mr-x/markdown-gruvbox-css-file))
           ;; `markdown-standalone' switches to its output buffer before it
           ;; reads this variable, so keep the header dynamically bound rather
           ;; than buffer-local to this synthetic source buffer.
@@ -8910,7 +9052,7 @@ get the transcript preview styling."
     (defun mr-x/markdown-mermaid-toggle-look (&optional persist)
       "Toggle Mermaid previews between classic and hand-drawn rendering.
 With PERSIST non-nil (as when called interactively), save the new default
-through Customize.  An active xwidget preview refreshes immediately.
+through Customize.  An active Portal preview refreshes immediately.
 Diagram-local frontmatter with its own `look' remains authoritative."
       (interactive (list t))
       (let ((next-look (if (equal mr-x/markdown-mermaid-look "classic")
@@ -8919,7 +9061,7 @@ Diagram-local frontmatter with its own `look' remains authoritative."
         (if persist
             (customize-save-variable 'mr-x/markdown-mermaid-look next-look)
           (setq mr-x/markdown-mermaid-look next-look))
-        (when (bound-and-true-p markdown-xwidget-preview-mode)
+        (when (bound-and-true-p mr-x/markdown-portal-preview-mode)
           (setq markdown-xhtml-header-content
                 (mr-x/markdown-preview-header-html
                  (mr-x/agent-recall-transcript-p)))
@@ -8931,172 +9073,92 @@ Diagram-local frontmatter with its own `look' remains authoritative."
                  (if persist " (saved)" ""))
         next-look))
 
-    (defun mr-x/markdown-mermaid--clear-parked-chrome (profile-directory)
-      "Terminate a windowless Chrome parked on PROFILE-DIRECTORY.
-Chrome can leave behind a `--no-startup-window' process that still owns the
-profile's singleton lock.  A later `open -na ... --app=' hands its command
-line to that process over the singleton socket and exits, and the parked
-process never materialises a window, so the viewer's Chrome buttons appear
-to do nothing.  Only processes matching both this dedicated scratch profile
-and that flag are killed, so the main browser is never touched."
-      (let ((killed nil))
-        (dolist (pid (split-string
-                      (with-output-to-string
-                        (with-current-buffer standard-output
-                          ;; No leading dashes: pgrep parses a pattern that
-                          ;; starts with `-' as an option and exits 2.
-                          (call-process "/usr/bin/pgrep" nil t nil "-f"
-                                        (concat "user-data-dir="
-                                                profile-directory))))
-                      nil t))
-          (when (string-match-p
-                 "--no-startup-window"
-                 (with-output-to-string
-                   (with-current-buffer standard-output
-                     (call-process "/bin/ps" nil t nil
-                                   "-o" "command=" "-p" pid))))
-            (call-process "/bin/kill" nil nil nil pid)
-            (setq killed t)))
-        ;; Wait for the singleton lock to actually drop rather than guessing
-        ;; at a delay; Chrome removes it as the process exits.
-        (when killed
-          (let ((deadline (+ (float-time) 3.0)))
-            (while (and (< (float-time) deadline)
-                        (file-exists-p
-                         (expand-file-name "SingletonLock" profile-directory)))
-              (sleep-for 0.1))))
-        killed))
-
-    (defun mr-x/markdown-mermaid-launch-chrome-uri (uri mode index)
-      "Open diagram INDEX from URI in Chrome according to MODE.
-MODE is `tab' for a normal browser tab or `app' for a dedicated window."
-      (let* ((base-uri (replace-regexp-in-string "[?#].*\\'" "" uri))
-             (target (format "%s#mr-x-mermaid-view=%d" base-uri index)))
-        (pcase mode
-          ('tab
-           (start-process "markdown-mermaid-chrome-tab" nil "/usr/bin/open"
-                          "-a" mr-x/markdown-mermaid-chrome-application
-                          target))
-          ('app
-           (let ((profile-directory
-                  (directory-file-name
-                   (expand-file-name
-                    mr-x/markdown-mermaid-chrome-profile-directory))))
-             (make-directory profile-directory t)
-             (mr-x/markdown-mermaid--clear-parked-chrome profile-directory)
-             (start-process
-              "markdown-mermaid-chrome-app" nil "/usr/bin/open"
-              "-na" mr-x/markdown-mermaid-chrome-application "--args"
-              (concat "--user-data-dir=" profile-directory)
-              "--no-first-run" "--no-default-browser-check"
-              (concat "--app=" target))))
-          (_ (user-error "Unsupported Mermaid Chrome mode: %S" mode)))))
-
-    (defun mr-x/markdown-mermaid-launch-chrome (xwidget mode index)
-      "Open diagram INDEX from XWIDGET in Chrome according to MODE."
-      (mr-x/markdown-mermaid-launch-chrome-uri
-       (xwidget-webkit-uri xwidget) mode index))
-
     (defun mr-x/markdown-mermaid-pop-out (source)
-      "Export Mermaid SOURCE and open it directly in the app-window viewer."
+      "Export Mermaid SOURCE and open its inspector in a new Portal view."
       (let ((output (mr-x/markdown-mermaid-export-source source)))
-        (mr-x/markdown-mermaid-launch-chrome-uri
-         (concat "file://" (expand-file-name output)) 'app 0)
+        (portal-open-url (concat (browse-url-file-url output) "#mr-x-mermaid-view=0"))
         output))
 
-    (defun mr-x/markdown-xwidget-callback (xwidget event)
-      "Handle Mermaid viewer actions from XWIDGET, delegating other EVENTs."
-      (let ((uri
-             (cond
-              ((and (eq event 'load-changed)
-                    (equal (nth 3 last-input-event) "load-started"))
-               (xwidget-webkit-uri xwidget))
-              ((eq event 'decide-policy)
-               (nth 3 last-input-event)))))
-        (if (and (stringp uri)
-                 (string-match
-                  (concat "[?&]mr-x-mermaid-chrome="
-                          "\\(app\\|tab\\):\\([0-9]+\\)"
-                          "\\(?:[&#]\\|\\'\\)")
-                  uri))
-            (let ((mode (intern (match-string 1 uri)))
-                  (index (string-to-number (match-string 2 uri))))
-              (mr-x/markdown-mermaid-launch-chrome xwidget mode index))
-          (xwidget-webkit-callback xwidget event))))
-
-    (defun mr-x/markdown-xwidget-preview-buffer-p (buffer-name _action)
+    (defun mr-x/markdown-portal-preview-buffer-p (buffer-name _action)
       "Match WebKit previews belonging to an active Markdown preview."
       (when-let* ((buffer (get-buffer buffer-name)))
         (with-current-buffer buffer
-          (and (derived-mode-p 'xwidget-webkit-mode)
+          (and (derived-mode-p 'portal-web-mode)
                (buffer-live-p markdown-live-preview-source-buffer)
-               (buffer-local-value 'markdown-xwidget-preview-mode
+               (buffer-local-value 'mr-x/markdown-portal-preview-mode
                                    markdown-live-preview-source-buffer)))))
 
     ;; Markdown restores the renderer's temporary window layout before its
     ;; final display-buffer call.  Apply placement at that final display too.
     (add-to-list 'display-buffer-alist
-                 '(mr-x/markdown-xwidget-preview-buffer-p
+                 '(mr-x/markdown-portal-preview-buffer-p
                    (display-buffer-same-window)))
 
-    (defun mr-x/markdown-xwidget-preview-file (file)
-      "Render FILE and fit its xwidget to the window displaying the preview."
+    (defun mr-x/markdown-portal-preview-file (file)
+      "Render generated HTML FILE in Portal and return its preview buffer."
       (mr-x/markdown-normalize-pandoc-mermaid-file file)
-      (let* ((buffer (markdown-xwidget-preview file))
-             (window (display-buffer buffer '(display-buffer-same-window))))
-        (when (window-live-p window)
-          (with-current-buffer buffer
-            (let ((session (xwidget-webkit-current-session)))
-              (xwidget-put session 'callback
-                           #'mr-x/markdown-xwidget-callback)
-              (xwidget-webkit-adjust-size-to-window session window)))
-          ;; A larger previous xwidget can leave the Emacs window itself
-          ;; horizontally scrolled even after the native surface is resized.
-          (set-window-hscroll window 0))
-        buffer))
+      (portal-render-html file)
+      (current-buffer))
 
-    ;; Override the enable function to include custom CSS
-    ;; and inject transcript JS when viewing agent-shell transcripts.
-    ;; The original function overwrites markdown-css-paths with only 2 files,
-    ;; so we must override it to include our custom CSS from the start.
-    (defun markdown-xwidget-preview-mode--enable ()
-      "Enable `markdown-xwidget-preview-mode' with custom CSS."
-      (let* ((github-theme (markdown-xwidget-github-css-path
-                            markdown-xwidget-github-theme))
-             (code-block-theme (markdown-xwidget-highlightjs-css-path
-                                markdown-xwidget-code-block-theme))
-             (is-transcript (mr-x/agent-recall-transcript-p))
-             (header-html (mr-x/markdown-preview-header-html is-transcript))
-             (command (or markdown-xwidget-command markdown-command))
-             (custom-css (if is-transcript
-                             mr-x/agent-recall-css-file
-                           mr-x/markdown-gruvbox-css-file)))
+    (defvar-local mr-x/markdown-portal-original-settings nil)
+    (defun mr-x/markdown-portal-standalone (original &rest args)
+      "Carry the source buffer's preview header into generated HTML."
+      ;; markdown-standalone copies CSS paths but reads the header after
+      ;; switching buffers.  Keep our settings local without losing scripts.
+      (let* ((header (and (bound-and-true-p mr-x/markdown-portal-preview-mode)
+                          markdown-xhtml-header-content))
+             (output (apply original args)))
+        (when header
+          (with-current-buffer output
+            (save-excursion
+              (goto-char (point-min))
+              (unless (search-forward "id=\"mr-x-mermaid-layout\"" nil t)
+                (goto-char (point-min))
+                (when (search-forward "</head>" nil t)
+                  (goto-char (match-beginning 0))
+                  (insert header))))))
+        output))
+    (advice-add 'markdown-standalone :around #'mr-x/markdown-portal-standalone)
 
-        (if (not (featurep 'xwidget-internal))
-            (user-error "This Emacs does not support xwidgets!"))
+    (defun mr-x/markdown-portal-restore-settings ()
+      "Restore this source buffer's settings after previewing."
+      (dolist (entry mr-x/markdown-portal-original-settings)
+        (if (nth 1 entry)
+            (set (make-local-variable (car entry)) (nth 2 entry))
+          (kill-local-variable (car entry))))
+      (setq mr-x/markdown-portal-original-settings nil))
 
-        ;; Save original and set CSS paths with appropriate custom CSS
-        (setq markdown-xwidget--markdown-css-paths-original markdown-css-paths)
-        (setq markdown-css-paths (list github-theme code-block-theme custom-css))
+    (define-minor-mode mr-x/markdown-portal-preview-mode
+      "Preview Markdown on save in Portal, including Mermaid and math."
+      :lighter " Portal"
+      (if mr-x/markdown-portal-preview-mode
+          (unless mr-x/markdown-portal-original-settings
+            (setq mr-x/markdown-portal-original-settings
+                  (mapcar (lambda (symbol)
+                            (list symbol (local-variable-p symbol) (symbol-value symbol)))
+                          '(markdown-css-paths markdown-xhtml-header-content
+                            markdown-live-preview-window-function
+                            markdown-live-preview-delete-export markdown-split-window-direction)))
+            (condition-case err
+                (progn
+                  (setq-local markdown-css-paths
+                              (mr-x/markdown-preview-css-paths
+                               (if (mr-x/agent-recall-transcript-p)
+                                   mr-x/agent-recall-css-file mr-x/markdown-gruvbox-css-file)))
+                  (setq-local markdown-xhtml-header-content
+                              (mr-x/markdown-preview-header-html (mr-x/agent-recall-transcript-p)))
+                  (setq-local markdown-live-preview-window-function #'mr-x/markdown-portal-preview-file)
+                  ;; Native loading is asynchronous; keep its file on disk.
+                  (setq-local markdown-live-preview-delete-export nil)
+                  (setq-local markdown-split-window-direction 'any)
+                  (markdown-live-preview-mode 1))
+              (error
+               (setq mr-x/markdown-portal-preview-mode nil)
+               (mr-x/markdown-portal-restore-settings)
+               (signal (car err) (cdr err)))))
+        (markdown-live-preview-mode -1)
+        (mr-x/markdown-portal-restore-settings)))
 
-        ;; Temporarily set markdown-command
-        (setq markdown-xwidget--markdown-command-original markdown-command)
-        (setq markdown-command command)
-
-        ;; Temporarily set markdown-live-preview-window-function
-        ;; Use xwidget-preview but display in same window
-        (setq markdown-xwidget--markdown-live-preview-window-function-original
-              markdown-live-preview-window-function)
-        (setq markdown-live-preview-window-function
-              #'mr-x/markdown-xwidget-preview-file)
-
-        ;; Temporarily set markdown-xhtml-header-content
-        (setq markdown-xwidget--markdown-xhtml-header-content-original
-              markdown-xhtml-header-content)
-        (setq markdown-xhtml-header-content header-html))
-
-      (markdown-live-preview-mode 1))
-    
     ;; Redirect preview HTML files to a dedicated directory
     (defvar mr-x/markdown-preview-directory
       (expand-file-name "var/markdown-previews" user-emacs-directory)
@@ -9457,6 +9519,50 @@ Bound to o in the symbol tree only; the file tree keeps its o prefix."
   (advice-add 'describe-function-1 :after #'elisp-demos-advice-describe-function-1))
 
 
+(use-package js-comint
+  :ensure t
+  :commands (run-js js-comint-repl js-comint-send-region
+             js-comint-send-buffer js-comint-send-last-sexp
+             js-comint-load-file)
+  :hook (js-comint-mode . mr-x/js-comint-setup)
+  :config
+  (defun mr-x/js-comint-completion-at-point ()
+    "Complete only when probes cannot disturb multiline Node input."
+    (when (and comint-last-prompt
+               (equal (buffer-substring-no-properties
+                       (car comint-last-prompt) (cdr comint-last-prompt))
+                      js-comint-prompt)
+               (let ((input (js-comint--current-input)))
+                 (and input (not (string-match-p "\n" input)))))
+      (js-comint--capf)))
+
+  (defun mr-x/js-comint-input-mode ()
+    "Set up editor highlighting in comint's indirect input buffer."
+    (if (treesit-ready-p 'javascript t)
+        (progn
+          (js-ts-mode)
+          (setq-local treesit-font-lock-level 4)
+          (treesit-font-lock-recompute-features))
+      (js-mode))
+    ;; Comint suppresses major-mode hooks in this buffer, including the
+    ;; prog-mode hook that normally enables rainbow-delimiters.
+    (rainbow-delimiters-mode 1))
+
+  (defun mr-x/js-comint-setup ()
+    "Set up JavaScript highlighting for REPL input and output."
+    ;; js-comint borrows js-mode's font-lock rules without its parser setup.
+    ;; Initialize the patterns and invalidate the cache when input changes.
+    (js--update-quick-match-re)
+    (add-hook 'before-change-functions #'js--flush-caches nil t)
+    ;; Keep submitted input syntax-colored instead of replacing it with bold.
+    (setq-local comint-highlight-input nil)
+    ;; Both completion probes and filename fallbacks are unsafe/misleading
+    ;; while Node is accumulating a multiline JavaScript expression.
+    (setq-local completion-at-point-functions
+                '(mr-x/js-comint-completion-at-point))
+    (setq-local comint-indirect-setup-function #'mr-x/js-comint-input-mode)
+    (comint-fontify-input-mode 1)))
+
 ;; Modern TypeScript setup with tree-sitter and LSP
 
 ;; .js, .mjs, .cjs and .jsx all get the same JavaScript highlighting and
@@ -9657,17 +9763,9 @@ Bound to o in the symbol tree only; the file tree keeps its o prefix."
   ;; otherwise they pass through to evil's digit-argument for motion counts (e.g., 13j).
 
 
-;; ask-user-mcp lives under ~/roaming (Syncthing); load only when present so
-;; a machine without ~/roaming yet doesn't abort all of init.
-(let ((ask-user-dir "~/roaming/projects/MCP servers/ask-user-mcp/emacs"))
-  ;; Guard on the actual files, not just the dir: Syncthing can create an
-  ;; empty `emacs/' folder before the .el files sync, and a bare
-  ;; `file-directory-p' check would then let `load-file' throw and abort
-  ;; the rest of init (taking agent-shell, agent-recall, etc. down with it).
-  (dolist (f '("ask-user.el" "ask-user-popup.el"))
-    (let ((path (expand-file-name f ask-user-dir)))
-      (when (file-exists-p path)
-        (load-file path)))))
+;; The ask-user MCP server (~/src/ask-user-mcp) ships no Emacs Lisp: it
+;; asks through `mr-x/ask' and `mr-x/select-or-input' from
+;; lisp/mr-x-popup.el, loaded with the Org configuration above.
 
   (use-package acp
     :ensure (:host github :repo "xenodium/acp.el"))

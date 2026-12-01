@@ -3,7 +3,6 @@
 
   const overlayId = "mr-x-mermaid-viewer";
   const viewHashPattern = /^#mr-x-mermaid-view=(\d+)$/;
-  const chromeQueryPattern = /(?:^|[?&])mr-x-mermaid-chrome=(app|tab):(\d+)(?:&|$)/;
   let overlay;
   let stage;
   let canvas;
@@ -123,17 +122,12 @@
     return true;
   }
 
-  function requestChrome(mode) {
+  function openPortalView() {
     if (activeIndex === null) return;
-    const route = mode === "app"
-      ? "mr-x-mermaid-chrome=app:"
-      : "mr-x-mermaid-chrome=tab:";
-    const baseUrl = window.location.href.replace(/[?#].*$/, "");
-    // WebKit emits no xwidget event for same-document hash changes.  A
-    // same-file query navigation produces one reliable `load-started' event,
-    // which Emacs uses as the bridge to /usr/bin/open.  setup() removes the
-    // temporary query and reopens this diagram after the refresh.
-    window.location.href = `${baseUrl}?${route}${activeIndex}`;
+    const target = new URL(window.location.href);
+    target.search = "";
+    target.hash = `mr-x-mermaid-view=${activeIndex}`;
+    window.open(target.href, "_blank");
   }
 
   function handleAction(action) {
@@ -147,11 +141,8 @@
       case "fit":
         fitDiagram();
         break;
-      case "chrome-app":
-        requestChrome("app");
-        break;
-      case "chrome-tab":
-        requestChrome("tab");
+      case "portal-view":
+        openPortalView();
         break;
       case "close":
         closeViewer();
@@ -174,8 +165,7 @@
           <button type="button" data-mr-x-action="zoom-out" title="Zoom out">−</button>
           <button type="button" data-mr-x-action="zoom-in" title="Zoom in">+</button>
           <button type="button" data-mr-x-action="fit" title="Fit diagram">Fit</button>
-          <button type="button" data-mr-x-action="chrome-app">Chrome Window</button>
-          <button type="button" data-mr-x-action="chrome-tab">Chrome Tab</button>
+          <button type="button" data-mr-x-action="portal-view" aria-label="Open in new Portal view" title="Open in new Portal view">↗</button>
           <button type="button" data-mr-x-action="close" title="Close (Escape)">Close</button>
         </div>
         <div class="mr-x-mermaid-viewer-stage">
@@ -279,14 +269,6 @@
     window.addEventListener("resize", () => {
       if (!overlay.hidden) fitDiagram();
     });
-
-    const chromeRequest = window.location.search.match(chromeQueryPattern);
-    if (chromeRequest) {
-      pendingExternalIndex = Number(chromeRequest[2]);
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete("mr-x-mermaid-chrome");
-      history.replaceState(null, "", cleanUrl.href);
-    }
 
     const requestedView = window.location.hash.match(viewHashPattern);
     if (requestedView) {
