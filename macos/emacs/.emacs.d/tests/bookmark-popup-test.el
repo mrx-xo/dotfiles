@@ -191,4 +191,45 @@
          (when (buffer-live-p buffer) (kill-buffer buffer)))
        (delete-directory directory t)))))
 
+;; Closest case is `bookmark-popup-file-opens-after-picker-closes'; a command
+;; bookmark is a different outcome (nothing displayed, focus handed back to
+;; the invoking app), so folding it in would blur which contract broke.
+(ert-deftest bookmark-popup-command-runs-without-showing-a-buffer ()
+  "A command bookmark runs its command and reports `ran', touching no window."
+  (bookmark-popup-test--with-gui
+   (let* ((calls 0)
+          (command (lambda () (interactive) (cl-incf calls)))
+          (bookmark-alist
+           `(("Command fixture" (handler . mr-x/bookmark-command-handler)
+              (command . ,command))))
+          (bookmark-save-flag nil)
+          (bookmark-history nil)
+          (before (frame-list))
+          (window (selected-window))
+          (buffer (window-buffer window)))
+     (should
+      (eq 'ran
+          (minibuffer-with-setup-hook
+              (lambda ()
+                (insert "Command fixture")
+                (run-at-time 0 nil #'exit-minibuffer))
+            (mr-x/bookmark-popup))))
+     (should (= calls 1))
+     (should (equal before (frame-list)))
+     (should (eq (window-buffer window) buffer))
+     (should-not (frame-live-p mr-x/bookmark-popup-frame)))))
+
+(ert-deftest bookmark-command-define-is-idempotent ()
+  "Redefining a command bookmark replaces it instead of duplicating it."
+  (let ((bookmark-alist nil)
+        (bookmark-save-flag nil)
+        ;; No file, so the define step cannot load the real bookmarks in.
+        (bookmark-default-file (make-temp-name "/tmp/bookmark-command-test-"))
+        (bookmark-bookmarks-timestamp nil))
+    (mr-x/bookmark-define-command "Fixture command" #'ignore)
+    (mr-x/bookmark-define-command "Fixture command" #'identity)
+    (should (= 1 (length bookmark-alist)))
+    (should (eq #'identity
+                (bookmark-prop-get "Fixture command" 'command)))))
+
 (provide 'bookmark-popup-test)

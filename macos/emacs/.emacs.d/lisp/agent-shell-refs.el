@@ -36,16 +36,25 @@ Always go through the `agent-shell-refs--ref-*' accessors.")
 ;; needs to be auto-detected, a clause in `agent-shell-refs--detect-type'.
 
 (defvar agent-shell-refs-types
-  '((quote . (:label "quote" :nerd-fn nerd-icons-mdicon
-              :nerd-name "nf-md-comment_quote" :fallback "❝"))
-    (file  . (:label "file"  :nerd-fn nerd-icons-mdicon
-              :nerd-name "nf-md-file_code_outline" :fallback "📄"))
-    (image . (:label "image" :nerd-fn nerd-icons-mdicon
-              :nerd-name "nf-md-image_outline" :fallback "🖼"))
-    (text  . (:label "text"  :nerd-fn nerd-icons-mdicon
-              :nerd-name "nf-md-text_box_outline" :fallback "❝")))
+  '((quote  . (:label "quote"  :nerd-fn nerd-icons-mdicon
+               :nerd-name "nf-md-comment_quote" :fallback "❝"))
+    (code   . (:label "code"   :nerd-fn nerd-icons-mdicon
+               :nerd-name "nf-md-code_braces" :fallback "{}"))
+    (file   . (:label "file"   :nerd-fn nerd-icons-mdicon
+               :nerd-name "nf-md-file_outline" :fallback "▯"))
+    (output . (:label "output" :nerd-fn nerd-icons-mdicon
+               :nerd-name "nf-md-console_line" :fallback ">_"))
+    (image  . (:label "image"  :nerd-fn nerd-icons-mdicon
+               :nerd-name "nf-md-image_outline" :fallback "▣"))
+    (text   . (:label "text"   :nerd-fn nerd-icons-mdicon
+               :nerd-name "nf-md-text" :fallback "≡")))
   "Alist of ref TYPE symbol → display spec.
 Order matters: the modeline count groups render in this order.")
+
+(defvar agent-shell-refs-output-modes
+  '(vterm-mode eat-mode term-mode eshell-mode comint-mode compilation-mode)
+  "Major modes whose buffers hold command output.
+A capture from a buffer derived from one of these is an `output' ref.")
 
 (defun agent-shell-refs--ref-type (ref)
   "Type symbol of REF (legacy string refs count as `quote')."
@@ -76,8 +85,15 @@ the `quote' spec for unknown types."
   (cond
    ((derived-mode-p 'agent-shell-mode) 'quote)
    ((derived-mode-p 'image-mode) 'image)
+   ((apply #'derived-mode-p agent-shell-refs-output-modes) 'output)
+   ((derived-mode-p 'prog-mode) 'code)
    ((buffer-file-name) 'file)
    (t 'text)))
+
+(defun agent-shell-refs--buffer-lang ()
+  "Fence language tag for the current buffer, from its major mode."
+  (replace-regexp-in-string "\\(?:-ts\\)?-mode\\'" ""
+                            (symbol-name major-mode)))
 
 ;;; --- Faces ---
 
@@ -124,14 +140,20 @@ which makes `use-region-p' deny a highlighted `V' line."
     (cons (marker-position evil-visual-beginning)
           (marker-position evil-visual-end)))))
 
-(defun agent-shell-refs-capture ()
+(defun agent-shell-refs-capture (&optional shell-buf sel)
   "Capture the current region as a typed reference and pulse it.
 In an `image-mode' buffer no region is needed — the image's file path
-becomes the ref."
+becomes the ref.
+
+The ref is queued on SHELL-BUF, or on the conversation
+`agent-shell-refs--find-shell-buffer' resolves when SHELL-BUF is nil.
+SEL is a (BEG . END) selection taken earlier, for callers that put a
+picker between the selection and the capture and so cannot count on
+the region still being active."
   (interactive)
   (let* ((type (agent-shell-refs--detect-type))
          (image-p (eq type 'image))
-         (sel (agent-shell-refs--selection)))
+         (sel (or sel (agent-shell-refs--selection))))
     (unless (or image-p sel)
       (user-error "No region selected"))
     (let* ((text (if image-p
@@ -143,9 +165,11 @@ becomes the ref."
                       :source (if (buffer-file-name)
                                   (abbreviate-file-name (buffer-file-name))
                                 (buffer-name))
+                      :lang (when (eq type 'code)
+                              (agent-shell-refs--buffer-lang))
                       :line (unless image-p
                               (line-number-at-pos (car sel)))))
-           (shell-buf (agent-shell-refs--find-shell-buffer)))
+           (shell-buf (or shell-buf (agent-shell-refs--find-shell-buffer))))
       (unless shell-buf
         (user-error "No agent-shell buffer found"))
       (with-current-buffer shell-buf
@@ -293,7 +317,7 @@ segment's face would drop it and fall back to the tiny patched glyph.")
 (defun agent-shell-refs--modeline-indicator ()
   "Return modeline string with per-type ref counts, or empty if none.
 One icon+count group per type present, in `agent-shell-refs-types'
-order — e.g. \" ❝2 📄1\"."
+order: quotes, then code, files, output, images, text."
   (if (and (derived-mode-p 'agent-shell-mode)
            agent-shell-refs--list)
       (propertize (concat " "
@@ -393,14 +417,40 @@ preview sits on whatever line you're about to type into."
   "TEXT as a markdown-quoted block."
   (format "> %s" (replace-regexp-in-string "\n" "\n> " text)))
 
+(defun agent-shell-refs--fence-block (text &optional lang)
+  "TEXT as a fenced block tagged LANG.
+The fence is one backtick longer than the longest run inside TEXT, so
+captured markdown cannot close it early."
+  (let ((longest 2) (pos 0))
+    (while (string-match "`+" text pos)
+      (setq longest (max longest (- (match-end 0) (match-beginning 0)))
+            pos (match-end 0)))
+    (let ((fence (make-string (1+ longest) ?`)))
+      (concat fence (or lang "") "\n"
+              (replace-regexp-in-string "\n+\\'" "" text)
+              "\n" fence))))
+
 (defun agent-shell-refs--format-one (ref index)
   "Format a single REF, numbered INDEX, for the send block.
 The \"Ref N\" header is what `[ref N]' markers in the typed message
 refer back to, so the numbering here must match the queue order shown
 in the preview chips."
-  (let ((text (agent-shell-refs--ref-text ref))
-        (source (agent-shell-refs--ref-source ref)))
+  (let* ((text (agent-shell-refs--ref-text ref))
+         (source (agent-shell-refs--ref-source ref))
+         (where (concat source
+                        (if-let* ((line (and (listp ref) (plist-get ref :line))))
+                            (format ":%d" line)
+                          ""))))
     (pcase (agent-shell-refs--ref-type ref)
+      ;; Code and output go in a fence: quote-prefixing every line makes
+      ;; them harder to read and to copy from.
+      ('code (concat (format "Ref %d — code from %s:\n" index where)
+                     (agent-shell-refs--fence-block
+                      text (plist-get ref :lang))))
+      ('output (concat (format "Ref %d — output from %s:\n" index source)
+                       (agent-shell-refs--fence-block text)))
+      ('text (concat (format "Ref %d — text from %s:\n" index source)
+                     (agent-shell-refs--quote-block text)))
       ('image (format "Ref %d — attached image: %s"
                       index (expand-file-name text)))
       ('file (concat (format "Ref %d — from %s%s:\n" index source
@@ -408,7 +458,7 @@ in the preview chips."
                                  (format ":%d" line)
                                ""))
                      (agent-shell-refs--quote-block text)))
-      ;; quote / text / unknown: plain quoted block, as before
+      ;; quote / unknown: plain quoted block, as before
       (_ (concat (format "Ref %d:\n" index)
                  (agent-shell-refs--quote-block text))))))
 
@@ -428,10 +478,12 @@ in the preview chips."
 ;; is literal buffer text — the model must see it — styled by font-lock
 ;; below so it reads as a chip, not markup.
 
-(defun agent-shell-refs-insert-marker (n)
-  "Jump to the shell prompt and insert a reply marker for ref N."
+(defun agent-shell-refs-insert-marker (n &optional shell-buf)
+  "Jump to the shell prompt and insert a reply marker for ref N.
+The prompt is SHELL-BUF's, or that of the conversation
+`agent-shell-refs--find-shell-buffer' resolves when SHELL-BUF is nil."
   (interactive "NReply to ref: ")
-  (let ((buf (agent-shell-refs--find-shell-buffer)))
+  (let ((buf (or shell-buf (agent-shell-refs--find-shell-buffer))))
     (unless buf (user-error "No agent-shell buffer"))
     (let ((count (length (buffer-local-value 'agent-shell-refs--list buf))))
       (when (zerop count)
@@ -567,6 +619,25 @@ dark chip background; the fifth ref wraps back to yellow.")
         (nerd-icons-mdicon "nf-md-comment_quote" :face face)
       (if face (propertize "❝" 'face face) "❝"))))
 
+(defun agent-shell-refs--chip-icon (type &optional hue)
+  "TYPE's icon for a chip or pill, coloured HUE.
+The icon says what kind of ref it is; the hue says which number."
+  (let ((face (and hue (list :foreground hue))))
+    (if (require 'nerd-icons nil t)
+        (agent-shell-refs--type-icon type :face face)
+      (let ((s (copy-sequence (agent-shell-refs--type-icon type))))
+        (if face (propertize s 'face face) s)))))
+
+(defun agent-shell-refs--sent-type (chunk)
+  "Ref type of CHUNK, one ref's text in a sent block, from its header."
+  (cond
+   ((string-match-p "\\`Ref [0-9]+ — attached image: " chunk) 'image)
+   ((string-match-p "\\`Ref [0-9]+ — code from " chunk) 'code)
+   ((string-match-p "\\`Ref [0-9]+ — output from " chunk) 'output)
+   ((string-match-p "\\`Ref [0-9]+ — text from " chunk) 'text)
+   ((string-match-p "\\`Ref [0-9]+ — from " chunk) 'file)
+   (t 'quote)))
+
 (defun agent-shell-refs--hue-string (s hue)
   "Colour pill string S with HUE ahead of the pill face, return S."
   (when hue
@@ -585,8 +656,9 @@ font-lock-driven redisplay would drop their styling."
         (setq pos next))))
   s)
 
-(defun agent-shell-refs--pill (ref ov)
+(defun agent-shell-refs--pill (ref ov &optional type)
   "Pill string for REF toggling the visibility of overlay OV.
+TYPE picks the icon and defaults to `quote'.
 Lives in an overlay `before-string', so only mouse-1 can reach it."
   (let* ((map (make-sparse-keymap))
          (cmd (lambda ()
@@ -602,7 +674,7 @@ Lives in an overlay `before-string', so only mouse-1 can reach it."
     (let* ((hue (and (string-match "\\`\\([0-9]+\\) · " ref)
                      (agent-shell-refs--hue
                       (string-to-number (match-string 1 ref)))))
-           (s (concat " " (agent-shell-refs--pill-icon hue) " "
+           (s (concat " " (agent-shell-refs--chip-icon (or type 'quote) hue) " "
                       (agent-shell-refs--truncate
                        ref agent-shell-refs-pill-snippet-length)
                       " ▸ ")))
@@ -623,7 +695,8 @@ before and after send; carries no keymap since there's nothing to
 toggle until it's been sent.  INDEX is the number `[ref N]' markers
 and `agent-shell-refs-insert-marker' address."
   (let* ((hue (agent-shell-refs--hue index))
-         (s (concat " " (agent-shell-refs--pill-icon hue)
+         (s (concat " " (agent-shell-refs--chip-icon
+                         (agent-shell-refs--ref-type ref) hue)
                     (format " %d · " index)
                     (agent-shell-refs--truncate
                      (agent-shell-refs--ref-text ref)
@@ -671,11 +744,19 @@ the `face' property on input regions."
                             (overlay-put ov 'evaporate t)
                             ov))
                   (pos body-beg)
-                  (pills nil))
+                  (pills nil)
+                  ;; Numbered blocks split at the next "Ref N" header,
+                  ;; so a blank line inside fenced code stays in its
+                  ;; ref.  Legacy unnumbered blocks split at any blank.
+                  (boundary (if (save-excursion
+                                  (goto-char body-beg)
+                                  (looking-at-p "Ref [0-9]+\\(?: — \\|:\\)"))
+                                "\n\n\\(?:Ref [0-9]+\\(?: — \\|:\\)\\)"
+                              "\n\n")))
               (while (< pos body-end)
                 (let* ((chunk-end (or (save-excursion
                                         (goto-char pos)
-                                        (when (search-forward "\n\n" body-end t)
+                                        (when (re-search-forward boundary body-end t)
                                           (match-beginning 0)))
                                       ;; last chunk runs to the newline
                                       ;; before the closing tag
@@ -687,13 +768,24 @@ the `face' property on input regions."
                        ;; "Ref 1:" / "Ref 1 — " send headers become a
                        ;; "1 · " prefix in the pill, matching the queued
                        ;; chips; legacy unnumbered blocks pass through
+                       (chunk (buffer-substring-no-properties pos chunk-end))
                        (ref (replace-regexp-in-string
                              "\\`Ref \\([0-9]+\\)\\(?: — \\|:[ \n]*\\)" "\\1 · "
+                             ;; quote prefixes and fence lines are send
+                             ;; markup, not part of the snippet
+                             ;; the type icon already says where a ref
+                             ;; came from, so its "from PATH:" header
+                             ;; line yields to the snippet, as on the
+                             ;; queued chip
                              (replace-regexp-in-string
-                              "^> ?" ""
-                              (buffer-substring-no-properties pos chunk-end)))))
+                              "\\`\\(Ref [0-9]+\\) — \\(?:[a-z]+ \\)?from [^\n]*\n"
+                              "\\1:\n"
+                              (replace-regexp-in-string
+                               "^\\(?:> ?\\|```+.*$\\)" "" chunk)))))
                   (overlay-put ov 'face 'agent-shell-refs-sent-block-face)
-                  (push (agent-shell-refs--pill ref ov) pills)
+                  (push (agent-shell-refs--pill
+                         ref ov (agent-shell-refs--sent-type chunk))
+                        pills)
                   ;; keep the separator blank line hidden
                   (when (< rend (min (+ chunk-end 2) block-end))
                     (hide rend (min (+ chunk-end 2) block-end)))

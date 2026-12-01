@@ -17,8 +17,11 @@
 ;;    "due": null | "YYYY-MM-DD" | ISO-8601 timestamp (add, change)}
 ;;
 ;; The answer is the heading's ID, or nil when the edit was not made (not
-;; enabled here, a malformed edit, no heading with that ID).  Nothing in
-;; this file prompts: a question would land on a frame nobody is looking at.
+;; enabled here, a malformed edit, no heading with that ID).  Applying an
+;; edit never prompts: a question would land on a frame nobody is looking at.
+;;
+;; `arca-task-add' and `arca-task-add-undated' are the same add made by hand,
+;; from the keyboard, on any machine.
 
 ;;; Code:
 
@@ -190,6 +193,46 @@ Return the heading's ID, or nil when nothing was done."
                     (json-parse-buffer :object-type 'alist :null-object :null))
                 (error nil))))
     (and (listp edit) edit (arca-task-apply edit))))
+
+;; Adding by hand.  The one place this file asks anything: the person is at
+;; the keyboard and called the command.
+
+(defvar org-time-was-given)
+(defvar org-end-time-was-given)
+
+(defun arca-task--read-due ()
+  "Ask for a day with Org's date prompt.  Return it as `arca-task-apply' reads it."
+  (let* ((org-time-was-given nil) (org-end-time-was-given nil)
+         (answer (org-read-date nil nil nil "Due: ")))
+    ;; "YYYY-MM-DD", or "YYYY-MM-DD HH:MM" when a time was typed.
+    (string-replace " " "T" answer)))
+
+(defun arca-task--add (title due)
+  "Add a task named TITLE, due DUE or never, on whichever machine this is."
+  (let* ((arca-task-enabled-function #'always)
+         (id (arca-task-apply `((op . "add") (title . ,title) (due . ,(or due :null))))))
+    (unless id (user-error "Task not added: %S" title))
+    (message "Task added: %s%s" (string-join (split-string title) " ")
+             (if due (concat "  <" (arca-task--timestamp due) ">") ""))
+    id))
+
+(defun arca-task--read-title ()
+  (let ((title (read-string "Task: ")))
+    (when (string-blank-p title) (user-error "No task name"))
+    title))
+
+;;;###autoload
+(defun arca-task-add (title due)
+  "Add a task named TITLE to `arca-task-file', due DUE.
+Asks for the name, then for the day with Org's date prompt."
+  (interactive (let ((title (arca-task--read-title))) (list title (arca-task--read-due))))
+  (arca-task--add title due))
+
+;;;###autoload
+(defun arca-task-add-undated (title)
+  "Add a task named TITLE to `arca-task-file', with no day."
+  (interactive (list (arca-task--read-title)))
+  (arca-task--add title nil))
 
 (provide 'arca-task)
 ;;; arca-task.el ends here

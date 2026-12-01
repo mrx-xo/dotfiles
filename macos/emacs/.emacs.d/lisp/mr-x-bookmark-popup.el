@@ -47,13 +47,40 @@ Preserve dedicated panes; split locally if no ordinary window is free."
     (set-window-buffer window buffer)
     window))
 
+;;; Command bookmarks: the picker as a launcher for any interactive command.
+
+(defun mr-x/bookmark-command-handler (bookmark)
+  "Run BOOKMARK's `command' property interactively.
+Displays nothing, so `bookmark-jump' leaves the windows as they were."
+  (let ((command (bookmark-prop-get bookmark 'command)))
+    (unless (commandp command)
+      (user-error "Bookmark %s has no runnable command" (bookmark-name-from-full-record
+                                                         (bookmark-get-bookmark bookmark))))
+    (call-interactively command)))
+
+(defun mr-x/bookmark-command-p (bookmark)
+  "Non-nil when BOOKMARK (a name or record) is a command bookmark."
+  (eq (bookmark-get-handler bookmark) #'mr-x/bookmark-command-handler))
+
+(defun mr-x/bookmark-define-command (name command)
+  "Make bookmark NAME run COMMAND, replacing any bookmark of that name."
+  (bookmark-maybe-load-default-file)
+  (let ((record (list name (cons 'handler #'mr-x/bookmark-command-handler)
+                      (cons 'command command))))
+    ;; Defined at every startup: leave the saved file alone when unchanged.
+    (unless (equal (assoc name bookmark-alist) record)
+      (setq bookmark-alist (seq-remove (lambda (b) (equal (car b) name)) bookmark-alist))
+      (push record bookmark-alist)
+      (setq bookmark-alist-modification-count (1+ bookmark-alist-modification-count)))))
+
 (defun mr-x/bookmark-popup (&optional workarea)
   "Pick a live bookmark in a floating frame, then close that frame.
 Optional WORKAREA is (X Y WIDTH HEIGHT) in screen pixels, supplied by
 Hammerspoon for the invoking screen.  Use normal bookmark handlers so
 URLs, files, and directories retain their existing behavior.  The picker
 and its destinations stay on the Mac, never a terminal or Calliope frame.
-Return `opened' or `cancelled' for the external launcher."
+Return `opened', `ran' (a command bookmark ran without raising Emacs) or
+`cancelled' for the external launcher."
   (interactive)
   (when (or (frame-live-p mr-x/bookmark-popup-frame)
             (active-minibuffer-window))
@@ -120,8 +147,15 @@ Return `opened' or `cancelled' for the external launcher."
               (delete-frame popup t)))
           (setq mr-x/bookmark-popup-frame nil))
       (quit (setq choice nil)))
-    (if (or (null choice) (string-empty-p choice))
-        'cancelled
+    (cond
+     ((or (null choice) (string-empty-p choice)) 'cancelled)
+     ;; A command acts on the world, not on Emacs windows: run it without
+     ;; raising Emacs so Hammerspoon hands focus back to the invoking app.
+     ((mr-x/bookmark-command-p choice)
+      (bookmark-handle-bookmark choice)
+      (bookmark-update-last-modified choice)
+      'ran)
+     (t
       (unless (mr-x/bookmark-popup--local-frame-p origin)
         (setq origin (mr-x/bookmark-popup--local-frame)))
       (select-frame-set-input-focus origin)
@@ -131,7 +165,7 @@ Return `opened' or `cancelled' for the external launcher."
              (list (list (lambda (buffer _alist)
                            (mr-x/bookmark-popup--display-buffer buffer origin))))))
         (bookmark-jump choice))
-      'opened)))
+      'opened))))
 
 (provide 'mr-x-bookmark-popup)
 ;;; mr-x-bookmark-popup.el ends here

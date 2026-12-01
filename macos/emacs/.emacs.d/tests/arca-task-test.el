@@ -125,6 +125,34 @@ Binds `removed' to the IDs handed to `arca-task-removed-function'."
     (should (arca-task-apply '((op . "done") (uid . "AB-12"))))
     (should (string-match-p "^\\* TODO Typed by hand$" (arca-task-test--text)))))
 
+(ert-deftest arca-task-test-add-by-hand-asks-name-then-day-and-needs-no-enabling ()
+  (arca-task-test--with-file
+    (let ((arca-task-enabled-function #'ignore) (asked nil))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (push 'name asked) "  Water   the plants "))
+                ((symbol-function 'org-read-date)
+                 (lambda (&rest _) (push 'day asked) "2026-12-03")))
+        (call-interactively #'arca-task-add))
+      (should (equal asked '(day name)))
+      (should (string-match-p "\\* TODO Water the plants\nDEADLINE: <2026-12-03 Thu>\n:PROPERTIES:"
+                              (arca-task-test--text)))
+      ;; A time typed at the date prompt comes back after a space.
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Timed by hand"))
+                ((symbol-function 'org-read-date) (lambda (&rest _) "2026-12-03 15:00")))
+        (call-interactively #'arca-task-add))
+      (should (string-match-p "\\* TODO Timed by hand\nDEADLINE: <2026-12-03 Thu 15:00>" (arca-task-test--text)))
+      ;; No day at all, and no question about one.
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Someday thing"))
+                ((symbol-function 'org-read-date) (lambda (&rest _) (error "asked for a day"))))
+        (call-interactively #'arca-task-add-undated))
+      (should (string-match-p "\\* TODO Someday thing\n:PROPERTIES:" (arca-task-test--text)))
+      ;; An empty name adds nothing and never reaches the date prompt.
+      (let ((before (arca-task-test--text)))
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "   "))
+                  ((symbol-function 'org-read-date) (lambda (&rest _) (error "asked for a day"))))
+          (should-error (call-interactively #'arca-task-add) :type 'user-error))
+        (should (equal before (arca-task-test--text)))))))
+
 (ert-deftest arca-task-test-apply-file-reads-json ()
   (arca-task-test--with-file
     (let ((json (make-temp-file "arca-task-edit" nil ".json" "{\"op\": \"change\", \"uid\": \"AB-12\", \"title\": \"From JSON\", \"due\": null}")))

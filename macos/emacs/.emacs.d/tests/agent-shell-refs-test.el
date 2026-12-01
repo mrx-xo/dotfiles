@@ -185,5 +185,120 @@ is buffer-locally nil, the state a stray `(only . nil)' leaves behind."
       (should-not (use-region-p))
       (should (equal (cons bol nbol) (agent-shell-refs--selection))))))
 
+(ert-deftest agent-shell-refs-capture-queues-on-the-given-shell-buffer ()
+  "A SHELL-BUF argument wins over the conversation the source refers to,
+and an earlier SEL is used when the region is no longer active."
+  (let ((picked (generate-new-buffer " *refs-picked*"))
+        (default (generate-new-buffer " *refs-default*")))
+    (unwind-protect
+        (with-temp-buffer
+          (insert "alpha\nbravo\ncharlie\n")
+          (cl-letf (((symbol-function 'agent-shell-refs--find-shell-buffer)
+                     (lambda () default))
+                    ((symbol-function 'agent-shell-refs--update-input-preview)
+                     #'ignore))
+            (should-not (use-region-p))
+            (agent-shell-refs-capture picked (cons 7 12)))
+          (let ((refs (buffer-local-value 'agent-shell-refs--list picked)))
+            (should (= 1 (length refs)))
+            (should (equal "bravo" (plist-get (car refs) :text)))
+            (should (= 2 (plist-get (car refs) :line))))
+          (should-not (buffer-local-value 'agent-shell-refs--list default)))
+      (kill-buffer picked)
+      (kill-buffer default))))
+
+(ert-deftest agent-shell-refs-insert-marker-targets-the-given-shell-buffer ()
+  "A SHELL-BUF argument puts the marker in that conversation's prompt."
+  (let ((picked (generate-new-buffer " *refs-picked*")))
+    (unwind-protect
+        (with-temp-buffer
+          (with-current-buffer picked
+            (setq-local comint-prompt-regexp "^> ")
+            (setq-local agent-shell-refs--list
+                        '((:type quote :text "What it does not do")))
+            (insert "> "))
+          (cl-letf (((symbol-function 'agent-shell-refs--find-shell-buffer)
+                     (lambda () (current-buffer))))
+            (save-window-excursion
+              (agent-shell-refs-insert-marker 1 picked)))
+          (should (equal "" (buffer-string)))
+          (should (equal "> \n[ref 1]:\n\n"
+                         (with-current-buffer picked (buffer-string)))))
+      (kill-buffer picked))))
+
+(ert-deftest agent-shell-refs-detect-type-tells-code-output-file-text-apart ()
+  "Code is `prog-mode', output is a terminal-ish mode, file is the rest
+of what visits a file, text is everything else."
+  (with-temp-buffer
+    (should (eq 'text (agent-shell-refs--detect-type)))
+    (setq buffer-file-name "/tmp/refs-test-notes.txt")
+    (should (eq 'file (agent-shell-refs--detect-type)))
+    (setq major-mode 'emacs-lisp-mode)
+    (should (eq 'code (agent-shell-refs--detect-type)))
+    (should (equal "emacs-lisp" (agent-shell-refs--buffer-lang)))
+    (setq major-mode 'compilation-mode)
+    (should (eq 'output (agent-shell-refs--detect-type)))
+    (setq buffer-file-name nil)
+    (set-buffer-modified-p nil)))
+
+(ert-deftest agent-shell-refs-code-and-output-send-fenced ()
+  "Code sends in a fence tagged with its language and path:line; output
+in a bare fence; a backtick run in the text lengthens the fence."
+  (should (equal (concat "Ref 1 — code from ~/a.el:12:\n"
+                         "```emacs-lisp\n(foo)\n\n(bar)\n```")
+                 (agent-shell-refs--format-one
+                  '(:type code :text "(foo)\n\n(bar)\n" :source "~/a.el"
+                    :line 12 :lang "emacs-lisp")
+                  1)))
+  (should (equal "Ref 2 — output from *vterm*:\n```\n$ ls\n```"
+                 (agent-shell-refs--format-one
+                  '(:type output :text "$ ls" :source "*vterm*" :line 3) 2)))
+  (should (equal "Ref 3 — text from *scratch*:\n> hi"
+                 (agent-shell-refs--format-one
+                  '(:type text :text "hi" :source "*scratch*") 3)))
+  (should (string-prefix-p
+           "````\n"
+           (agent-shell-refs--fence-block "a\n```\nb"))))
+
+(ert-deftest agent-shell-refs-sent-block-keeps-blank-lines-inside-a-ref ()
+  "A blank line inside fenced code does not split the ref into two pills,
+and each pill takes its icon from the ref's type."
+  (with-temp-buffer
+    (insert (agent-shell-refs--format-for-send
+             ;; newest first, as `agent-shell-refs--list' holds them
+             '((:type quote :text "said so")
+               (:type code :text "(foo)\n\n(bar)" :source "~/a.el"
+                :line 1 :lang "emacs-lisp")))
+            "why?")
+    (let ((raw (buffer-string)))
+      (should (agent-shell-refs--pillify-block-at (point-min)))
+      (should (equal raw (buffer-string)))
+      (let* ((row (overlay-get
+                   (seq-find (lambda (ov) (overlay-get ov 'display))
+                             (overlays-at (point-min)))
+                   'display))
+             (pills 0) (pos 0))
+        (while (setq pos (text-property-any pos (length row)
+                                            'agent-shell-refs-pill t row))
+          (setq pills (1+ pills)
+                pos (or (next-single-property-change
+                         pos 'agent-shell-refs-pill row)
+                        (length row))))
+        (should (= 2 pills))
+        (should (string-match-p "1 · (foo) (bar) ▸" row))
+        (should-not (string-match-p "```" row))
+        (should (string-match-p
+                 (regexp-quote (substring-no-properties
+                                (agent-shell-refs--type-icon 'code)))
+                 row))))))
+
+(ert-deftest agent-shell-refs-sent-type-reads-the-header ()
+  (should (eq 'code (agent-shell-refs--sent-type "Ref 1 — code from a.el:1:\n```")))
+  (should (eq 'output (agent-shell-refs--sent-type "Ref 1 — output from *vterm*:\n```")))
+  (should (eq 'file (agent-shell-refs--sent-type "Ref 1 — from ~/n.org:4:\n> x")))
+  (should (eq 'text (agent-shell-refs--sent-type "Ref 1 — text from *scratch*:\n> x")))
+  (should (eq 'image (agent-shell-refs--sent-type "Ref 1 — attached image: /a.png")))
+  (should (eq 'quote (agent-shell-refs--sent-type "Ref 1:\n> x"))))
+
 (provide 'agent-shell-refs-test)
 ;;; agent-shell-refs-test.el ends here

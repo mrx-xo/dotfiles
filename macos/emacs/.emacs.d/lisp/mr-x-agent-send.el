@@ -25,6 +25,7 @@
 ;;; Code:
 
 (require 'major-pane)
+(require 'seq)
 
 (declare-function agent-shell-insert "agent-shell")
 (declare-function agent-shell-cwd "agent-shell")
@@ -36,6 +37,7 @@
 (declare-function agent-shell--project-files "agent-shell")
 (declare-function agent-shell--capture-screenshot "agent-shell")
 (declare-function agent-shell--dot-subdir "agent-shell")
+(declare-function agent-shell--save-clipboard-image "agent-shell")
 (declare-function shell-maker-busy "shell-maker")
 
 (defun mr-x/agent-send--insert (buf text)
@@ -116,6 +118,137 @@ Sends directly to the active conversation without a picker."
                            :destination-dir screenshots-dir)))
     (mr-x/agent-send--insert
      buf (agent-shell--get-files-context :files (list screenshot-path)))))
+
+;;; Screenshot of one named screen (SPC c s 1-5)
+
+(defcustom mr-x/agent-send-screens
+  '((?1 "TIBER"   "37D8832A-2D66-02CA-B9F7-8F30A301B230")
+    (?2 "LUPA"    "05184272-2EE1-4B51-9DF5-9F7E1B60D44B")
+    (?3 "ROMULUS" "8C207E30-FF6D-4624-A998-F6D7962597F6")
+    (?4 "REMUS"   "0CDDE5CC-F566-4B56-85FD-48B8EA229946")
+    (?5 "NYX"     nil))
+  "Screens bound under SPC c s, as (KEY NAME UUID).
+Keys follow yabai's display numbers when every screen is attached
+(TIBER 1, LUPA 2, ROMULUS 3, REMUS 4), and stay fixed when one is
+missing, unlike yabai's indices.  UUIDs match
+macos/scripts/monitor-mode.sh.  LUPA's UUID changes when it is
+replugged into another dock port, and NYX (the Sidecar iPad) has
+none recorded, so a display matching no UUID is LUPA when it is
+portrait and NYX otherwise."
+  :type '(repeat (list character string (choice string (const nil))))
+  :group 'agent-shell)
+
+(defun mr-x/agent-send--resolve-screens (displays)
+  "Map screen names to frames from DISPLAYS, yabai's parsed display list.
+Return an alist of (NAME . FRAME) for the attached screens, where
+FRAME is yabai's frame plist with :x :y :w :h."
+  (let ((known (delq nil (mapcar #'caddr mr-x/agent-send-screens)))
+        result leftovers)
+    (dolist (d displays)
+      (let* ((uuid (plist-get d :uuid))
+             (entry (seq-find (lambda (s) (equal (caddr s) uuid))
+                              mr-x/agent-send-screens)))
+        (if entry
+            (push (cons (cadr entry) (plist-get d :frame)) result)
+          (unless (member uuid known) (push d leftovers)))))
+    (dolist (d (nreverse leftovers))
+      (let* ((frame (plist-get d :frame))
+             (name (if (> (plist-get frame :h) (plist-get frame :w))
+                       "LUPA" "NYX")))
+        (unless (assoc name result)
+          (push (cons name frame) result))))
+    (nreverse result)))
+
+(defun mr-x/agent-send--attached-screens ()
+  "Return (NAME . FRAME) for each screen attached right now, via yabai."
+  (with-temp-buffer
+    (unless (zerop (call-process "yabai" nil t nil "-m" "query" "--displays"))
+      (user-error "yabai query failed: %s" (string-trim (buffer-string))))
+    (goto-char (point-min))
+    (mr-x/agent-send--resolve-screens
+     (json-parse-buffer :object-type 'plist :array-type 'list))))
+
+(defun mr-x/agent-send--capture-screen (name frame dir)
+  "Screenshot screen NAME, whose global FRAME is a yabai plist, into DIR.
+Return the PNG's path."
+  (make-directory dir t)
+  (let ((path (expand-file-name
+               (format "screenshot-%s-%s.png" (downcase name)
+                       (format-time-string "%Y%m%d-%H%M%S"))
+               dir))
+        (rect (mapconcat (lambda (k) (format "%d" (round (plist-get frame k))))
+                         '(:x :y :w :h) ",")))
+    (message nil)
+    (redisplay t)                       ; keep the prompt out of the shot
+    (unless (and (zerop (call-process "screencapture" nil nil nil
+                                      "-x" "-R" rect path))
+                 (file-exists-p path)
+                 (> (file-attribute-size (file-attributes path)) 0))
+      (user-error "screencapture failed for %s" name))
+    path))
+
+;;; Shared plumbing for the SPC c s map
+
+(defun mr-x/agent-send--target ()
+  "Return the active pane conversation, or signal."
+  (or (major-pane--find-buffer) (user-error "No agent-shell buffer")))
+
+(defun mr-x/agent-send--screenshots-dir (buf)
+  "Return BUF's screenshots directory."
+  (with-current-buffer buf (agent-shell--dot-subdir "screenshots")))
+
+(defun mr-x/agent-send--image (buf path)
+  "Attach image PATH to conversation BUF."
+  (mr-x/agent-send--insert
+   buf (agent-shell--get-files-context :files (list path))))
+
+(defun mr-x/agent-send-screen (key)
+  "Screenshot the screen bound to KEY in `mr-x/agent-send-screens'.
+Send it to the active pane conversation."
+  (let* ((buf (mr-x/agent-send--target))
+         (name (or (cadr (assq key mr-x/agent-send-screens))
+                   (user-error "No screen on key %c" key)))
+         (frame (or (cdr (assoc name (mr-x/agent-send--attached-screens)))
+                    (user-error "%s is not attached to this Mac" name))))
+    (mr-x/agent-send--image
+     buf (mr-x/agent-send--capture-screen
+          name frame (mr-x/agent-send--screenshots-dir buf)))
+    (message "Sent %s screenshot" name)))
+
+;; SPC c s 1..5: one named command per key, so which-key and the
+;; leader tests see real symbols.
+(dolist (s mr-x/agent-send-screens)
+  (let ((key (car s)) (name (cadr s)))
+    (defalias (intern (format "mr-x/agent-send-screen-%c" key))
+      (lambda () (interactive) (mr-x/agent-send-screen key))
+      (format "Screenshot %s (screen %c) into the active chat." name key))))
+
+;;;###autoload
+(defun mr-x/agent-send-window-screenshot ()
+  "Click a window to screenshot it into the active chat."
+  (interactive)
+  (let* ((buf (mr-x/agent-send--target))
+         (dir (mr-x/agent-send--screenshots-dir buf))
+         (path (expand-file-name
+                (format "screenshot-window-%s.png"
+                        (format-time-string "%Y%m%d-%H%M%S"))
+                dir)))
+    (make-directory dir t)
+    (call-process "screencapture" nil nil nil "-x" "-i" "-W" path)
+    ;; Escape cancels: screencapture exits 0 and writes nothing.
+    (unless (file-exists-p path) (user-error "Window screenshot cancelled"))
+    (mr-x/agent-send--image buf path)))
+
+;;;###autoload
+(defun mr-x/agent-send-clipboard-image ()
+  "Send the image on the clipboard to the active chat."
+  (interactive)
+  (let* ((buf (mr-x/agent-send--target))
+         (path (agent-shell--save-clipboard-image
+                :destination-dir (mr-x/agent-send--screenshots-dir buf))))
+    (unless (and path (file-exists-p path))
+      (user-error "No image on the clipboard"))
+    (mr-x/agent-send--image buf path)))
 
 ;; Old names from when these lived in major-pane.el.
 (define-obsolete-function-alias 'major-pane-send-region
