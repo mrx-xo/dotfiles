@@ -205,7 +205,12 @@
                       ((symbol-function 'posframe-workable-p) (lambda () t)))
               (mr-x/quick-ask--display-response buf))
             (should (eq (car shown) (diff-haven-session-new-buffer s)))
-            (should (integer-or-marker-p (plist-get (cadr shown) :position))))
+            (should (integer-or-marker-p (plist-get (cadr shown) :position)))
+            ;; Placement still goes through the one poshandler, and the
+            ;; border carries the accent colour.
+            (should (eq (plist-get (cadr shown) :poshandler) #'mr-x/quick-ask--poshandler))
+            (should (equal (plist-get (cadr shown) :border-color)
+                           (face-background 'mr-x/quick-ask-accent nil t))))
         (when (buffer-live-p buf) (kill-buffer buf))
         (kill-buffer " *quick-ask-other*")))))
 
@@ -320,6 +325,164 @@
               (should (eq mr-x/quick-ask--shell-buffer c)))))
       (maphash (lambda (_ b) (when (buffer-live-p b) (kill-buffer b))) mr-x/quick-ask--sessions)
       (delete-directory repo t) (delete-directory other t))))
+
+;; Placement over a review.  Closest existing cases:
+;; `quick-ask-posframe-is-anchored-in-the-source-window' and
+;; `quick-ask-popup-grows-to-its-content' (extended above/unchanged) assert only
+;; a frame position and cannot show what was weighed, so the scoring has its own
+;; cases on hand-built row facts.
+(defun quick-ask-test--facts (rows &rest overrides)
+  "A vector of ROWS facts, all (filler . 0), with OVERRIDES: (FROM TO CLASS COLUMNS) ..."
+  (let ((v (make-vector rows (cons 'filler 0))))
+    (dolist (o overrides)
+      (cl-loop for i from (nth 0 o) to (nth 1 o)
+               do (aset v i (cons (nth 2 o) (nth 3 o)))))
+    v))
+
+(defun quick-ask-test--covers (place width height pane-left pane-top rows)
+  "Non-nil when a WIDTH by HEIGHT box at PLACE covers a pane's ROWS (FROM . TO) columns of PANE-LEFT's 40."
+  (and (< (car place) (+ pane-left 40)) (> (+ (car place) width) pane-left)
+       (<= (- (cdr place) pane-top) (cdr rows))
+       (>= (+ (- (cdr place) pane-top) height -1) (car rows))))
+
+(ert-deftest quick-ask-cell-cost-weighs-context-and-changed-text ()
+  (let ((facts (vector '(context . 10) '(changed . 10) '(filler . 0) '(past-end . 0))))
+    (should (= (mr-x/quick-ask--cell-cost facts 0 2 5) 4))
+    (should (= (mr-x/quick-ask--cell-cost facts 1 2 5) 16))
+    ;; Only the columns that hold text count.
+    (should (= (mr-x/quick-ask--cell-cost facts 0 8 20) 2))
+    (should (= (mr-x/quick-ask--cell-cost facts 1 10 20) 0))
+    (should (= (mr-x/quick-ask--cell-cost facts 2 0 20) 0))
+    (should (= (mr-x/quick-ask--cell-cost facts 3 0 20) 0))
+    (should (= (mr-x/quick-ask--cell-cost facts 9 0 20) 0))))
+
+(ert-deftest quick-ask-best-place-never-covers-the-selection ()
+  ;; Every cell is free, so only the rule keeps the box off the selection.
+  (let ((panes (list (list 0 0 (quick-ask-test--facts 20) 40) (list 40 0 (quick-ask-test--facts 20) 40))))
+    (dolist (top '(0 3 8 12 15))
+      (dolist (anchor '(0 10 30 45))
+        (let* ((bottom (+ top 3))
+               (place (mr-x/quick-ask--best-place panes 20 5 (list 0 top bottom) anchor)))
+          (when place
+            (should-not (quick-ask-test--covers place 20 5 0 0 (cons top bottom)))))))))
+
+(ert-deftest quick-ask-best-place-prefers-filler-beside-the-selection-to-changed-rows-below ()
+  (let* ((left (quick-ask-test--facts 20 '(0 5 context 30) '(6 19 changed 38)))
+         (right (quick-ask-test--facts 20 '(0 9 filler 0) '(10 19 changed 38)))
+         (place (mr-x/quick-ask--best-place (list (list 0 0 left 40) (list 40 0 right 40))
+                                            20 5 (list 0 2 3) 0)))
+    (should (>= (car place) 40))
+    (should (<= (+ (cdr place) 5) 10))))
+
+(ert-deftest quick-ask-best-place-takes-the-opposite-pane-of-an-added-file ()
+  (let* ((old (quick-ask-test--facts 20))
+         (new (quick-ask-test--facts 20 '(0 19 changed 38)))
+         (place (mr-x/quick-ask--best-place (list (list 0 0 old 40) (list 40 0 new 40))
+                                            20 5 (list 1 4 5) 45)))
+    (should (<= (+ (car place) 20) 40))))
+
+(ert-deftest quick-ask-best-place-uses-a-margin-wide-enough-for-the-box ()
+  ;; Text fills 10 of 40 columns; flush right the box covers none of it.
+  (let* ((facts (quick-ask-test--facts 20 '(0 19 context 10)))
+         (place (mr-x/quick-ask--best-place (list (list 0 0 facts 40) (list 40 0 facts 40))
+                                            20 5 (list 0 3 4) 0)))
+    (should (equal place '(20 . 5)))))
+
+(ert-deftest quick-ask-best-place-is-directly-below-when-everything-is-equal ()
+  (let* ((facts (quick-ask-test--facts 20))
+         (place (mr-x/quick-ask--best-place (list (list 0 0 facts 40) (list 40 0 facts 40))
+                                            20 5 (list 0 5 6) 3)))
+    (should (equal place '(3 . 7)))))
+
+(ert-deftest quick-ask-best-place-prefers-context-to-changed-when-nothing-is-blank ()
+  (let* ((facts (quick-ask-test--facts 20 '(0 5 context 40) '(6 10 changed 40) '(11 19 context 40)))
+         (place (mr-x/quick-ask--best-place (list (list 0 0 facts 40) (list 40 0 (copy-sequence (quick-ask-test--facts 20 '(0 19 changed 40))) 40))
+                                            20 5 (list 0 4 5) 0)))
+    (should (equal place '(0 . 11)))))
+
+(ert-deftest quick-ask-best-place-is-nil-for-a-box-taller-than-every-candidate ()
+  (let ((facts (quick-ask-test--facts 20)))
+    (should-not (mr-x/quick-ask--best-place (list (list 0 0 facts 40) (list 40 0 facts 40))
+                                            20 25 (list 0 3 4) 0))))
+
+(defmacro quick-ask-test--with-review-geometry (geometry &rest body)
+  "Run BODY with `mr-x/quick-ask--review-geometry' giving GEOMETRY and 60 frame rows."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'mr-x/quick-ask--review-geometry) (lambda (_buf) ,geometry))
+             ((symbol-function 'frame-height) (lambda (&rest _) 60))
+             ((symbol-function 'frame-pixel-width) (lambda (&rest _) 4000)))
+     ,@body))
+
+(ert-deftest quick-ask-review-place-reserves-lines-while-the-box-is-short ()
+  (let ((facts (quick-ask-test--facts 40)) heights)
+    (quick-ask-test--with-review-geometry
+        (list :panes (list (list 0 0 facts 40)) :selection (list 0 3 4)
+              :yoff 0 :cw 1 :ch 1 :frame (selected-frame))
+      (cl-letf (((symbol-function 'mr-x/quick-ask--best-place)
+                 (lambda (_panes _width height &rest _) (push height heights) '(0 . 5))))
+        (with-temp-buffer
+          (mr-x/quick-ask--review-place (current-buffer) 40 3 0)
+          (mr-x/quick-ask--review-place (current-buffer) 40 30 0))))
+    ;; Pixels are rows here (ch 1), plus the 4 for the border: short -> the
+    ;; reserve, tall -> its own height.
+    (should (equal (nreverse heights) (list mr-x/quick-ask-reserve-lines 34)))))
+
+(ert-deftest quick-ask-review-place-keeps-its-place-while-waiting-streaming-or-typing ()
+  (let ((facts (quick-ask-test--facts 40)) (calls 0))
+    (quick-ask-test--with-review-geometry
+        (list :panes (list (list 0 0 facts 40)) :selection (list 0 3 4)
+              :yoff 0 :cw 1 :ch 1 :frame (selected-frame))
+      (cl-letf (((symbol-function 'mr-x/quick-ask--best-place)
+                 (lambda (&rest _) (cl-incf calls) (cons calls 20))))
+        (with-temp-buffer
+          (setq-local mr-x/quick-ask--phase 'response)
+          (let ((first (mr-x/quick-ask--review-place (current-buffer) 40 3 0)))
+            (setq mr-x/quick-ask--place first)
+            ;; Empty input line: the box is placed again.
+            (should-not (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
+            (should (= calls 2))
+            (setq mr-x/quick-ask--phase 'waiting)
+            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
+            (setq mr-x/quick-ask--phase 'response
+                  mr-x/quick-ask--awaiting (cons "q" 1))
+            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
+            (setq mr-x/quick-ask--awaiting nil
+                  mr-x/quick-ask--typed "half a follow-up")
+            (should (equal (mr-x/quick-ask--review-place (current-buffer) 40 3 0) first))
+            (should (= calls 2))))))))
+
+(ert-deftest quick-ask-review-place-is-nil-outside-a-review ()
+  (with-temp-buffer
+    (setq-local mr-x/quick-ask--source-buffer (current-buffer))
+    (should-not (mr-x/quick-ask--review-geometry (current-buffer)))
+    (should-not (mr-x/quick-ask--review-place (current-buffer) 40 3 0))))
+
+(ert-deftest quick-ask-accent-marks-the-selection-only-while-the-box-is-away ()
+  (let ((facts (quick-ask-test--facts 40)) (source (generate-new-buffer " *qa-source*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer source (insert "one\ntwo\nthree\n"))
+          (quick-ask-test--with-review-geometry
+              (list :panes (list (list 0 0 facts 40) (list 40 0 facts 40)) :selection (list 0 10 11)
+                    :yoff 0 :cw 1 :ch 1 :frame (selected-frame))
+            (with-temp-buffer
+              (setq-local mr-x/quick-ask--source-buffer source
+                          mr-x/quick-ask--source-region (cons 1 8))
+              ;; Directly below the selection, in its pane: not away.
+              (cl-letf (((symbol-function 'mr-x/quick-ask--best-place) (lambda (&rest _) '(0 . 12))))
+                (should-not (nth 2 (mr-x/quick-ask--review-place (current-buffer) 20 3 0))))
+              ;; Over the other pane: away.
+              (cl-letf (((symbol-function 'mr-x/quick-ask--best-place) (lambda (&rest _) '(40 . 10))))
+                (setq mr-x/quick-ask--place nil)
+                (should (nth 2 (mr-x/quick-ask--review-place (current-buffer) 20 3 0))))
+              (mr-x/quick-ask--set-accent (current-buffer) t)
+              (should (overlayp mr-x/quick-ask--accent))
+              (with-current-buffer source
+                (should (eq (get-char-property 1 'face) 'mr-x/quick-ask-accent)))
+              (mr-x/quick-ask--clear-accent)
+              (with-current-buffer source
+                (should-not (get-char-property 1 'face))))))
+      (kill-buffer source))))
 
 (ert-deftest quick-ask-popup-grows-to-its-content ()
   ;; posframe counts lines, but the card pads rows in pixels: a line-count

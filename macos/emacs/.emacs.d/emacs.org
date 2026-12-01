@@ -13194,6 +13194,214 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                         ((< end (window-start window)) origin)
                         (t (nth 3 edges)))))))
 
+      (defcustom mr-x/quick-ask-reserve-lines 14
+        "Rows Quick Ask keeps clear when it places its popup over a review.
+The place is chosen for a box at least this tall, so an answer that grows
+into it does not make the box move."
+        :type 'integer :group 'convenience)
+
+      (defface mr-x/quick-ask-accent '((t :background "#504945" :extend t))
+        "The Quick Ask box's border colour, also on the rows asked about
+when the box sits away from them.")
+
+      (defun mr-x/quick-ask--cell-cost (facts row col-start col-end)
+        "Cost of covering columns COL-START..COL-END of ROW, given row FACTS.
+FACTS is what `diff-haven-session-row-facts' returns: one (CLASS . TEXT-COLUMNS)
+per screen row, indexed by ROW; columns count from the pane's left edge.
+Nothing costs on a `filler' or `past-end' row, or past the row's text;
+otherwise each covered column of text costs 1 on a `context' row and 4 on
+a `changed' one."
+        (let ((fact (and (<= 0 row) (< row (length facts)) (elt facts row))))
+          (if (null fact) 0
+            (let ((per-column (pcase (car fact) ('context 1) ('changed 4) (_ 0)))
+                  (covered (- (1+ (min col-end (1- (cdr fact)))) col-start)))
+              (* per-column (max 0 covered))))))
+
+      (defun mr-x/quick-ask--pane-width (panes pane)
+        "Columns PANE of PANES spans: its own fourth element, else the gap to the
+pane after it, else its widest text."
+        (or (nth 3 pane)
+            (when-let* ((next (car (sort (seq-filter (lambda (p) (> (car p) (car pane))) panes)
+                                         (lambda (a b) (< (car a) (car b)))))))
+              (- (car next) (car pane)))
+            (let ((widest 0))
+              (seq-doseq (fact (nth 2 pane)) (setq widest (max widest (cdr fact))))
+              widest)))
+
+      (defun mr-x/quick-ask--best-place (panes width height selection &optional anchor-column)
+        "Where a WIDTH by HEIGHT cell box hides the least of the diff, as (X . Y).
+PANES lists (LEFT TOP FACTS [WIDTH]) for each review pane in the frame, in
+frame character cells; FACTS are `diff-haven-session-row-facts', and
+WIDTH defaults as in `mr-x/quick-ask--pane-width'.  SELECTION is
+\(PANE-INDEX TOP-ROW BOTTOM-ROW): rows of that pane's FACTS.  Candidates
+are every row the box fits at, at the left edges ANCHOR-COLUMN, flush
+against the right edge of the selection's pane, and each other pane's left
+and right edges.  A candidate covering a selected row is dropped.  The
+lowest summed `mr-x/quick-ask--cell-cost' wins; ties go to the nearest the
+selection, then directly below it, then to ANCHOR-COLUMN.  Nil when no
+candidate fits or survives."
+        (pcase-let* ((`(,index ,sel-top ,sel-bottom) selection)
+                     (sel-pane (nth index panes))
+                     (spans (mapcar (lambda (p) (list (car p) (nth 1 p) (nth 2 p)
+                                                      (mr-x/quick-ask--pane-width panes p)))
+                                    panes))
+                     (sel-span (nth index spans))
+                     (top (and spans (apply #'min (mapcar #'cadr spans))))
+                     (bottom (and spans (apply #'max (mapcar (lambda (s) (+ (nth 1 s) (length (nth 2 s)))) spans))))
+                     (xs (and sel-pane
+                              (delete-dups
+                               (delq nil
+                                     (append
+                                      (list anchor-column
+                                            (- (+ (car sel-span) (nth 3 sel-span)) width))
+                                      (cl-loop for s in spans for i from 0
+                                               unless (= i index)
+                                               append (list (car s) (- (+ (car s) (nth 3 s)) width))))))))
+                     (best nil) (best-key nil))
+          (dolist (x (seq-filter (lambda (x) (>= x 0)) xs))
+            (cl-loop
+             for y from (or top 0) to (- (or bottom 0) height)
+             do (let* ((row (- y (nth 1 sel-span)))
+                       (covers-columns (and (< x (+ (car sel-span) (nth 3 sel-span)))
+                                            (> (+ x width) (car sel-span))))
+                       (covers-selection (and covers-columns (<= row sel-bottom)
+                                              (>= (+ row height -1) sel-top))))
+                  (unless covers-selection
+                    (let ((cost 0))
+                      (dolist (s spans)
+                        (let ((cs (- (max x (car s)) (car s)))
+                              (ce (- (min (+ x width) (+ (car s) (nth 3 s))) 1 (car s))))
+                          (when (<= cs ce)
+                            (dotimes (j height)
+                              (cl-incf cost (mr-x/quick-ask--cell-cost (nth 2 s) (+ (- y (nth 1 s)) j) cs ce))))))
+                      (let ((key (list cost
+                                       (cond ((> row sel-bottom) (- row sel-bottom 1))
+                                             ((< (+ row height -1) sel-top) (- sel-top (+ row height -1) 1))
+                                             (t 0))
+                                       (if (> row sel-bottom) 0 1)
+                                       (if (eql x anchor-column) 0 1)
+                                       x y)))
+                        (when (or (null best-key) (mr-x/quick-ask--key< key best-key))
+                          (setq best (cons x y) best-key key))))))))
+          best))
+
+      (defun mr-x/quick-ask--key< (a b)
+        "Non-nil when number list A sorts before B."
+        (let (result done)
+          (while (and a (not done))
+            (cond ((< (car a) (car b)) (setq result t done t))
+                  ((> (car a) (car b)) (setq done t)))
+            (setq a (cdr a) b (cdr b)))
+          result))
+
+      (defvar-local mr-x/quick-ask--place nil
+        "The review place this popup was given, as (X Y AWAY) in frame pixels.
+AWAY is non-nil when it is not beside the rows asked about.  Kept while the
+box waits, while an answer streams and while its input line has text.")
+      (defvar-local mr-x/quick-ask--anchor-x nil
+        "Pixel column the popup would take below its anchor, for `mr-x/quick-ask--best-place'.")
+      (defvar-local mr-x/quick-ask--accent nil
+        "Overlay marking the rows asked about while the popup sits away from them.")
+
+      (defun mr-x/quick-ask--clear-accent (&optional buf)
+        "Remove the accent from the rows BUF's popup asks about."
+        (with-current-buffer (or buf (current-buffer))
+          (when (overlayp mr-x/quick-ask--accent) (delete-overlay mr-x/quick-ask--accent))
+          (setq mr-x/quick-ask--accent nil)))
+
+      (defun mr-x/quick-ask--set-accent (buf on)
+        "Mark BUF's source rows with `mr-x/quick-ask-accent' when ON, else remove the mark."
+        (mr-x/quick-ask--clear-accent buf)
+        (when on
+          (with-current-buffer buf
+            (let ((source mr-x/quick-ask--source-buffer) (region mr-x/quick-ask--source-region))
+              (when (buffer-live-p source)
+                (with-current-buffer source
+                  (let* ((start (if region (car region) (line-beginning-position)))
+                         (end (if region (cdr region) (line-end-position)))
+                         (overlay (make-overlay (min start end) (max start end) source)))
+                    (overlay-put overlay 'face 'mr-x/quick-ask-accent)
+                    (overlay-put overlay 'priority 100)
+                    (overlay-put overlay 'evaporate t)
+                    (with-current-buffer buf (setq mr-x/quick-ask--accent overlay)))))))))
+
+      (defun mr-x/quick-ask--review-geometry (buf)
+        "Panes and selection of the review BUF asks about, in frame character cells.
+A plist of :panes, :selection (see `mr-x/quick-ask--best-place'), :yoff (the
+pixels the panes' rows sit below a whole row), :cw, :ch and :frame; nil
+outside a review, or when `diff-haven-session-row-facts' has nothing for a pane."
+        (let* ((source (buffer-local-value 'mr-x/quick-ask--source-buffer buf))
+               (region (buffer-local-value 'mr-x/quick-ask--source-region buf))
+               (window (and (buffer-live-p source) (get-buffer-window source t)))
+               (session (and window (fboundp 'diff-haven-session-row-facts)
+                             (with-current-buffer source (bound-and-true-p diff-haven-pane--session)))))
+          (when session
+            (let* ((frame (window-frame window))
+                   (windows (sort (delq nil (mapcar (lambda (b) (and (buffer-live-p b) (get-buffer-window b frame)))
+                                                    (list (diff-haven-session-old-buffer session)
+                                                          (diff-haven-session-new-buffer session))))
+                                  (lambda (a b) (< (car (window-body-pixel-edges a)) (car (window-body-pixel-edges b))))))
+                   (index (seq-position windows window)))
+              (when index
+                (let* ((cw (frame-char-width frame)) (ch (frame-char-height frame))
+                       (yoff (mod (nth 1 (window-body-pixel-edges window)) ch))
+                       (panes (mapcar (lambda (w)
+                                        (let* ((edges (window-body-pixel-edges w))
+                                               (facts (diff-haven-session-row-facts w))
+                                               (left (floor (nth 0 edges) cw)))
+                                          (and facts (list left (round (- (nth 1 edges) yoff) ch) facts
+                                                           (- (ceiling (nth 2 edges) cw) left)))))
+                                      windows))
+                       (facts (and (not (memq nil panes)) (nth 2 (nth index panes))))
+                       (selection
+                        (when facts
+                          (with-current-buffer source
+                            (let* ((anchor (min (point-max) (max (point-min) (if region (cdr region) (point)))))
+                                   (start (if region (car region) anchor))
+                                   (end (if (and (> anchor start) (eq (char-before anchor) ?\n)) (1- anchor) anchor))
+                                   (top (line-number-at-pos (window-start window)))
+                                   (first (- (line-number-at-pos start) top))
+                                   (last (- (line-number-at-pos end) top)))
+                              (and (>= last 0) (< first (length facts))
+                                   (list index (max 0 first) (min (1- (length facts)) last))))))))
+                  (when selection
+                    (list :panes panes :selection selection :yoff yoff :cw cw :ch ch :frame frame))))))))
+
+      (defun mr-x/quick-ask--place-held-p ()
+        "Non-nil while the box keeps the place it has: waiting, streaming or typing."
+        (or (eq mr-x/quick-ask--phase 'waiting) mr-x/quick-ask--awaiting
+            (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
+
+      (defun mr-x/quick-ask--review-place (buf width height anchor-x)
+        "Where BUF's WIDTH by HEIGHT pixel popup goes over a review, as (X Y AWAY) in pixels.
+ANCHOR-X is the pixel column below its anchor.  The place the box already
+has stays while `mr-x/quick-ask--place-held-p'.  Nil outside a review and
+when no place fits: the caller then places it beside its rows as before."
+        (with-current-buffer buf
+          (if (and mr-x/quick-ask--place (mr-x/quick-ask--place-held-p))
+              mr-x/quick-ask--place
+            (when-let* ((geometry (mr-x/quick-ask--review-geometry buf)))
+              (let* ((cw (plist-get geometry :cw)) (ch (plist-get geometry :ch))
+                     (frame (plist-get geometry :frame))
+                     (selection (plist-get geometry :selection))
+                     (panes (plist-get geometry :panes))
+                     (cols (ceiling (+ width 4) cw))
+                     ;; The box is as tall as it is, or as the reserve; never past the frame.
+                     (rows (min (max 10 (- (frame-height frame) 4))
+                                (max (ceiling (+ height 4) ch) mr-x/quick-ask-reserve-lines)))
+                     (place (mr-x/quick-ask--best-place panes cols rows selection
+                                                        (and anchor-x (floor anchor-x cw)))))
+                (when place
+                  (pcase-let* ((`(,index ,top ,bottom) selection)
+                               (pane (nth index panes))
+                               (row (- (cdr place) (nth 1 pane)))
+                               (beside (and (< (car place) (+ (car pane) (nth 3 pane)))
+                                            (> (+ (car place) cols) (car pane))
+                                            (or (= row (1+ bottom)) (= (+ row rows) top)))))
+                    (list (max 0 (min (* (car place) cw) (- (frame-pixel-width frame) width 4)))
+                          (+ (* (cdr place) ch) (plist-get geometry :yoff))
+                          (not beside)))))))))
+
       (defun mr-x/quick-ask--float-cap (rows frame-height line want)
         "Most lines the popup may take beside ROWS in a FRAME-HEIGHT px frame.
       LINE is a line's pixel height.  A card of WANT lines goes below the
@@ -13227,27 +13435,47 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                     (cdr (if (> (+ (cdr below) height) frame-height)
                              (posframe-poshandler-point-bottom-left-corner-upward info)
                            below))))
-               (right (- (plist-get info :parent-frame-width) (plist-get info :posframe-width) 4)))
-          (cons (max 0 (min (car below) right)) y)))
+               (right (- (plist-get info :parent-frame-width) (plist-get info :posframe-width) 4))
+               (x (max 0 (min (car below) right)))
+               ;; Over a review: where it hides the least of the diff.  The
+               ;; height is not final yet; `mr-x/quick-ask--settle-float' redoes this.
+               (place (and (bufferp buf) (buffer-live-p buf)
+                           (progn (with-current-buffer buf (setq mr-x/quick-ask--anchor-x x))
+                                  (mr-x/quick-ask--review-place buf (plist-get info :posframe-width)
+                                                                height x)))))
+          (if place (cons (car place) (cadr place)) (cons x y))))
 
       (defun mr-x/quick-ask--settle-float (buf)
-        "Move BUF's popup beside its rows once its height is final.
-      posframe positions the frame before it has shrunk, and macOS pushes
-      a child frame that would overflow its parent back inside, so a card
-      that was tall a moment ago ends up over the rows it should avoid."
+        "Move BUF's popup to its place once its height is final.
+Over a review that is where it hides the least of the diff
+\(`mr-x/quick-ask--review-place'); elsewhere beside its rows.
+posframe positions the frame before it has shrunk, and macOS pushes
+a child frame that would overflow its parent back inside, so a card
+that was tall a moment ago ends up over the rows it should avoid."
         (let* ((frame (mr-x/quick-ask--posframe-frame buf))
                (parent (and (frame-live-p frame) (frame-parent frame)))
-               (rows (buffer-local-value 'mr-x/quick-ask--source-rows buf)))
-          (when (and rows (frame-live-p parent))
-            (redisplay t)
-            (set-frame-position frame (car (frame-position frame))
-                                (mr-x/quick-ask--float-y rows (frame-pixel-height frame)
-                                                         (frame-pixel-height parent))))))
+               (rows (buffer-local-value 'mr-x/quick-ask--source-rows buf))
+               (place (and (frame-live-p parent)
+                           (mr-x/quick-ask--review-place
+                            buf (frame-pixel-width frame) (frame-pixel-height frame)
+                            (or (buffer-local-value 'mr-x/quick-ask--anchor-x buf)
+                                (car (frame-position frame)))))))
+          (with-current-buffer buf (setq mr-x/quick-ask--place place))
+          (mr-x/quick-ask--set-accent buf (and place (nth 2 place)))
+          (cond (place
+                 (redisplay t)
+                 (set-frame-position frame (car place) (cadr place)))
+                ((and rows (frame-live-p parent))
+                 (redisplay t)
+                 (set-frame-position frame (car (frame-position frame))
+                                     (mr-x/quick-ask--float-y rows (frame-pixel-height frame)
+                                                              (frame-pixel-height parent)))))))
 
       (defun mr-x/quick-ask--show-float (buf source-window)
         "Show BUF as a card popup anchored at its source in SOURCE-WINDOW."
         (with-current-buffer buf
           (setq mr-x/quick-ask--posframe t)
+          (add-hook 'kill-buffer-hook #'mr-x/quick-ask--clear-accent nil t)
           (dolist (window (get-buffer-window-list buf nil t))
             (unless (or (frame-parameter (window-frame window) 'parent-frame)
                         (eq window (frame-root-window (window-frame window))))
@@ -13276,7 +13504,8 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                                     ;; The design's card is 520 px at 6 px per character.
                                     :width (min 86 (- (frame-width) 4))
                                     :min-width (min 40 (- (frame-width) 4))
-                                    :border-width 1 :border-color "#504945"
+                                    :border-width 1
+                                    :border-color (face-background (quote mr-x/quick-ask-accent) nil t)
                                     :background-color "#282828" :accept-focus t
                                     :cursor cursor
                                     (append size (list :max-height cap)))
@@ -13354,6 +13583,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
           (unless (buffer-live-p buf) (user-error "No Quick Ask open"))
           (with-current-buffer buf
             (setq mr-x/quick-ask--hidden t)
+            (mr-x/quick-ask--clear-accent)
             (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buf)))
             (dolist (window (get-buffer-window-list buf nil t))
               (unless (frame-parameter (window-frame window) 'parent-frame)
