@@ -748,4 +748,14 @@
         (mr-x/review-pr-comment)
         (should (equal called '(drafts t comment)))))))
 
+
+(ert-deftest review-author-agent-old-name-still-loads ()
+  "An agent-pr from before the diff-haven rename requires the old feature
+and calls the old function names; both must still work."
+  (require 'review-author-agent)
+  (should (featurep 'diff-haven-author-agent))
+  (dolist (pair '((review-author-agent-record . diff-haven-author-agent-record)
+                  (review-author-agent-mark-start . diff-haven-author-agent-mark-start)))
+    (should (eq (indirect-function (car pair)) (indirect-function (cdr pair))))))
+
 (provide 'pr-workflow-test)

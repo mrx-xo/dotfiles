@@ -8324,16 +8324,19 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
   ;; with mode hooks delayed, so the prog-mode hook never turns it on there.
   ;; diff-haven, the review viewer, lives in its own repository.  A machine
   ;; without the checkout starts cleanly and has no review commands.
+  ;; Quick Ask draws its card with the viewer and pr-workflow requires it, so
+  ;; those fail too without the checkout; say so once at startup.
   (let ((dir (expand-file-name "~/src/diff-haven")))
-    (when (file-directory-p dir)
-      (add-to-list 'load-path dir)))
-  ;; Names from before the 2026-12 rename that agent-pr on an older checkout
-  ;; may still call.  Remove when the package is published.
+    (if (file-directory-p dir)
+        (add-to-list 'load-path dir)
+      (display-warning
+       'diff-haven
+       (format "%s is missing: reviews, the PR commands and Quick Ask will not work until it is cloned"
+               (abbreviate-file-name dir)))))
+  ;; Names from before the 2026-12 rename that an older agent-pr still uses
+  ;; live in lisp/review-author-agent.el.  Remove with that file.
   (with-eval-after-load 'diff-haven-author-agent
-    (define-obsolete-function-alias 'review-author-agent-record
-      #'diff-haven-author-agent-record "2026-12")
-    (define-obsolete-function-alias 'review-author-agent-mark-start
-      #'diff-haven-author-agent-mark-start "2026-12"))
+    (require 'review-author-agent))
 
   (with-eval-after-load 'diff-haven-session
     (add-hook 'diff-haven-session-fontify-hook
