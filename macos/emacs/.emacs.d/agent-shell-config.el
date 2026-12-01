@@ -539,6 +539,13 @@ Patches live buffers too, since mode-level keywords only reach new ones."
             (setq mr-x/agent-shell-cue-keywords new)))
         (mr-x/agent-shell-cue-setup)
 
+        ;; Grilling rounds (the grill-me skill): the model writes plain
+        ;; `Q1 ·' and `Rec:' markers; lisp/mr-x-grill-icons.el draws scaled
+        ;; Nerd Font icons over them, and leaves them plain where the glyph
+        ;; is missing.  Not mirrored on the phone, which shows the markers.
+        (when (require 'mr-x-grill-icons nil t)
+          (mr-x/grill-icons-setup))
+
         ;; Custom icons
         (setq agent-shell-permission-icon "\uf259")
         (setq agent-shell-thought-process-icon "\uf29d")
