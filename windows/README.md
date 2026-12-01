@@ -48,6 +48,12 @@ Full-path invocation also works immediately:
 & "$env:USERPROFILE/.local/bin/agent-pr.cmd" --help
 ```
 
+For an upstream contribution, keep `origin` pointed at the upstream repository,
+add your fork as another remote, and push the feature branch there with `-u`.
+Set the upstream repository as the GitHub CLI default with `gh repo set-default`.
+`agent-pr open` verifies that HEAD matches its tracking branch, then lets GitHub
+CLI resolve the fork owner from that tracking remote.
+
 `agent-guard.py` normalizes native PowerShell reads, Windows executable names,
 and tool aliases before running the shared Bash policies. It returns explicit
 JSON denials so PowerShell exit-code translation cannot turn a denial into a

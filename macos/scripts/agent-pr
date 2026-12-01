@@ -201,8 +201,9 @@ class GitHub:
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(body)
         try:
-            args = ["pr", "create", "--title", title, "--body-file", fh.name, "--base", base,
-                    "--head", self.facts["branch"]] + (["--draft"] if draft else [])
+            # cmd_open already requires HEAD to match its published upstream. Let gh
+            # resolve that tracking remote: a bare --head loses the owner of a fork.
+            args = ["pr", "create", "--title", title, "--body-file", fh.name, "--base", base] + (["--draft"] if draft else [])
             url = self.gh(*args).stdout.strip().splitlines()[-1]
         finally:
             os.unlink(fh.name)
