@@ -2340,6 +2340,25 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
       (defvar-local mr-x/quick-ask--source-region nil
         "Cons of (BEG . END) if region was active, nil otherwise.")
 
+      ;; The thread: one box holds a conversation.  Outside a review its exchanges
+      ;; are kept here and each follow-up goes to the same hidden session.  Inside
+      ;; one the review's thread is the record, and the box shows what was added
+      ;; since it opened.
+      (defvar-local mr-x/quick-ask--exchanges nil
+        "The (QUESTION . ANSWER) pairs this box has answered, oldest first.")
+      (defvar-local mr-x/quick-ask--thread-session nil
+        "The review session this box asks through, or nil outside a review.")
+      (defvar-local mr-x/quick-ask--thread-floor 0
+        "Id of the last thread entry when the box opened; older ones are not shown.")
+      (defvar-local mr-x/quick-ask--awaiting nil
+        "The review question just sent, as (TEXT . QUESTIONS-BEFORE), until it is answered.")
+      (defvar-local mr-x/quick-ask--drawn-key nil
+        "What the box last drew from the thread, so a streamed chunk does not redraw it.")
+      (defvar-local mr-x/quick-ask--context-sent nil
+        "The context items the session was last given; a follow-up sends them only when changed.")
+      (defvar mr-x/quick-ask--submitting nil
+        "Non-nil while a review question is being handed to the thread.")
+
       (defun mr-x/quick-ask--attach-file ()
         "Attach a file's contents as context."
         (interactive)
@@ -2708,6 +2727,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
           (setq mr-x/quick-ask--turn-subscription nil))
         ;; Interrupt the shell-maker process if it's running
         (when (and mr-x/quick-ask--shell-buffer
+                   (not mr-x/quick-ask--thread-session)
                    (buffer-live-p mr-x/quick-ask--shell-buffer))
           (let ((proc (get-buffer-process mr-x/quick-ask--shell-buffer)))
             (when (and proc (process-live-p proc))
@@ -3015,7 +3035,8 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                      (require 'posframe nil t) (posframe-workable-p))
                 (mr-x/quick-ask--show-float buf source-window)
               (mr-x/quick-ask--show-bottom buf))
-            (when (and (eq mr-x/quick-ask--phase 'input) (markerp mr-x/quick-ask--input-start))
+            (when (and (memq mr-x/quick-ask--phase '(input response))
+                       (markerp mr-x/quick-ask--input-start))
               (goto-char mr-x/quick-ask--input-start)
               (when-let ((window (get-buffer-window buf t)))
                 (set-window-point window mr-x/quick-ask--input-start))
@@ -3132,7 +3153,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
         (mr-x/quick-ask))
 
       (defun mr-x/quick-ask--surface-session ()
-        "Continue in the agent shell, below both diff panes when asked from a review."
+        "Continue in the agent shell, or in the review's thread when asked from a review."
         (interactive)
         (let* ((shell-buf mr-x/quick-ask--shell-buffer)
                ;; Capture provenance before dismiss changes buffer/window focus.
@@ -3141,22 +3162,25 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                             (with-current-buffer source
                               (or (bound-and-true-p diff-haven-pane--session)
                                   (bound-and-true-p diff-haven-panel--session))))))
-          (when review
-            (unless (and (eq review (bound-and-true-p diff-haven-session--current))
-                         (bound-and-true-p diff-haven-conversation-mode))
-              (user-error "Return to the originating review and enable diff-haven-conversation-mode first")))
-          (mr-x/quick-ask--dismiss)
-          (if (and shell-buf (buffer-live-p shell-buf))
-              (progn
-                (if review
-                    (diff-haven-conversation-open-quick-ask review shell-buf)
-                  (pop-to-buffer shell-buf))
-                (setq mr-x/quick-ask--shell-buffer nil)
-                ;; It is a normal chat now; the next question starts afresh.
-                (maphash (lambda (root buf)
-                           (when (eq buf shell-buf) (remhash root mr-x/quick-ask--sessions)))
-                         mr-x/quick-ask--sessions))
-            (message "No active Quick Ask session to surface"))))
+          (if (and review (fboundp 'diff-haven-thread-view-show))
+              (progn (mr-x/quick-ask--dismiss)
+                     (diff-haven-thread-view-show review))
+            (when review
+              (unless (and (eq review (bound-and-true-p diff-haven-session--current))
+                           (bound-and-true-p diff-haven-conversation-mode))
+                (user-error "Return to the originating review and enable diff-haven-conversation-mode first")))
+            (mr-x/quick-ask--dismiss)
+            (if (and shell-buf (buffer-live-p shell-buf))
+                (progn
+                  (if review
+                      (diff-haven-conversation-open-quick-ask review shell-buf)
+                    (pop-to-buffer shell-buf))
+                  (setq mr-x/quick-ask--shell-buffer nil)
+                  ;; It is a normal chat now; the next question starts afresh.
+                  (maphash (lambda (root buf)
+                             (when (eq buf shell-buf) (remhash root mr-x/quick-ask--sessions)))
+                           mr-x/quick-ask--sessions))
+              (message "No active Quick Ask session to surface")))))
 
       ;; Submit flow — sends to hidden agent-shell
       (defun mr-x/quick-ask--wait-point ()
@@ -3168,8 +3192,182 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
           (when-let ((window (get-buffer-window (current-buffer) t)))
             (set-window-point window (point)))))
 
+      (defun mr-x/quick-ask--draw-waiting (question &optional status)
+        "Draw the card with QUESTION and a spinner, and wait for the answer.
+      STATUS replaces \"thinking\" beside the spinner."
+        (let ((inhibit-read-only t)
+              (label (mr-x/quick-ask--context-label)))
+          (setq-local after-change-functions nil)
+          (erase-buffer)
+          (remove-overlays)
+          (setq mr-x/quick-ask--input-start nil
+                mr-x/quick-ask--input-end nil
+                mr-x/quick-ask--field-overlay nil)
+          (diff-haven-panel-ask-waiting label question status))
+        (mr-x/quick-ask--refit (current-buffer))
+        (mr-x/quick-ask--wait-point)
+        (setq buffer-read-only t)
+        ;; Activate waiting keymap so user can abort
+        (setq mr-x/quick-ask--phase 'waiting)
+        (use-local-map mr-x/quick-ask-waiting-map)
+        (when mr-x/quick-ask--thinking-timer
+          (cancel-timer mr-x/quick-ask--thinking-timer))
+        (setq mr-x/quick-ask--thinking-timer
+              (mr-x/quick-ask--start-thinking-animation)))
+
+      (defun mr-x/quick-ask--thread-chips ()
+        "The chip for what the box asks about, in a list; nil when it is not a pane's text."
+        (let ((source mr-x/quick-ask--source-buffer)
+              (region mr-x/quick-ask--source-region))
+          (when (and (buffer-live-p source)
+                     (with-current-buffer source (bound-and-true-p diff-haven-pane--session)))
+            (list (with-current-buffer source
+                    (if region
+                        (diff-haven-thread-chip-here (car region) (cdr region))
+                      (diff-haven-thread-chip-here)))))))
+
+      (defun mr-x/quick-ask--thread-questions (session)
+        "How many questions the thread of SESSION has added since the box opened."
+        (seq-count (lambda (e) (and (eq (plist-get e :kind) 'question)
+                                    (> (plist-get e :id) mr-x/quick-ask--thread-floor)))
+                   (diff-haven-thread-entries session)))
+
+      (defun mr-x/quick-ask--failed-text (answer)
+        "The line a failed ANSWER leaves in the box, after whatever it said."
+        (string-join (delq nil (list (let ((text (plist-get answer :text)))
+                                       (and (stringp text) (not (string-empty-p text)) text))
+                                     (format "Failed: %s" (or (plist-get answer :error) "no answer"))))
+                     "\n\n"))
+
+      (defun mr-x/quick-ask--thread-view (session)
+        "What the box shows of SESSION's thread: (:exchanges LIST :waiting (QUESTION . STATUS)).
+      Waiting is nil once everything asked has an answer.  A notice, or a failed
+      answer, is a short line the box shows rather than drops."
+        (let* ((entries (seq-filter (lambda (e) (> (plist-get e :id) mr-x/quick-ask--thread-floor))
+                                    (diff-haven-thread-entries session)))
+               exchanges waiting)
+          (dolist (question (seq-filter (lambda (e) (eq (plist-get e :kind) 'question)) entries))
+            (let* ((text (plist-get question :text))
+                   (answer (seq-find (lambda (e) (and (eq (plist-get e :kind) 'answer)
+                                                      (eql (plist-get e :question-id) (plist-get question :id))))
+                                     entries)))
+              (pcase (and answer (plist-get answer :state))
+                ((or 'nil 'streaming) (setq waiting (cons text "thinking")))
+                ('done (push (cons text (plist-get answer :text)) exchanges))
+                (_ (push (cons text (mr-x/quick-ask--failed-text answer)) exchanges)))))
+          ;; A question sent but not yet in the thread waits behind a notice, or
+          ;; was never asked (the wait was cancelled, or the retry failed).
+          (when (and mr-x/quick-ask--awaiting
+                     (<= (mr-x/quick-ask--thread-questions session) (cdr mr-x/quick-ask--awaiting)))
+            (let ((notice (plist-get (car (last (seq-filter (lambda (e) (eq (plist-get e :kind) 'notice)) entries)))
+                                     :text)))
+              (if (and (fboundp 'diff-haven-thread-agent--waiting-item)
+                       (diff-haven-thread-agent--waiting-item session))
+                  (setq waiting (cons (car mr-x/quick-ask--awaiting) (or notice "waiting for the agent")))
+                (push (cons (car mr-x/quick-ask--awaiting) (or notice "The question was not asked."))
+                      exchanges)
+                (setq mr-x/quick-ask--awaiting nil))))
+          (when (and mr-x/quick-ask--awaiting
+                     (> (mr-x/quick-ask--thread-questions session) (cdr mr-x/quick-ask--awaiting)))
+            (setq mr-x/quick-ask--awaiting nil))
+          (list :exchanges (nreverse exchanges) :waiting waiting)))
+
+      (defun mr-x/quick-ask--thread-sync ()
+        "Redraw this box from its review's thread, when what it shows has changed."
+        (let* ((view (mr-x/quick-ask--thread-view mr-x/quick-ask--thread-session))
+               (exchanges (plist-get view :exchanges))
+               (waiting (plist-get view :waiting))
+               (key (list exchanges waiting)))
+          (unless (equal key mr-x/quick-ask--drawn-key)
+            (setq mr-x/quick-ask--drawn-key key)
+            (if waiting
+                (mr-x/quick-ask--draw-waiting (car waiting) (cdr waiting))
+              (when exchanges
+                (let ((last (car (last exchanges))))
+                  (setq mr-x/quick-ask--question (car last)
+                        mr-x/quick-ask--response (cdr last)))
+                (when mr-x/quick-ask--thinking-timer
+                  (cancel-timer mr-x/quick-ask--thinking-timer)
+                  (setq mr-x/quick-ask--thinking-timer nil))
+                (let ((typed (and (markerp mr-x/quick-ask--input-start)
+                                  (string-trim (buffer-substring-no-properties
+                                                mr-x/quick-ask--input-start mr-x/quick-ask--input-end)))))
+                  (setq mr-x/quick-ask--exchanges exchanges)
+                  (mr-x/quick-ask--show-exchanges exchanges)
+                  (when (and typed (not (string-empty-p typed)) (markerp mr-x/quick-ask--input-start))
+                    (save-excursion
+                      (goto-char mr-x/quick-ask--input-start)
+                      (insert typed)))))))))
+
+      (defun mr-x/quick-ask--on-thread-changed (session _entry)
+        "Redraw an open box that asks through SESSION."
+        (when-let* ((buf (get-buffer "*quick-ask*"))
+                    ((buffer-live-p buf))
+                    ((not mr-x/quick-ask--submitting))
+                    ((eq session (buffer-local-value 'mr-x/quick-ask--thread-session buf))))
+          (with-current-buffer buf (mr-x/quick-ask--thread-sync))))
+
+      (with-eval-after-load 'diff-haven-thread
+        (add-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed))
+
+      (defun mr-x/quick-ask--submit-thread (session question)
+        "Ask QUESTION through SESSION's review thread; the box redraws from the thread."
+        (require 'diff-haven-thread-agent)
+        (let ((chips (mr-x/quick-ask--thread-chips))
+              (before (mr-x/quick-ask--thread-questions session)))
+          (setq mr-x/quick-ask--awaiting (cons question before))
+          (condition-case err
+              (let ((mr-x/quick-ask--submitting t))
+                (diff-haven-thread-ask session question chips))
+            (error (setq mr-x/quick-ask--awaiting nil)
+                   (signal (car err) (cdr err))))
+          (setq mr-x/quick-ask--drawn-key nil)
+          (mr-x/quick-ask--thread-sync)))
+
+      (defun mr-x/quick-ask--submit-session (question)
+        "Send QUESTION to the hidden agent-shell session and wait for its answer."
+        (let* ((follow-up (and mr-x/quick-ask--exchanges t))
+               ;; The session remembers the context it was given.
+               (preamble (if (and follow-up
+                                  (equal mr-x/quick-ask--context-items mr-x/quick-ask--context-sent))
+                             ""
+                           (mr-x/quick-ask--format-context-preamble)))
+               (full-prompt (concat preamble mr-x/quick-ask--response-style question))
+               (popup-buf (current-buffer))
+               (shell-buf (mr-x/quick-ask--ensure-session default-directory)))
+          ;; Check if shell is busy
+          (when (with-current-buffer shell-buf (shell-maker-busy))
+            (user-error "Claude is still thinking about the previous question"))
+          (setq mr-x/quick-ask--context-sent (copy-sequence mr-x/quick-ask--context-items))
+          ;; Show thinking state: the card, with a spinner where the answer goes.
+          (mr-x/quick-ask--draw-waiting question)
+          ;; Subscribe to turn-complete BEFORE sending (avoid race condition)
+          (let ((sub-token nil))
+            (setq sub-token
+                  (agent-shell-subscribe-to
+                   :shell-buffer shell-buf
+                   :event 'turn-complete
+                   :on-event
+                   (lambda (_event)
+                     ;; One-shot: unsubscribe immediately
+                     (agent-shell-unsubscribe :subscription sub-token)
+                     ;; Extract response and render in popup
+                     (when (buffer-live-p popup-buf)
+                       (let ((response (with-current-buffer shell-buf
+                                         (mr-x/quick-ask--last-response))))
+                         (with-current-buffer popup-buf
+                           (mr-x/quick-ask--show-response question response)))))))
+            (setq mr-x/quick-ask--turn-subscription sub-token))
+          ;; Send the prompt
+          (agent-shell--insert-to-shell-buffer
+           :shell-buffer shell-buf
+           :text full-prompt
+           :submit t
+           :no-focus t)))
+
       (defun mr-x/quick-ask--submit ()
-        "Submit the question to the hidden agent-shell session."
+        "Submit the question: to the review's thread in a review, else to the hidden session.
+      Typed in the box's input line, this also asks a follow-up under an answer."
         (interactive)
         (let ((question (string-trim
                          (buffer-substring-no-properties
@@ -3177,52 +3375,9 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                           mr-x/quick-ask--input-end))))
           (when (string-empty-p question)
             (user-error "No question provided"))
-          ;; Build full prompt with context
-          (let* ((preamble (mr-x/quick-ask--format-context-preamble))
-                 (full-prompt (concat preamble mr-x/quick-ask--response-style question))
-                 (popup-buf (current-buffer))
-                 (shell-buf (mr-x/quick-ask--ensure-session default-directory)))
-            ;; Check if shell is busy
-            (when (with-current-buffer shell-buf (shell-maker-busy))
-              (user-error "Claude is still thinking about the previous question"))
-            ;; Show thinking state: the card, with a spinner where the answer goes.
-            (let ((inhibit-read-only t)
-                  (label (mr-x/quick-ask--context-label)))
-              (setq-local after-change-functions nil)
-              (erase-buffer)
-              (remove-overlays)
-              (diff-haven-panel-ask-waiting label question))
-            (mr-x/quick-ask--refit popup-buf)
-            (mr-x/quick-ask--wait-point)
-            (setq buffer-read-only t)
-            ;; Activate waiting keymap so user can abort
-            (setq mr-x/quick-ask--phase 'waiting)
-            (use-local-map mr-x/quick-ask-waiting-map)
-            (setq mr-x/quick-ask--thinking-timer
-                  (mr-x/quick-ask--start-thinking-animation))
-            ;; Subscribe to turn-complete BEFORE sending (avoid race condition)
-            (let ((sub-token nil))
-              (setq sub-token
-                    (agent-shell-subscribe-to
-                     :shell-buffer shell-buf
-                     :event 'turn-complete
-                     :on-event
-                     (lambda (_event)
-                       ;; One-shot: unsubscribe immediately
-                       (agent-shell-unsubscribe :subscription sub-token)
-                       ;; Extract response and render in popup
-                       (when (buffer-live-p popup-buf)
-                         (let ((response (with-current-buffer shell-buf
-                                           (mr-x/quick-ask--last-response))))
-                           (with-current-buffer popup-buf
-                             (mr-x/quick-ask--show-response question response)))))))
-              (setq mr-x/quick-ask--turn-subscription sub-token))
-            ;; Send the prompt
-            (agent-shell--insert-to-shell-buffer
-             :shell-buffer shell-buf
-             :text full-prompt
-             :submit t
-             :no-focus t))))
+          (if mr-x/quick-ask--thread-session
+              (mr-x/quick-ask--submit-thread mr-x/quick-ask--thread-session question)
+            (mr-x/quick-ask--submit-session question))))
 
       (defun mr-x/quick-ask--last-response ()
         "Return the last turn's agent messages as Markdown, or nil.
@@ -3240,45 +3395,100 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                   (setq first nil previous (car chunk))))
               (reverse mr-x/quick-ask--response-chunks) "")))))
 
+      (defun mr-x/quick-ask--refit-on-change (&rest _)
+        "Grow a popup with what is typed in it."
+        (mr-x/quick-ask--refit (current-buffer)))
+
+      (defun mr-x/quick-ask--make-field (start end &optional follow-up)
+        "Make START..END, the input line, this box's editable field.
+      START and END become the input markers.  A FOLLOW-UP line, under an
+      answer, gets a prompt glyph in its prefix."
+        (setq mr-x/quick-ask--input-start (copy-marker start))
+        (set-marker-insertion-type mr-x/quick-ask--input-start nil)
+        (setq mr-x/quick-ask--input-end (copy-marker end t))
+        ;; Field overlay: its keymap replaces the box's own inside the field, so
+        ;; typing works naturally and RET asks.
+        (setq mr-x/quick-ask--field-overlay (make-overlay start end nil nil t))
+        (let ((indent (diff-haven-panel-ask-indent)))
+          (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-input-map)
+          (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
+          (overlay-put mr-x/quick-ask--field-overlay 'line-prefix
+                       (if follow-up (concat indent (propertize "› " 'face 'shadow)) indent))
+          (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix
+                       (if follow-up (concat indent "  ") indent)))
+        ;; A popup grows with the question as it is typed.
+        (add-hook 'after-change-functions #'mr-x/quick-ask--refit-on-change nil t))
+
+      (defun mr-x/quick-ask--draw-exchanges (exchanges)
+        "Draw EXCHANGES as the card, with a live input line for a follow-up.
+      Only the input line can be edited; the rest of the card is read-only."
+        (require 'diff-haven-panel)
+        (let ((inhibit-read-only t))
+          (setq-local after-change-functions nil)
+          (setq-local header-line-format nil)
+          (erase-buffer)
+          (remove-overlays)
+          ;; The design's card (Figma "Compare / quick ask"): origin, then each
+          ;; question and answer, the input line, and the exits as keycaps.
+          (diff-haven-panel-ask-thread (plist-get mr-x/quick-ask--source-origin :label)
+                                       exchanges #'mr-x/quick-ask--render-markdown)
+          (setq mr-x/quick-ask--context-end
+                (copy-marker (or (text-property-not-all (point-min) (point-max)
+                                                        'diff-haven-ask-context t)
+                                 (point-min))))
+          (let ((input (text-property-any (point-min) (point-max) 'diff-haven-ask-input t)))
+            (mr-x/quick-ask--make-field input (1+ input) t)
+            (add-text-properties mr-x/quick-ask--context-end input '(read-only t))
+            (put-text-property (1- input) input 'rear-nonsticky '(read-only))
+            (add-text-properties (1+ input) (point-max) '(read-only t)))
+          (goto-char mr-x/quick-ask--input-start)))
+
+      (defun mr-x/quick-ask--enter-response-phase ()
+        "Put the box in its response phase and show it."
+        (setq mr-x/quick-ask--phase 'response)
+        (use-local-map mr-x/quick-ask-response-map)
+        ;; Read in normal state: relative numbers so `5j' has something to
+        ;; count.  The card marks its chrome rows, so only the answers count.
+        (setq-local display-line-numbers-type 'visual
+                    display-line-numbers-width 2)
+        (display-line-numbers-mode 1)
+        (setq buffer-read-only (not (markerp mr-x/quick-ask--input-start)))
+        (unless (markerp mr-x/quick-ask--input-start)
+          (when (fboundp 'evil-normal-state)
+            (evil-normal-state)))
+        (mr-x/quick-ask--show-state)
+        (mr-x/quick-ask--display-response (current-buffer)))
+
+      (defun mr-x/quick-ask--show-exchanges (exchanges)
+        "Render EXCHANGES in the popup buffer, ready for a follow-up."
+        (mr-x/quick-ask--draw-exchanges exchanges)
+        (mr-x/quick-ask--enter-response-phase))
+
       (defun mr-x/quick-ask--show-response (question response)
-        "Render QUESTION and RESPONSE in the popup buffer."
+        "Render QUESTION and RESPONSE in the popup buffer, under what it answered before."
         ;; Stop thinking animation
         (when mr-x/quick-ask--thinking-timer
           (cancel-timer mr-x/quick-ask--thinking-timer)
           (setq mr-x/quick-ask--thinking-timer nil))
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (remove-overlays)
-          (if (not response)
-              (progn
-                (setq-local header-line-format
-                            (propertize " Request failed" 'face '(:weight bold :foreground "#bf616a")))
-                (insert "Error: no response received"))
+        (if response
             ;; RESPONSE contains only agent messages, with original Markdown.
             (let ((clean-response (string-trim response)))
               (setq mr-x/quick-ask--question question)
               (setq mr-x/quick-ask--response clean-response)
-              ;; The design's card (Figma "Compare / quick ask"): origin,
-              ;; question, answer, and the exits as keycaps along the bottom.
-              (setq-local header-line-format nil)
-              (require 'diff-haven-panel)
-              (diff-haven-panel-ask-card (plist-get mr-x/quick-ask--source-origin :label)
-                                     question clean-response
-                                     #'mr-x/quick-ask--render-markdown)
-              (goto-char (point-min))))
-          ;; Switch to response phase
-          (setq mr-x/quick-ask--phase 'response)
-          (use-local-map mr-x/quick-ask-response-map)
-          ;; Read in normal state: relative numbers so `5j' has something to
-          ;; count.  The card marks its chrome rows, so only the answer counts.
-          (setq-local display-line-numbers-type 'visual
-                      display-line-numbers-width 2)
-          (display-line-numbers-mode 1)
-          (setq buffer-read-only t)
-          (when (fboundp 'evil-normal-state)
-            (evil-normal-state))
-          (mr-x/quick-ask--show-state)
-          (mr-x/quick-ask--display-response (current-buffer))))
+              (setq mr-x/quick-ask--exchanges
+                    (append mr-x/quick-ask--exchanges (list (cons question clean-response))))
+              (mr-x/quick-ask--show-exchanges mr-x/quick-ask--exchanges))
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (remove-overlays)
+            (setq mr-x/quick-ask--input-start nil
+                  mr-x/quick-ask--input-end nil
+                  mr-x/quick-ask--field-overlay nil)
+            (setq-local header-line-format
+                        (propertize " Request failed" 'face '(:weight bold :foreground "#bf616a")))
+            (insert "Error: no response received")
+            (goto-char (point-min)))
+          (mr-x/quick-ask--enter-response-phase)))
 
       ;; Main entry point
       (defun mr-x/quick-ask ()
@@ -3314,6 +3524,14 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                 (setq mr-x/quick-ask--source-origin source-origin
                       mr-x/quick-ask--source-context source-context)
                 (setq mr-x/quick-ask--source-buffer source-buf)
+                (when-let ((session (with-current-buffer source-buf
+                                      (or (bound-and-true-p diff-haven-pane--session)
+                                          (bound-and-true-p diff-haven-panel--session)))))
+                  ;; In a review the thread is the record: show only what is added from here.
+                  (setq mr-x/quick-ask--thread-session session
+                        mr-x/quick-ask--thread-floor
+                        (apply #'max 0 (mapcar (lambda (e) (plist-get e :id))
+                                               (diff-haven-thread-entries session)))))
                 (setq mr-x/quick-ask--source-region
                       (when region-active (cons region-beg region-end)))
                 (setq mr-x/quick-ask--context-items nil)
@@ -3360,21 +3578,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                   (insert "\n" (diff-haven-panel-ask-footer
                                 '(("RET" "ask" fg) ("S-RET" "newline" dim) ("C-c f" "file" dim)
                                   ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim) ("C-g" "cancel" dim))))
-                  (setq mr-x/quick-ask--input-end (copy-marker end)))
-                (set-marker-insertion-type mr-x/quick-ask--input-end t)
-
-                ;; Field overlay — sparse keymap so typing works naturally
-                (setq mr-x/quick-ask--field-overlay
-                      (make-overlay (marker-position mr-x/quick-ask--input-start)
-                                    (marker-position mr-x/quick-ask--input-end)
-                                    nil nil t))
-                (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-input-map)
-                (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
-                (overlay-put mr-x/quick-ask--field-overlay 'line-prefix (diff-haven-panel-ask-indent))
-                (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix (diff-haven-panel-ask-indent))
-                ;; A popup grows with the question as it is typed.
-                (add-hook 'after-change-functions
-                          (lambda (&rest _) (mr-x/quick-ask--refit (current-buffer))) nil t)))
+                  (mr-x/quick-ask--make-field mr-x/quick-ask--input-start end))))
 
             ;; A popup at point, or the bottom window (C-c C-t switches).
             (setq mr-x/quick-ask--placement nil)

@@ -9,11 +9,15 @@
 (require 'agent-shell-markdown)
 (require 'agent-shell)
 (require 'diff-haven-conversation-test)
+(require 'diff-haven-thread-agent)
+(require 'diff-haven-thread-test)
 
 ;; Focused batch runs load just the existing Quick Ask block.  Full-config
 ;; smoke runs already have it from init.el, and skip this extraction.
 (unless (fboundp 'mr-x/quick-ask)
   (with-temp-buffer
+    ;; As init.el does: closures such as the turn-complete handler need it.
+    (setq-local lexical-binding t)
     (insert-file-contents
      (expand-file-name "../emacs.org" (file-name-directory (or load-file-name buffer-file-name))))
     (goto-char (point-min))
@@ -65,12 +69,23 @@
     (should (text-property-any (point) (line-end-position) 'diff-haven-ask-anim t))))
 
 (ert-deftest quick-ask-response-map-has-four-exits ()
-  (dolist (binding '(("q" . mr-x/quick-ask--dismiss)
-                     ("c" . mr-x/quick-ask--surface-session)
-                     ("u" . mr-x/quick-ask--park)
-                     ("y" . mr-x/quick-ask--copy)))
-    (should (eq (lookup-key mr-x/quick-ask-response-map (kbd (car binding)))
-                (cdr binding)))))
+  ;; The answer is read in normal state, where the four exits live; the
+  ;; follow-up is typed in the input line, whose own map asks with the key
+  ;; that asks the first question.
+  (let ((normal (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal)))
+    (dolist (binding '(("q" . mr-x/quick-ask--dismiss)
+                       ("c" . mr-x/quick-ask--surface-session)
+                       ("u" . mr-x/quick-ask--park)
+                       ("y" . mr-x/quick-ask--copy)))
+      (should (eq (lookup-key normal (kbd (car binding))) (cdr binding)))
+      (should (eq (lookup-key mr-x/quick-ask-response-map (kbd (car binding))) (cdr binding)))))
+  (with-temp-buffer
+    (mr-x/quick-ask-mode)
+    (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
+      (mr-x/quick-ask--show-response "why?" "because"))
+    (should (eq (lookup-key (overlay-get mr-x/quick-ask--field-overlay 'local-map) (kbd "RET"))
+                #'mr-x/quick-ask--submit))
+    (should (eq (lookup-key mr-x/quick-ask-input-map (kbd "RET")) #'mr-x/quick-ask--submit))))
 
 (ert-deftest quick-ask-continue-preserves-panes-and-walkthrough-producer ()
   (diff-haven-conversation-test--with s
@@ -248,7 +263,26 @@
             (should (string-match-p "ASK.*a\\.el 3-4" (buffer-string)))
             (should (string-match-p "Because cur\\." (buffer-string)))
             (should (string-match-p "continue in chat" (buffer-string)))
-            (should (equal mr-x/quick-ask--response "Because **cur**."))))
+            (should (equal mr-x/quick-ask--response "Because **cur**."))
+            ;; A second answer lands under the first, with the input line last.
+            (mr-x/quick-ask--show-response "and then?" "Then more.")
+            (let ((text (buffer-string)))
+              (should (< (string-match "why\\?" text) (string-match "Because" text)
+                         (string-match "and then" text) (string-match "Then more" text))))
+            (should (equal mr-x/quick-ask--response "Then more."))
+            (goto-char (point-min))
+            (search-forward "Then more.")
+            (should (< (point) mr-x/quick-ask--input-start))
+            (search-forward "dismiss")
+            (should (> (point) mr-x/quick-ask--input-end))
+            ;; Only the input line takes text; the card cannot be edited.
+            (should-error (delete-region (match-beginning 0) (match-end 0)) :type 'text-read-only)
+            (should-not buffer-read-only)
+            (goto-char mr-x/quick-ask--input-start)
+            (insert "next?")
+            (should (equal (string-trim (buffer-substring-no-properties
+                                         mr-x/quick-ask--input-start mr-x/quick-ask--input-end))
+                           "next?"))))
       (kill-buffer buf))))
 
 (defvar agent-shell-preferred-agent-config nil)
@@ -645,7 +679,9 @@
                 (should (string-match-p (regexp-quote "'/cmd?'") (buffer-string)))))
             ;; A later turn with only tools must not reuse the previous answer.
             (agent-shell--emit-event :event 'input-submitted :data '((:prompt . "Next?")))
-            (should-not (mr-x/quick-ask--last-response)))
+            (should-not (mr-x/quick-ask--last-response))
+            ;; Inside a review the thread's own text is shown just as exactly.
+            (quick-ask-review-test--streams-exactly))
         (delete-process proc)))))
 
 (ert-deftest quick-ask-response-renders-markdown-without-changing-code ()
@@ -845,3 +881,188 @@ through in the body colour, a light notch at the left of the second line."
     (goto-char (point-max))
     (forward-line -2)
     (should (quick-ask-review-test--dark-wrap-p (point)))))
+
+;;; The thread in the box
+
+;; Closest existing case: the fake agent of diff-haven-thread-agent-test.el
+;; (not required: its tests assume agent-shell is absent).
+(defvar quick-ask-review-test--sent nil "Sends the fake agent received, newest first.")
+
+(defun quick-ask-review-test--last-send () (car quick-ask-review-test--sent))
+(defun quick-ask-review-test--chunk (text) (funcall (nth 2 (quick-ask-review-test--last-send)) text))
+(defun quick-ask-review-test--done (&rest args) (apply (nth 3 (quick-ask-review-test--last-send)) args))
+
+(defun quick-ask-review-test--type (text)
+  "Type TEXT into the box's input line and submit it."
+  (goto-char mr-x/quick-ask--input-start)
+  (insert text)
+  (mr-x/quick-ask--submit))
+
+(defun quick-ask-review-test--box ()
+  (buffer-substring-no-properties (point-min) (point-max)))
+
+(defmacro quick-ask-review-test--in-review (var &rest body)
+  "BODY in a review VAR with a fake answering agent, a pane selected and posframes stubbed."
+  (declare (indent 1))
+  `(save-window-excursion
+     (diff-haven-thread-test--with ,var "qa-thread"
+       (select-window (diff-haven-session-new-window ,var))
+       (let* ((calls nil) (hidden nil) (touched nil)
+              (mr-x/quick-ask--shell-buffer nil)
+              (quick-ask-review-test--sent nil)
+              (agent (generate-new-buffer " *qa-fake-agent*"))
+              (diff-haven-thread-agent-function (lambda (_s) agent))
+              (diff-haven-thread-agent-send-function
+               (lambda (&rest args) (push args quick-ask-review-test--sent))))
+         (add-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed)
+         (unwind-protect
+             (quick-ask-test--posframes calls hidden
+               (cl-letf (((symbol-function 'mr-x/quick-ask--ensure-session)
+                          (lambda (&rest _) (setq touched t) nil)))
+                 ,@body))
+           (remove-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed)
+           (kill-buffer agent)
+           (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*")))))))
+
+(defun quick-ask-review-test--streams-exactly ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*"
+      (quick-ask-review-test--type "why?"))
+    (dolist (chunk '("- **Loc" "al selected:** `" "p` stays unchanged.\n" "- `cmd()` passes `'/cmd?'`."))
+      (quick-ask-review-test--chunk chunk))
+    ;; While it streams the box waits; nothing half-rendered shows.
+    (with-current-buffer "*quick-ask*"
+      (should (eq mr-x/quick-ask--phase 'waiting))
+      (should-not (string-match-p "selected" (quick-ask-review-test--box))))
+    (quick-ask-review-test--done 'ok)
+    (with-current-buffer "*quick-ask*"
+      (should (equal mr-x/quick-ask--response
+                     "- **Local selected:** `p` stays unchanged.\n- `cmd()` passes `'/cmd?'`."))
+      (should-not (string-match-p "\\*\\*\\|`" (quick-ask-review-test--box)))
+      (should (string-match-p (regexp-quote "'/cmd?'") (quick-ask-review-test--box))))))
+
+(ert-deftest quick-ask-follow-up-outside-a-review-reuses-the-session ()
+  (let* ((shell (generate-new-buffer " *qa-shell*"))
+         (mr-x/quick-ask--sessions (make-hash-table :test #'equal))
+         (mr-x/quick-ask--shell-buffer nil)
+         (box (get-buffer-create "*quick-ask*"))
+         sent turn-done)
+    (unwind-protect
+        (progn
+          (puthash (mr-x/quick-ask--project-directory default-directory) shell mr-x/quick-ask--sessions)
+          (cl-letf (((symbol-function 'mr-x/quick-ask--session-healthy-p) #'buffer-live-p)
+                    ((symbol-function 'mr-x/quick-ask--track-response) #'ignore)
+                    ((symbol-function 'mr-x/quick-ask--display-response) #'ignore)
+                    ((symbol-function 'mr-x/quick-ask--start-thinking-animation) #'ignore)
+                    ((symbol-function 'shell-maker-busy) (lambda () nil))
+                    ((symbol-function 'agent-shell-unsubscribe) #'ignore)
+                    ((symbol-function 'agent-shell-subscribe-to)
+                     (lambda (&rest args) (setq turn-done (plist-get args :on-event)) 'token))
+                    ((symbol-function 'agent-shell--insert-to-shell-buffer)
+                     (lambda (&rest args) (push args sent)))
+                    ((symbol-function 'diff-haven-thread-ask)
+                     (lambda (&rest _) (error "A follow-up outside a review must not use the thread"))))
+            (with-current-buffer box
+              (mr-x/quick-ask-mode)
+              (mr-x/quick-ask--show-response "why?" "Because.")
+              (quick-ask-review-test--type "and then?")
+              ;; Waiting for the answer to the follow-up.
+              (should (eq mr-x/quick-ask--phase 'waiting))
+              (should (eq (plist-get (car sent) :shell-buffer) shell))
+              (should (string-match-p "and then\\?\\'" (plist-get (car sent) :text)))
+              (with-current-buffer shell
+                (setq-local mr-x/quick-ask--response-chunks '((1 . "Then this."))))
+              (funcall turn-done nil)
+              (should (eq mr-x/quick-ask--shell-buffer shell))
+              (should (equal mr-x/quick-ask--exchanges '(("why?" . "Because.") ("and then?" . "Then this."))))
+              (let ((text (quick-ask-review-test--box)))
+                (should (< (string-match "why\\?" text) (string-match "Because" text)
+                           (string-match "and then" text) (string-match "Then this" text)))))))
+      (kill-buffer box) (kill-buffer shell))))
+
+(ert-deftest quick-ask-follow-up-in-a-review-asks-the-thread-with-a-chip ()
+  (quick-ask-review-test--in-review s
+    (let ((pane (diff-haven-session-new-buffer s)))
+      (mr-x/quick-ask)
+      (with-current-buffer "*quick-ask*"
+        (should (eq mr-x/quick-ask--thread-session s))
+        (quick-ask-review-test--type "why?"))
+      (quick-ask-review-test--chunk "Because **x**.")
+      (quick-ask-review-test--done 'ok)
+      (with-current-buffer "*quick-ask*"
+        (should (eq mr-x/quick-ask--phase 'response))
+        (should (string-match-p "Because x\\." (quick-ask-review-test--box)))
+        (quick-ask-review-test--type "and then?")
+        (should (eq mr-x/quick-ask--phase 'waiting)))
+      (quick-ask-review-test--chunk "Then this.")
+      (quick-ask-review-test--done 'ok)
+      (let ((questions (seq-filter (lambda (e) (eq (plist-get e :kind) 'question))
+                                   (diff-haven-thread-entries s))))
+        (should (equal (mapcar (lambda (e) (plist-get e :text)) questions) '("why?" "and then?")))
+        ;; Each question carries the chip for the pane's selection.
+        (dolist (q questions)
+          (should (plist-get (car (plist-get q :context)) :path))
+          (should (eq (plist-get (car (plist-get q :context)) :side)
+                      (buffer-local-value 'diff-haven-pane--side pane)))))
+      (with-current-buffer "*quick-ask*"
+        (let ((text (quick-ask-review-test--box)))
+          (should (< (string-match "why\\?" text) (string-match "Because" text)
+                     (string-match "and then" text) (string-match "Then this" text)))))
+      ;; The hidden Quick Ask session is never touched.
+      (should-not touched)
+      (should-not mr-x/quick-ask--shell-buffer))))
+
+(ert-deftest quick-ask-reopened-box-shows-only-what-it-added ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "first?"))
+    (quick-ask-review-test--chunk "One.")
+    (quick-ask-review-test--done 'ok)
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*"
+      (should-not (string-match-p "first\\?" (quick-ask-review-test--box)))
+      (quick-ask-review-test--type "second?"))
+    (quick-ask-review-test--chunk "Two.")
+    (quick-ask-review-test--done 'ok)
+    (with-current-buffer "*quick-ask*"
+      (let ((text (quick-ask-review-test--box)))
+        (should (string-match-p "second\\?" text))
+        (should (string-match-p "Two\\." text))
+        (should-not (string-match-p "first\\?\\|One\\." text))))
+    (should (= 2 (length (seq-filter (lambda (e) (eq (plist-get e :kind) 'question))
+                                     (diff-haven-thread-entries s)))))))
+
+(ert-deftest quick-ask-review-box-shows-failed-answers-and-notices ()
+  (quick-ask-review-test--in-review s
+    ;; A failed answer is a short line under its question.
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--done 'failed "boom")
+    (with-current-buffer "*quick-ask*"
+      (should (string-match-p "Failed: boom" (quick-ask-review-test--box)))
+      (should (eq mr-x/quick-ask--phase 'response)))
+    ;; A question waiting for a busy author shows the notice, then what became of it.
+    (let ((diff-haven-thread-agent-function
+           (lambda (_s) (diff-haven-thread-agent-wait "busy" "the author is busy"
+                                                       (lambda (_retry) (lambda ()))))))
+      (with-current-buffer "*quick-ask*"
+        (quick-ask-review-test--type "again?")
+        (should (eq mr-x/quick-ask--phase 'waiting))
+        (should (string-match-p "again\\?" (quick-ask-review-test--box)))
+        (should (string-match-p "the author is busy" (quick-ask-review-test--box))))
+      (diff-haven-thread-cancel-waiting s)
+      (with-current-buffer "*quick-ask*"
+        (should (eq mr-x/quick-ask--phase 'response))
+        (should (string-match-p "stopped waiting" (quick-ask-review-test--box)))))))
+
+(ert-deftest quick-ask-continue-in-a-review-opens-the-thread-view ()
+  (diff-haven-conversation-test--with s
+    (let (shown (source (diff-haven-session-new-buffer s)))
+      (with-temp-buffer
+        (setq-local mr-x/quick-ask--source-buffer source)
+        (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss) #'ignore)
+                  ((symbol-function 'diff-haven-thread-view-show) (lambda (session) (setq shown session))))
+          (mr-x/quick-ask--surface-session)
+          (should (eq shown s)))))))
+
