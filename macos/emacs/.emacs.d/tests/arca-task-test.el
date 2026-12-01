@@ -1,0 +1,141 @@
+;;; arca-task-test.el --- Tests for arca-task -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'cl-lib)
+(load (expand-file-name "../lisp/arca-task.el"
+                        (file-name-directory (or load-file-name buffer-file-name)))
+      nil t)
+
+(defconst arca-task-test--file
+  (concat "* TODO Call the bank\nDEADLINE: <2026-12-01 Tue>\n:PROPERTIES:\n:ID:       AB-12\n:END:\nBody text.\n"
+          "** TODO Find the number\n:PROPERTIES:\n:ID:       child-1\n:END:\n"
+          "* DONE Old one\n:PROPERTIES:\n:ID:       old-1\n:END:\n"))
+
+(defmacro arca-task-test--with-file (&rest body)
+  "Run BODY with `arca-task-file' a temp copy of the sample, edits enabled.
+Binds `removed' to the IDs handed to `arca-task-removed-function'."
+  (declare (indent 0))
+  `(let* ((arca-task-file (make-temp-file "arca-task" nil ".org" arca-task-test--file))
+          (removed nil)
+          (arca-task-enabled-function (lambda () t))
+          (arca-task-removed-function (lambda (ids) (setq removed (append removed ids))))
+          (org-todo-keywords '((sequence "TODO" "NEXT" "|" "DONE")))
+          (org-id-track-globally nil)
+          (org-log-done nil)
+          (process-environment (cons "TZ=America/Chicago" process-environment)))
+     (unwind-protect (progn ,@body)
+       (let ((buffer (find-buffer-visiting arca-task-file)))
+         (when buffer (with-current-buffer buffer (set-buffer-modified-p nil)) (kill-buffer buffer)))
+       (delete-file arca-task-file))))
+
+(defun arca-task-test--text ()
+  (with-temp-buffer (insert-file-contents arca-task-file) (buffer-string)))
+
+(ert-deftest arca-task-test-add-appends-a-heading-with-an-id-and-saves ()
+  (arca-task-test--with-file
+    (let ((id (arca-task-apply '((op . "add") (title . "  Buy   stamps ") (due . "2026-12-03")))))
+      (should (stringp id))
+      (should (string-suffix-p (format "* TODO Buy stamps\nDEADLINE: <2026-12-03 Thu>\n:PROPERTIES:\n:ID:       %s\n:END:\n" id)
+                               (arca-task-test--text)))
+      (should-not (buffer-modified-p (find-buffer-visiting arca-task-file))))
+    ;; No due, and a due with a time, given with an offset and shown in local time.
+    (arca-task-apply '((op . "add") (title . "Plain") (due . :null)))
+    (should (string-match-p "\\* TODO Plain\n:PROPERTIES:" (arca-task-test--text)))
+    (arca-task-apply '((op . "add") (title . "Timed") (due . "2026-12-01T21:00:00+00:00")))
+    (should (string-match-p "\\* TODO Timed\nDEADLINE: <2026-12-01 Tue 15:00>" (arca-task-test--text)))))
+
+(ert-deftest arca-task-test-change-sets-title-and-deadline-by-id ()
+  (arca-task-test--with-file
+    (should (equal (arca-task-apply '((op . "change") (uid . "ab-12") (title . "Call the credit union")
+                                      (due . "2026-12-05T09:30:00-06:00")))
+                   "ab-12"))
+    (let ((text (arca-task-test--text)))
+      (should (string-prefix-p "* TODO Call the credit union\nDEADLINE: <2026-12-05 Sat 09:30>\n:PROPERTIES:\n:ID:       AB-12\n:END:\nBody text.\n** TODO Find the number" text)))
+    ;; A title is one line, whatever was sent.
+    (arca-task-apply '((op . "change") (uid . "AB-12") (title . "Call the\ncredit union") (due . "2026-12-05T09:30:00-06:00")))
+    (should (string-prefix-p "* TODO Call the credit union\nDEADLINE: <2026-12-05 Sat 09:30>" (arca-task-test--text)))
+    ;; No due clears the deadline; the rest of the entry stays.
+    (arca-task-apply '((op . "change") (uid . "AB-12") (title . "Call the credit union") (due . :null)))
+    (should (string-prefix-p "* TODO Call the credit union\n:PROPERTIES:\n:ID:       AB-12\n:END:\nBody text.\n" (arca-task-test--text)))))
+
+(ert-deftest arca-task-test-done-and-undone ()
+  (arca-task-test--with-file
+    (should (arca-task-apply '((op . "done") (uid . "AB-12"))))
+    (should (string-prefix-p "* DONE Call the bank\n" (arca-task-test--text)))
+    (should (arca-task-apply '((op . "undone") (uid . "old-1"))))
+    (should (string-match-p "^\\* TODO Old one$" (arca-task-test--text)))))
+
+(ert-deftest arca-task-test-done-asks-nothing ()
+  (arca-task-test--with-file
+    (let ((org-log-done 'note) (asked nil) (arca-task-silenced-functions '(arca-task-test--nosy)))
+      (defun arca-task-test--nosy () (setq asked t))
+      (let ((org-after-todo-state-change-hook '(arca-task-test--nosy)))
+        (should (arca-task-apply '((op . "done") (uid . "AB-12")))))
+      (should-not asked)
+      (should (string-match-p "^\\* DONE Call the bank\n.*CLOSED: " (arca-task-test--text)))
+      ;; The silenced function is itself again afterwards.
+      (arca-task-test--nosy)
+      (should asked))))
+
+(ert-deftest arca-task-test-remove-deletes-the-entry-keeps-what-is-under-it-and-names-the-id ()
+  (arca-task-test--with-file
+    (should (equal (arca-task-apply '((op . "remove") (uid . "AB-12"))) "AB-12"))
+    (should (string-prefix-p "** TODO Find the number\n:PROPERTIES:\n:ID:       child-1\n:END:\n* DONE Old one\n"
+                             (arca-task-test--text)))
+    (should (equal removed '("AB-12")))))
+
+(ert-deftest arca-task-test-nothing-is-done-for-a-bad-edit-or-an-unknown-id ()
+  (arca-task-test--with-file
+    (dolist (edit '(((op . "explode") (uid . "AB-12"))
+                    ((op . "change") (uid . "AB-12") (title . "  "))
+                    ((op . "change") (uid . "AB-12") (title . "bell\a"))
+                    ((op . "change") (uid . "AB-12") (title . "x") (due . "2026-02-30"))
+                    ((op . "change") (uid . "AB-12") (title . "x") (due . "2026-12-01T24:61:00Z"))
+                    ((op . "change") (uid . "AB-12") (title . "x") (due . "tomorrow"))
+                    ((op . "change") (uid . "AB-12") (title . "x") (due . "2026-13-45T99:00:00Z"))
+                    ((op . "change") (title . "x"))
+                    ((op . "remove") (uid . "a b"))
+                    ((op . "remove") (uid . "missing"))
+                    ((op . "add") (title . 7))
+                    ((op . "add"))))
+      (should-not (arca-task-apply edit)))
+    (should-not (arca-task-apply (list '(op . "add") (cons 'title (make-string 201 ?x)))))
+    (should (equal (arca-task-test--text) arca-task-test--file))
+    (should-not removed)))
+
+(ert-deftest arca-task-test-off-unless-enabled ()
+  (arca-task-test--with-file
+    (let ((arca-task-enabled-function #'ignore))
+      (should-not (arca-task-apply '((op . "remove") (uid . "AB-12")))))
+    (should (equal (arca-task-test--text) arca-task-test--file))))
+
+(ert-deftest arca-task-test-a-failed-edit-leaves-the-buffer-as-it-was ()
+  (arca-task-test--with-file
+    (cl-letf (((symbol-function 'org-edit-headline) (lambda (&rest _) (error "boom"))))
+      (should-not (arca-task-apply '((op . "change") (uid . "AB-12") (title . "x")))))
+    (should (equal (arca-task-test--text) arca-task-test--file))
+    (with-current-buffer (find-buffer-visiting arca-task-file)
+      (should (equal (buffer-string) arca-task-test--file))
+      (should-not (buffer-modified-p)))))
+
+(ert-deftest arca-task-test-unsaved-edits-in-the-buffer-are-kept-and-saved-with-it ()
+  (arca-task-test--with-file
+    (with-current-buffer (find-file-noselect arca-task-file)
+      (goto-char (point-max)) (insert "* TODO Typed by hand\n"))
+    (should (arca-task-apply '((op . "done") (uid . "AB-12"))))
+    (should (string-match-p "^\\* TODO Typed by hand$" (arca-task-test--text)))))
+
+(ert-deftest arca-task-test-apply-file-reads-json ()
+  (arca-task-test--with-file
+    (let ((json (make-temp-file "arca-task-edit" nil ".json" "{\"op\": \"change\", \"uid\": \"AB-12\", \"title\": \"From JSON\", \"due\": null}")))
+      (unwind-protect
+          (progn (should (equal (arca-task-apply-file json) "AB-12"))
+                 (should (string-prefix-p "* TODO From JSON\n:PROPERTIES:" (arca-task-test--text)))
+                 (with-temp-file json (insert "not json"))
+                 (should-not (arca-task-apply-file json))
+                 (with-temp-file json (insert "[1, 2]"))
+                 (should-not (arca-task-apply-file json))
+                 (should-not (arca-task-apply-file "/nonexistent/edit.json")))
+        (delete-file json)))))
+
+;;; arca-task-test.el ends here

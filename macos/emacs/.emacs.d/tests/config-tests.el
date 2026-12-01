@@ -2850,6 +2850,14 @@ Together these hid 106 lines of roaming/notes/homelab.org."
     (let ((mr-x/arca-caldav--remove-ids nil))
       (should-error (mr-x/arca-caldav--answer-prompt "Delete this entry locally? ")))))
 
+(ert-deftest config-test-arca-task-edits-are-wired-to-the-sync ()
+  "Casa's task edits apply only in the syncing daemon and name removals to the helper."
+  (should (featurep 'arca-task))
+  (should (eq arca-task-enabled-function #'mr-x/arca-caldav-on-sync-machine-p))
+  (should (eq arca-task-removed-function #'mr-x/arca-sync-kick))
+  (should (memq 'mr-x/prompt-for-next-action arca-task-silenced-functions))
+  (should (equal (expand-file-name arca-task-file) (expand-file-name "~/roaming/notes/arca-tasks.org"))))
+
 (ert-deftest config-test-arca-sync-apply-takes-the-helpers-copy ()
   "The daemon swaps a pulled copy into its buffer, keeping point on its heading."
   (let* ((dir (file-name-as-directory (make-temp-file "arca-apply" t)))

@@ -2487,6 +2487,16 @@ Does nothing unless the sync is kept in this daemon."
   (when (require 'casa-agenda nil t)
     (setq casa-agenda-enabled-function #'mr-x/arca-caldav-on-sync-machine-p)
     (casa-agenda-mode 1))
+
+  ;; A task changed in Casa is changed here, in the one heading, by this
+  ;; daemon (lisp/arca-task.el): milliseconds, no sync. host-agent hands the
+  ;; edit over as a file. The save then posts the tree to Casa and starts the
+  ;; sync helper, which carries the change to the server; a removed heading's
+  ;; ID is named to the helper so it may delete it there.
+  (when (require 'arca-task nil t)
+    (setq arca-task-enabled-function #'mr-x/arca-caldav-on-sync-machine-p
+          arca-task-removed-function #'mr-x/arca-sync-kick
+          arca-task-silenced-functions '(mr-x/prompt-for-next-action)))
   ;; END org-caldav (ARCA)
 #+end_src
 
