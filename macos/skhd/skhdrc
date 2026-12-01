@@ -47,6 +47,16 @@ meh - j : yabai -m window --warp south
 meh - k : yabai -m window --warp north
 meh - l : yabai -m window --warp east
 
+# Iris Nav ladder (keymap v4 draft): window swap, window to space, space create/kill.
+hyper - left  : yabai -m window --swap west
+hyper - right : yabai -m window --swap east
+meh - left    : yabai -m window --space prev && yabai -m space --focus prev
+meh - right   : yabai -m window --space next && yabai -m space --focus next
+hyper - up    : yabai -m space --create && \
+                index="$(yabai -m query --spaces --display | jq 'map(select(."is-native-fullscreen" == false))[-1].index')" && \
+                yabai -m space --focus "${index}"
+hyper - down  : yabai -m space --destroy
+
 ctrl + alt - left : yabai -m window --resize left:-20:0
 ctrl + alt - right : yabai -m window --resize right:20:0
 ctrl + alt - up    : yabai -m window --resize top:0:-20

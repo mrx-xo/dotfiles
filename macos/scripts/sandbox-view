@@ -1,6 +1,6 @@
 #!/bin/bash
 # sandbox-view — open the MrX2 Screen Sharing window (sandbox Emacs and the agent
-# box live there) on the yabai "agent" space without stealing focus.
+# box live there) without stealing focus. Yabai leaves it unmanaged.
 # Requires Screen Sharing enabled on MrX2 (System Settings -> General -> Sharing).
 set -euo pipefail
 "$(dirname "$(readlink -f "$0")")/agent-space-ensure" >/dev/null 2>&1 || true
@@ -25,11 +25,11 @@ end tell
 return "none"
 APPLESCRIPT
 }
-# belt and braces: once the session window exists, pin it (the rule alone misses it)
+# Wait for the session window while dismissing the connection-type dialog.
 for _ in $(seq 1 30); do
   sleep 0.5
   dismiss_type_dialog
   if yabai -m query --windows | jq -e 'map(select(.app == "Screen Sharing" and .title == "MrX2")) | length > 0' >/dev/null 2>&1; then
-    yabai -m rule --apply agent-screenshare >/dev/null 2>&1; break
+    break
   fi
 done

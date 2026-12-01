@@ -77,8 +77,8 @@ yabai -m rule --add label=emacs-bookmark-picker app="^Emacs$" title="^Emacs Book
 yabai -m rule --add app="Messages" scratchpad="imessage" grid="6:6:1:1:4:4" manage=off
 yabai -m rule --add app="Discord" scratchpad="discord" grid="6:6:0:0:3:6" manage=off
 
-# Agent space: agent-owned Brave processes, sandbox Emacs, and the MrX2 Screen
-# Sharing window (sandbox-view) live on a space labelled "agent". Personal Brave
+# Agent space: agent-owned Brave processes and sandbox Emacs live on a space
+# labelled "agent". Screen Sharing stays unmanaged on its chosen desktop. Personal Brave
 # has no assignment. macOS destroys that space when its display goes away, so the helper is
 # re-run on display changes (and by agent-open/sandbox-view themselves).
 # See docs/agent-fleet-ops.md section 5.
