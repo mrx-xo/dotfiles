@@ -52,6 +52,26 @@
     (should (eq (buffer-local-value 'major-pane--tab-attention b) 'done))
     (should (eq (buffer-local-value 'major-pane--attention-reason b) 'finished))))
 
+;; Closest case: `major-pane-attention-events-record-reason'.  Kept
+;; separate because a phone turn never emits an agent-shell event; it
+;; arrives through `syzygy-live-turn-state-change-hook', a different
+;; entry point with its own failure mode (the hook not being wired).
+(ert-deftest major-pane-attention-phone-turn-marks-busy-then-finished ()
+  "A turn started from the phone spins the tab, then flags it finished."
+  (major-pane-attention-test--with-chats (a)
+    (should (memq #'major-pane--attention-note-remote-turn
+                  (bound-and-true-p syzygy-live-turn-state-change-hook)))
+    (with-current-buffer a
+      (setq-local syzygy-live--remote-turn-active t)
+      (major-pane--attention-note-remote-turn))
+    (should (eq (buffer-local-value 'major-pane--tab-attention a) 'busy))
+    (with-current-buffer a
+      (setq-local syzygy-live--remote-turn-active nil)
+      (major-pane--attention-note-remote-turn))
+    (should (eq (buffer-local-value 'major-pane--tab-attention a) 'done))
+    (should (eq (buffer-local-value 'major-pane--attention-reason a) 'finished))
+    (should (equal (major-pane-attention-queue) (list a)))))
+
 (ert-deftest major-pane-attention-queue-waiting-first-then-newest ()
   "Waiting chats come before finished ones; each group is newest first."
   (major-pane-attention-test--with-chats (fin-old fin-new wait-new wait-old busy idle)

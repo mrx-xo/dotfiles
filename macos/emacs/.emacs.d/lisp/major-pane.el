@@ -1618,6 +1618,27 @@ is skipped."
 (with-eval-after-load 'agent-shell
   (advice-add 'agent-shell--emit-event :after #'major-pane--attention-note-event))
 
+;; A turn started from the phone never passes through shell-maker, so
+;; agent-shell emits neither `input-submitted' nor `turn-complete' for
+;; it.  syzygy-live tracks that lifecycle itself and runs this hook, with
+;; the conversation buffer current, on each start and finish.
+(defvar syzygy-live--remote-turn-active)
+
+(defun major-pane--attention-note-remote-turn ()
+  "Mirror a phone-owned turn's start or finish onto this buffer's tab.
+On `syzygy-live-turn-state-change-hook'.  A start counts as
+`input-submitted', a finish as `turn-complete', so a phone turn spins,
+turns green and joins the needs-me queue exactly like a desk turn."
+  (major-pane--attention-note-event
+   :event (if (bound-and-true-p syzygy-live--remote-turn-active)
+              'input-submitted
+            'turn-complete)))
+
+;; `add-hook' on a not-yet-defined hook variable is fine, so this needs
+;; no `require' and major-pane stays independent of SYZYGY.
+(add-hook 'syzygy-live-turn-state-change-hook
+          #'major-pane--attention-note-remote-turn)
+
 ;;; "Needs me next" queue
 ;;
 ;; One list of the conversations waiting on you: approvals and questions
