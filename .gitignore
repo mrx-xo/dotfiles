@@ -79,3 +79,6 @@ node_modules/
 .mcp.json
 macos/scripts/lights/.venv/
 __pycache__/
+
+# Runtime backup written by org-caldav; holds personal calendar entries.
+macos/emacs/.emacs.d/org-caldav-backup.org
