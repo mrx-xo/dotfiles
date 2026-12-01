@@ -2348,10 +2348,14 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
         "The (QUESTION . ANSWER) pairs this box has answered, oldest first.")
       (defvar-local mr-x/quick-ask--thread-session nil
         "The review session this box asks through, or nil outside a review.")
-      (defvar-local mr-x/quick-ask--thread-floor 0
-        "Id of the last thread entry when the box opened; older ones are not shown.")
+      (defvar-local mr-x/quick-ask--mine nil
+        "Ids of the thread's question entries this box asked.  It shows only those.")
+      (defvar-local mr-x/quick-ask--stale nil
+        "(QUESTION . LINE) for questions that were never asked, kept on screen.")
+      (defvar-local mr-x/quick-ask--typed nil
+        "Text typed in the input line when a redraw took it, put back by the next one.")
       (defvar-local mr-x/quick-ask--awaiting nil
-        "The review question just sent, as (TEXT . QUESTIONS-BEFORE), until it is answered.")
+        "The review question just sent, as (TEXT . LAST-ID-BEFORE), until its entry is claimed.")
       (defvar-local mr-x/quick-ask--drawn-key nil
         "What the box last drew from the thread, so a streamed chunk does not redraw it.")
       (defvar-local mr-x/quick-ask--context-sent nil
@@ -2716,6 +2720,11 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
   Cleans up the subscription, timer, and optionally interrupts the shell process."
         (interactive)
         (message "Quick Ask: aborting...")
+        ;; A review question still waiting for its agent is dropped with the box.
+        (when (and mr-x/quick-ask--thread-session mr-x/quick-ask--awaiting
+                   (diff-haven-thread-waiting-p mr-x/quick-ask--thread-session))
+          (let ((mr-x/quick-ask--submitting t))
+            (diff-haven-thread-cancel-waiting mr-x/quick-ask--thread-session)))
         ;; Cancel thinking animation
         (when mr-x/quick-ask--thinking-timer
           (cancel-timer mr-x/quick-ask--thinking-timer)
@@ -3226,11 +3235,9 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                         (diff-haven-thread-chip-here (car region) (cdr region))
                       (diff-haven-thread-chip-here)))))))
 
-      (defun mr-x/quick-ask--thread-questions (session)
-        "How many questions the thread of SESSION has added since the box opened."
-        (seq-count (lambda (e) (and (eq (plist-get e :kind) 'question)
-                                    (> (plist-get e :id) mr-x/quick-ask--thread-floor)))
-                   (diff-haven-thread-entries session)))
+      (defun mr-x/quick-ask--thread-max-id (session)
+        "The highest entry id in SESSION's thread, 0 when empty."
+        (apply #'max 0 (mapcar (lambda (e) (plist-get e :id)) (diff-haven-thread-entries session))))
 
       (defun mr-x/quick-ask--failed-text (answer)
         "The line a failed ANSWER leaves in the box, after whatever it said."
@@ -3241,12 +3248,22 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
 
       (defun mr-x/quick-ask--thread-view (session)
         "What the box shows of SESSION's thread: (:exchanges LIST :waiting (QUESTION . STATUS)).
-      Waiting is nil once everything asked has an answer.  A notice, or a failed
+      The box shows only questions it asked itself.  A notice, or a failed
       answer, is a short line the box shows rather than drops."
-        (let* ((entries (seq-filter (lambda (e) (> (plist-get e :id) mr-x/quick-ask--thread-floor))
-                                    (diff-haven-thread-entries session)))
+        (let* ((entries (diff-haven-thread-entries session))
                exchanges waiting)
-          (dolist (question (seq-filter (lambda (e) (eq (plist-get e :kind) 'question)) entries))
+          ;; The entry of the question just sent: now, or when its wait ends.
+          (when mr-x/quick-ask--awaiting
+            (when-let ((entry (seq-find (lambda (e) (and (eq (plist-get e :kind) 'question)
+                                                         (> (plist-get e :id) (cdr mr-x/quick-ask--awaiting))
+                                                         (not (memq (plist-get e :id) mr-x/quick-ask--mine))
+                                                         (equal (plist-get e :text) (car mr-x/quick-ask--awaiting))))
+                                        entries)))
+              (setq mr-x/quick-ask--mine (append mr-x/quick-ask--mine (list (plist-get entry :id)))
+                    mr-x/quick-ask--awaiting nil)))
+          (dolist (question (seq-filter (lambda (e) (and (eq (plist-get e :kind) 'question)
+                                                         (memq (plist-get e :id) mr-x/quick-ask--mine)))
+                                        entries))
             (let* ((text (plist-get question :text))
                    (answer (seq-find (lambda (e) (and (eq (plist-get e :kind) 'answer)
                                                       (eql (plist-get e :question-id) (plist-get question :id))))
@@ -3255,73 +3272,80 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                 ((or 'nil 'streaming) (setq waiting (cons text "thinking")))
                 ('done (push (cons text (plist-get answer :text)) exchanges))
                 (_ (push (cons text (mr-x/quick-ask--failed-text answer)) exchanges)))))
-          ;; A question sent but not yet in the thread waits behind a notice, or
+          ;; A question sent but not in the thread yet waits behind a notice, or
           ;; was never asked (the wait was cancelled, or the retry failed).
-          (when (and mr-x/quick-ask--awaiting
-                     (<= (mr-x/quick-ask--thread-questions session) (cdr mr-x/quick-ask--awaiting)))
-            (let ((notice (plist-get (car (last (seq-filter (lambda (e) (eq (plist-get e :kind) 'notice)) entries)))
+          (when mr-x/quick-ask--awaiting
+            (let ((notice (plist-get (car (last (seq-filter (lambda (e) (and (eq (plist-get e :kind) 'notice)
+                                                                             (> (plist-get e :id) (cdr mr-x/quick-ask--awaiting))))
+                                                            entries)))
                                      :text)))
-              (if (and (fboundp 'diff-haven-thread-agent--waiting-item)
-                       (diff-haven-thread-agent--waiting-item session))
+              (if (diff-haven-thread-waiting-p session)
                   (setq waiting (cons (car mr-x/quick-ask--awaiting) (or notice "waiting for the agent")))
-                (push (cons (car mr-x/quick-ask--awaiting) (or notice "The question was not asked."))
-                      exchanges)
+                (setq mr-x/quick-ask--stale
+                      (append mr-x/quick-ask--stale
+                              (list (cons (car mr-x/quick-ask--awaiting) (or notice "The question was not asked.")))))
                 (setq mr-x/quick-ask--awaiting nil))))
-          (when (and mr-x/quick-ask--awaiting
-                     (> (mr-x/quick-ask--thread-questions session) (cdr mr-x/quick-ask--awaiting)))
-            (setq mr-x/quick-ask--awaiting nil))
-          (list :exchanges (nreverse exchanges) :waiting waiting)))
+          (list :exchanges (append (nreverse exchanges) mr-x/quick-ask--stale) :waiting waiting)))
+
+      (defun mr-x/quick-ask--input-text ()
+        "What is typed in the input line, or nil."
+        (when (and (markerp mr-x/quick-ask--input-start) (marker-buffer mr-x/quick-ask--input-start)
+                   (markerp mr-x/quick-ask--input-end))
+          (let ((text (string-trim (buffer-substring-no-properties
+                                    mr-x/quick-ask--input-start mr-x/quick-ask--input-end))))
+            (and (not (string-empty-p text)) text))))
 
       (defun mr-x/quick-ask--thread-sync ()
-        "Redraw this box from its review's thread, when what it shows has changed."
+        "Redraw this box from its review's thread, when what it shows has changed.
+      Text typed in the input line survives the redraw."
         (let* ((view (mr-x/quick-ask--thread-view mr-x/quick-ask--thread-session))
                (exchanges (plist-get view :exchanges))
                (waiting (plist-get view :waiting))
                (key (list exchanges waiting)))
           (unless (equal key mr-x/quick-ask--drawn-key)
             (setq mr-x/quick-ask--drawn-key key)
-            (if waiting
-                (mr-x/quick-ask--draw-waiting (car waiting) (cdr waiting))
-              (when exchanges
-                (let ((last (car (last exchanges))))
-                  (setq mr-x/quick-ask--question (car last)
-                        mr-x/quick-ask--response (cdr last)))
-                (when mr-x/quick-ask--thinking-timer
-                  (cancel-timer mr-x/quick-ask--thinking-timer)
-                  (setq mr-x/quick-ask--thinking-timer nil))
-                (let ((typed (and (markerp mr-x/quick-ask--input-start)
-                                  (string-trim (buffer-substring-no-properties
-                                                mr-x/quick-ask--input-start mr-x/quick-ask--input-end)))))
-                  (setq mr-x/quick-ask--exchanges exchanges)
-                  (mr-x/quick-ask--show-exchanges exchanges)
-                  (when (and typed (not (string-empty-p typed)) (markerp mr-x/quick-ask--input-start))
-                    (save-excursion
-                      (goto-char mr-x/quick-ask--input-start)
-                      (insert typed)))))))))
+            (cond
+             (waiting
+              (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
+              (mr-x/quick-ask--draw-waiting (car waiting) (cdr waiting)))
+             (exchanges
+              (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
+              (let ((last (car (last exchanges))))
+                (setq mr-x/quick-ask--question (car last)
+                      mr-x/quick-ask--response (cdr last)))
+              (when mr-x/quick-ask--thinking-timer
+                (cancel-timer mr-x/quick-ask--thinking-timer)
+                (setq mr-x/quick-ask--thinking-timer nil))
+              (setq mr-x/quick-ask--exchanges exchanges)
+              (mr-x/quick-ask--show-exchanges exchanges))))))
 
       (defun mr-x/quick-ask--on-thread-changed (session _entry)
-        "Redraw an open box that asks through SESSION."
-        (when-let* ((buf (get-buffer "*quick-ask*"))
-                    ((buffer-live-p buf))
-                    ((not mr-x/quick-ask--submitting))
-                    ((eq session (buffer-local-value 'mr-x/quick-ask--thread-session buf))))
-          (with-current-buffer buf (mr-x/quick-ask--thread-sync))))
+        "Redraw an open box that asks through SESSION.
+      An error here must not reach the thread, which is mid-question."
+        (with-demoted-errors "Quick Ask: %S"
+          (when-let* ((buf (get-buffer "*quick-ask*"))
+                      ((buffer-live-p buf))
+                      ((not mr-x/quick-ask--submitting))
+                      ((eq session (buffer-local-value 'mr-x/quick-ask--thread-session buf))))
+            (with-current-buffer buf (mr-x/quick-ask--thread-sync)))))
 
       (with-eval-after-load 'diff-haven-thread
         (add-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed))
 
       (defun mr-x/quick-ask--submit-thread (session question)
-        "Ask QUESTION through SESSION's review thread; the box redraws from the thread."
+        "Ask QUESTION through SESSION's review thread; the box redraws from the thread.
+      When the thread refuses (busy, or a question waiting), the box is left as it was."
         (require 'diff-haven-thread-agent)
         (let ((chips (mr-x/quick-ask--thread-chips))
-              (before (mr-x/quick-ask--thread-questions session)))
-          (setq mr-x/quick-ask--awaiting (cons question before))
-          (condition-case err
-              (let ((mr-x/quick-ask--submitting t))
-                (diff-haven-thread-ask session question chips))
-            (error (setq mr-x/quick-ask--awaiting nil)
-                   (signal (car err) (cdr err))))
-          (setq mr-x/quick-ask--drawn-key nil)
+              (before (mr-x/quick-ask--thread-max-id session)))
+          (let ((mr-x/quick-ask--submitting t))
+            (diff-haven-thread-ask session question chips))
+          (setq mr-x/quick-ask--awaiting (cons question before)
+                ;; The question is sent: its text is no longer a draft.
+                mr-x/quick-ask--typed nil
+                mr-x/quick-ask--input-start nil
+                mr-x/quick-ask--input-end nil
+                mr-x/quick-ask--drawn-key nil)
           (mr-x/quick-ask--thread-sync)))
 
       (defun mr-x/quick-ask--submit-session (question)
@@ -3441,7 +3465,11 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
             (add-text-properties mr-x/quick-ask--context-end input '(read-only t))
             (put-text-property (1- input) input 'rear-nonsticky '(read-only))
             (add-text-properties (1+ input) (point-max) '(read-only t)))
-          (goto-char mr-x/quick-ask--input-start)))
+          (when mr-x/quick-ask--typed
+            (goto-char mr-x/quick-ask--input-start)
+            (insert mr-x/quick-ask--typed)
+            (setq mr-x/quick-ask--typed nil))
+          (goto-char (max mr-x/quick-ask--input-start (1- mr-x/quick-ask--input-end)))))
 
       (defun mr-x/quick-ask--enter-response-phase ()
         "Put the box in its response phase and show it."
@@ -3465,30 +3493,21 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
         (mr-x/quick-ask--enter-response-phase))
 
       (defun mr-x/quick-ask--show-response (question response)
-        "Render QUESTION and RESPONSE in the popup buffer, under what it answered before."
+        "Render QUESTION and RESPONSE in the popup buffer, under what it answered before.
+      A failed turn (RESPONSE nil) leaves a failed line and keeps the input line."
         ;; Stop thinking animation
         (when mr-x/quick-ask--thinking-timer
           (cancel-timer mr-x/quick-ask--thinking-timer)
           (setq mr-x/quick-ask--thinking-timer nil))
-        (if response
-            ;; RESPONSE contains only agent messages, with original Markdown.
-            (let ((clean-response (string-trim response)))
-              (setq mr-x/quick-ask--question question)
-              (setq mr-x/quick-ask--response clean-response)
-              (setq mr-x/quick-ask--exchanges
-                    (append mr-x/quick-ask--exchanges (list (cons question clean-response))))
-              (mr-x/quick-ask--show-exchanges mr-x/quick-ask--exchanges))
-          (let ((inhibit-read-only t))
-            (erase-buffer)
-            (remove-overlays)
-            (setq mr-x/quick-ask--input-start nil
-                  mr-x/quick-ask--input-end nil
-                  mr-x/quick-ask--field-overlay nil)
-            (setq-local header-line-format
-                        (propertize " Request failed" 'face '(:weight bold :foreground "#bf616a")))
-            (insert "Error: no response received")
-            (goto-char (point-min)))
-          (mr-x/quick-ask--enter-response-phase)))
+        ;; RESPONSE contains only agent messages, with original Markdown.
+        (let ((clean-response (and response (string-trim response))))
+          (when clean-response
+            (setq mr-x/quick-ask--question question)
+            (setq mr-x/quick-ask--response clean-response))
+          (setq mr-x/quick-ask--exchanges
+                (append mr-x/quick-ask--exchanges
+                        (list (cons question (or clean-response "Failed: no response received")))))
+          (mr-x/quick-ask--show-exchanges mr-x/quick-ask--exchanges)))
 
       ;; Main entry point
       (defun mr-x/quick-ask ()
@@ -3527,11 +3546,9 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
                 (when-let ((session (with-current-buffer source-buf
                                       (or (bound-and-true-p diff-haven-pane--session)
                                           (bound-and-true-p diff-haven-panel--session)))))
-                  ;; In a review the thread is the record: show only what is added from here.
-                  (setq mr-x/quick-ask--thread-session session
-                        mr-x/quick-ask--thread-floor
-                        (apply #'max 0 (mapcar (lambda (e) (plist-get e :id))
-                                               (diff-haven-thread-entries session)))))
+                  ;; In a review the thread is the record: this box shows what it asks.
+                  (require 'diff-haven-thread-agent)
+                  (setq mr-x/quick-ask--thread-session session))
                 (setq mr-x/quick-ask--source-region
                       (when region-active (cons region-beg region-end)))
                 (setq mr-x/quick-ask--context-items nil)

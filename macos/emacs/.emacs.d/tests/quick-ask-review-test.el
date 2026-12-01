@@ -3,6 +3,7 @@
 (require 'diff-haven-session-test)
 (require 'syzygy-park)
 (require 'posframe)
+(require 'display-line-numbers)
 (require 'evil)
 (require 'markdown-mode)
 (require 'agent-shell-ui)
@@ -1065,4 +1066,118 @@ through in the body colour, a light notch at the left of the second line."
                   ((symbol-function 'diff-haven-thread-view-show) (lambda (session) (setq shown session))))
           (mr-x/quick-ask--surface-session)
           (should (eq shown s)))))))
+
+(defmacro quick-ask-review-test--author-busy (ready &rest body)
+  "BODY with the answering agent busy until READY is set; `retry' holds the retry."
+  (declare (indent 1))
+  `(let* (retry
+          (diff-haven-thread-agent-function
+           (lambda (_s)
+             (or ,ready
+                 (diff-haven-thread-agent-wait "busy" "the author is busy"
+                                               (lambda (r) (setq retry r) (lambda ())))))))
+     ,@body))
+
+(defun quick-ask-review-test--type-only (text)
+  (goto-char mr-x/quick-ask--input-start)
+  (insert text))
+
+(defun quick-ask-review-test--questions (s)
+  (seq-count (lambda (e) (eq (plist-get e :kind) 'question)) (diff-haven-thread-entries s)))
+
+(ert-deftest quick-ask-box-ignores-a-question-it-did-not-ask ()
+  ;; Q1 waits for a busy author; a new box is open and a draft typed when
+  ;; the retry adds Q1's entry.  The box keeps its draft and its input.
+  (quick-ask-review-test--in-review s
+    (let (ready)
+      (quick-ask-review-test--author-busy ready
+        (diff-haven-thread-ask s "Q1")
+        (mr-x/quick-ask)
+        (with-current-buffer "*quick-ask*"
+          (quick-ask-review-test--type-only "Q2 draft"))
+        (setq ready agent)
+        (funcall retry)
+        (accept-process-output nil 0.2)
+        (should (= 1 (quick-ask-review-test--questions s)))
+        (with-current-buffer "*quick-ask*"
+          (should (eq mr-x/quick-ask--phase 'input))
+          (should (equal (mr-x/quick-ask--input-text) "Q2 draft"))
+          (should-not (string-match-p "Q1" (quick-ask-review-test--box)))
+          (should-not (eq (current-local-map) mr-x/quick-ask-waiting-map)))))))
+
+(ert-deftest quick-ask-abort-drops-a-waiting-review-question ()
+  (quick-ask-review-test--in-review s
+    (let (ready)
+      (quick-ask-review-test--author-busy ready
+        (mr-x/quick-ask)
+        (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "Q1"))
+        (should (diff-haven-thread-waiting-p s))
+        (with-current-buffer "*quick-ask*" (mr-x/quick-ask--abort))
+        (should-not (diff-haven-thread-waiting-p s))
+        ;; Nothing is asked behind the user's back.
+        (setq ready agent)
+        (accept-process-output nil 0.1)
+        (should (= 0 (quick-ask-review-test--questions s)))))))
+
+(ert-deftest quick-ask-refusal-leaves-the-typed-follow-up-and-the-box-alone ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "Because.")
+    (quick-ask-review-test--done 'ok)
+    (let (ready)
+      (cl-flet ((refused (why)
+                  (with-current-buffer "*quick-ask*"
+                    (quick-ask-review-test--type-only "again?")
+                    (let ((before (buffer-string)) (n (quick-ask-review-test--questions s)))
+                      (should-error (mr-x/quick-ask--submit) :type 'user-error)
+                      (ert-info (why)
+                        (should (equal (buffer-string) before))
+                        (should (equal (mr-x/quick-ask--input-text) "again?"))
+                        (should (eq mr-x/quick-ask--phase 'response))
+                        (should-not mr-x/quick-ask--awaiting)
+                        (should (= n (quick-ask-review-test--questions s))))
+                      (delete-region mr-x/quick-ask--input-start (1- mr-x/quick-ask--input-end))))))
+        ;; The thread is busy with an answer from elsewhere.
+        (let ((busy (diff-haven-thread-add s 'answer :question-id 99 :state 'streaming :text "")))
+          (refused "busy")
+          (diff-haven-thread-update s (plist-get busy :id) :state 'done))
+        ;; A question from elsewhere waits for its agent.
+        (quick-ask-review-test--author-busy ready
+          (diff-haven-thread-ask s "elsewhere?")
+          (should (diff-haven-thread-waiting-p s))
+          (refused "waiting")
+          (diff-haven-thread-cancel-waiting s))))))
+
+(ert-deftest quick-ask-draft-survives-the-waiting-redraw ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "Because.")
+    (quick-ask-review-test--done 'ok)
+    (let (ready)
+      (quick-ask-review-test--author-busy ready
+        (diff-haven-thread-ask s "late?")
+        (with-current-buffer "*quick-ask*"
+          (quick-ask-review-test--type-only "draft")
+          (setq mr-x/quick-ask--awaiting (cons "late?" 0))
+          (mr-x/quick-ask--thread-sync)
+          (should (eq mr-x/quick-ask--phase 'waiting)))
+        (diff-haven-thread-cancel-waiting s)
+        (with-current-buffer "*quick-ask*"
+          (should (eq mr-x/quick-ask--phase 'response))
+          (should (equal (mr-x/quick-ask--input-text) "draft")))))))
+
+(ert-deftest quick-ask-failed-turn-outside-a-review-keeps-the-sitting ()
+  (with-temp-buffer
+    (mr-x/quick-ask-mode)
+    (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
+      (mr-x/quick-ask--show-response "why?" "Because.")
+      (mr-x/quick-ask--show-response "again?" nil))
+    (let ((text (quick-ask-review-test--box)))
+      (should (< (string-match "why\\?" text) (string-match "Because" text)
+                 (string-match "again\\?" text) (string-match "Failed: no response" text))))
+    (should (equal mr-x/quick-ask--response "Because."))
+    (should (markerp mr-x/quick-ask--input-start))
+    (should (eq (overlay-get mr-x/quick-ask--field-overlay 'local-map) mr-x/quick-ask-input-map))))
 
