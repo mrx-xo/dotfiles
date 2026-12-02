@@ -11720,6 +11720,32 @@ coming from the provider untouched."
         (setq agent-shell-sidebar-width "5%"))
 
 
+      ;; Deliberately hidden sessions (`major-pane-exclude-buffer': a review's
+      ;; answering agent, Quick Ask) stay out of the manager and out of the
+      ;; `SPC c j' prefix picker.  `ejected' chats are real and stay listed.
+      ;; Advice on the two lists' builders; `agent-shell-buffers' itself is
+      ;; left alone because other code needs every shell.
+      (defun mr-x/agent-shell-hidden-p (buffer)
+        "Non-nil when BUFFER is a deliberately hidden background session."
+        (and (buffer-live-p buffer)
+             (eq t (buffer-local-value 'major-pane--excluded buffer))))
+
+      (defun mr-x/agent-shell-manager-hide-excluded (groups)
+        "Drop hidden sessions from GROUPS, `agent-shell-manager--groups' output.
+Each group is (NAME ENTRY...) and each ENTRY starts with its buffer; a
+group left empty is dropped."
+        (delq nil
+              (mapcar (lambda (group)
+                        (let ((entries (cl-remove-if
+                                        (lambda (entry) (mr-x/agent-shell-hidden-p (car entry)))
+                                        (cdr group))))
+                          (and entries (cons (car group) entries))))
+                      groups)))
+
+      (defun mr-x/agent-shell-attention-hide-excluded (records)
+        "Drop hidden sessions from RECORDS, each (BUFFER ENTRY STATUS)."
+        (cl-remove-if (lambda (record) (mr-x/agent-shell-hidden-p (car record))) records))
+
       ;; Agent Shell Attention - Mode-line indicator for pending agent buffers
       (use-package agent-shell-attention
         :ensure (:host github :repo "ultronozm/agent-shell-attention.el")
@@ -11748,6 +11774,8 @@ coming from the provider untouched."
         ;; companion; SPC c N arms a conversation.  Design doc:
         ;; macos/docs/superpowers/specs/2026-09-05-agent-shell-phone-push-design.md
         (require 'agent-shell-push)
+        (advice-add 'agent-shell-attention--active-entry-records
+                    :filter-return #'mr-x/agent-shell-attention-hide-excluded)
         (agent-shell-attention-mode 1))
 
 
@@ -11990,6 +12018,8 @@ picker-free on purpose."
         :config
         ;; Position manager window (options: left, right, top, bottom, nil for no auto-display)
         (setq agent-shell-manager-side nil)
+        (advice-add 'agent-shell-manager--groups
+                    :filter-return #'mr-x/agent-shell-manager-hide-excluded)
         ;; The pane owns chat names: the manager shows and edits the same
         ;; labels as the pane tabs instead of keeping its own list.
         (require 'major-pane)
