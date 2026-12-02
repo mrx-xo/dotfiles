@@ -1568,18 +1568,44 @@ coming from the provider untouched."
          "m a" '(agent-recall-catalogue-browse :wk "browse catalogue")
          "m j" '(mr-x/bookmark-jump-no-sessions :wk "jump to bookmark")))
 
+      (defun mr-x/review-capture-target (go)
+        "Send the selection to the open review's chat, when this is a review buffer.
+A hook function of `agent-shell-refs-capture-target-functions': return
+non-nil when it took the selection.  In a review pane the selection
+becomes a chip in the review's chat; GO (the \"and go\" commands) also
+moves into the chat.  The panel has no code selection: GO just shows and
+focuses the chat, and a plain capture asks for lines in a pane."
+        (let ((session (or (and (bound-and-true-p diff-haven-pane--session)
+                                diff-haven-pane--session)
+                           (and (bound-and-true-p diff-haven-panel--session)
+                                diff-haven-panel--session))))
+          (when (and session
+                     (boundp 'diff-haven-session--current)
+                     (eq session diff-haven-session--current))
+            (cond
+             ((bound-and-true-p diff-haven-pane--session)
+              (diff-haven-thread-view-attach)
+              (when go (diff-haven-thread-view-focus)))
+             (go (diff-haven-thread-view-focus))
+             (t (user-error "Select lines in a review pane to attach them")))
+            t)))
+      (add-hook 'agent-shell-refs-capture-target-functions
+                #'mr-x/review-capture-target)
+
       (defun mr-x/agent-shell-refs-capture-and-go ()
         "Capture region as a ref, drop its [ref N] marker at the prompt,
 land in insert mode ready to write about it.  Use SPC c a R for a
-silent context-only capture with no marker."
+silent context-only capture with no marker.  In a review, the selection
+goes to the review's chat instead."
         (interactive)
-        (agent-shell-refs-capture)
-        (when-let* ((buf (agent-shell-refs--find-shell-buffer)))
-          ;; Just-captured ref is newest in capture order → number = count.
-          ;; insert-marker handles the window-focus jump itself.
-          (let ((n (length (buffer-local-value 'agent-shell-refs--list buf))))
-            (agent-shell-refs-insert-marker n))
-          (mr-x/agent-shell-smart-insert)))
+        (unless (agent-shell-refs--target-taken-p t)
+          (agent-shell-refs-capture)
+          (when-let* ((buf (agent-shell-refs--find-shell-buffer)))
+            ;; Just-captured ref is newest in capture order → number = count.
+            ;; insert-marker handles the window-focus jump itself.
+            (let ((n (length (buffer-local-value 'agent-shell-refs--list buf))))
+              (agent-shell-refs-insert-marker n))
+            (mr-x/agent-shell-smart-insert))))
 
       (defun mr-x/agent-shell-refs-capture-pick-and-go ()
         "Capture region as a ref on a PICKED conversation, then go write.
@@ -1588,23 +1614,25 @@ ref and its [ref N] marker land in whichever conversation you choose
 instead of the one the current buffer refers to.  SPC c a r stays
 picker-free on purpose."
         (interactive)
-        ;; Snapshot before the picker: a minibuffer or hydra in between
-        ;; can drop the region or leave another buffer current.
-        (let ((src (current-buffer))
-              (sel (agent-shell-refs--selection)))
-          (unless (or sel (derived-mode-p 'image-mode))
-            (user-error "No region selected"))
-          (major-pane-pick-buffer
-           (lambda (buf)
-             (when (buffer-live-p src)
-               (with-current-buffer src
-                 (agent-shell-refs-capture buf sel))
-               (major-pane-goto-conversation buf)
-               (agent-shell-refs-insert-marker
-                (length (buffer-local-value 'agent-shell-refs--list buf))
-                buf)
-               (mr-x/agent-shell-smart-insert)))
-           'send-region)))
+        ;; A review has one chat, so no picker there.
+        (unless (agent-shell-refs--target-taken-p t)
+          ;; Snapshot before the picker: a minibuffer or hydra in between
+          ;; can drop the region or leave another buffer current.
+          (let ((src (current-buffer))
+                (sel (agent-shell-refs--selection)))
+            (unless (or sel (derived-mode-p 'image-mode))
+              (user-error "No region selected"))
+            (major-pane-pick-buffer
+             (lambda (buf)
+               (when (buffer-live-p src)
+                 (with-current-buffer src
+                   (agent-shell-refs-capture buf sel))
+                 (major-pane-goto-conversation buf)
+                 (agent-shell-refs-insert-marker
+                  (length (buffer-local-value 'agent-shell-refs--list buf))
+                  buf)
+                 (mr-x/agent-shell-smart-insert)))
+             'send-region))))
 
       (defun mr-x/agent-shell-refs-reply-and-go (n)
         "Insert a [ref N] reply marker at the prompt, land in insert mode."

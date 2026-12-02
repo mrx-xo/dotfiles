@@ -207,6 +207,31 @@ and an earlier SEL is used when the region is no longer active."
       (kill-buffer picked)
       (kill-buffer default))))
 
+(ert-deftest agent-shell-refs-capture-target-hook-takes-the-selection-first ()
+  "A hook function that takes the selection stops the capture and sees GO.
+An explicit SHELL-BUF or SEL means the caller already chose, so the hook is
+not asked."
+  (let ((picked (generate-new-buffer " *refs-picked*"))
+        (asked nil))
+    (unwind-protect
+        (with-temp-buffer
+          (insert "alpha\nbravo\n")
+          (cl-letf (((symbol-function 'agent-shell-refs--find-shell-buffer)
+                     (lambda () (error "Must not look for a conversation")))
+                    ((symbol-function 'agent-shell-refs--update-input-preview)
+                     #'ignore))
+            (let ((agent-shell-refs-capture-target-functions
+                   (list (lambda (go) (push go asked) t))))
+              (agent-shell-refs-capture)
+              (should (equal '(nil) asked))
+              (should (agent-shell-refs--target-taken-p t))
+              (should (equal '(t nil) asked))
+              (setq asked nil)
+              (agent-shell-refs-capture picked (cons 1 6))
+              (should-not asked)
+              (should (= 1 (length (buffer-local-value 'agent-shell-refs--list picked)))))))
+      (kill-buffer picked))))
+
 (ert-deftest agent-shell-refs-insert-marker-targets-the-given-shell-buffer ()
   "A SHELL-BUF argument puts the marker in that conversation's prompt."
   (let ((picked (generate-new-buffer " *refs-picked*")))

@@ -9,6 +9,7 @@
 (require 'agent-shell-ui)
 (require 'agent-shell-markdown)
 (require 'agent-shell)
+(require 'agent-shell-refs)
 (require 'diff-haven-walkthrough-test)
 (require 'diff-haven-thread-agent)
 (require 'diff-haven-thread-test)
@@ -1143,8 +1144,6 @@
         (delete-file file)
         (kill-buffer buf)))))
 
-(provide 'quick-ask-review-test)
-;;; quick-ask-review-test.el ends here
 
 (defun quick-ask-review-test--dark-wrap-p (pos)
   "Non-nil when the row at POS wraps onto a prefix painted in the card's dark colour.
@@ -1472,3 +1471,75 @@ through in the body colour, a light notch at the left of the second line."
     (should (markerp mr-x/quick-ask--input-start))
     (should (eq (overlay-get mr-x/quick-ask--field-overlay 'local-map) mr-x/quick-ask-input-map))))
 
+
+;;; Reference capture inside a review
+
+(defun quick-ask-review-test--load-emacs-org-defuns (&rest names)
+  "Evaluate the top-level `defun' of each of NAMES from emacs.org."
+  (with-temp-buffer
+    (setq-local lexical-binding t)
+    (insert-file-contents
+     (expand-file-name "../emacs.org" (file-name-directory (or load-file-name buffer-file-name))))
+    (dolist (name names)
+      (goto-char (point-min))
+      (search-forward (format "(defun %s " name))
+      (goto-char (match-beginning 0))
+      (eval (read (current-buffer)) t))))
+
+(quick-ask-review-test--load-emacs-org-defuns
+ 'mr-x/review-capture-target
+ 'mr-x/agent-shell-refs-capture-and-go
+ 'mr-x/agent-shell-refs-capture-pick-and-go)
+
+(defmacro quick-ask-review-test--with-review-buffer (var session &rest body)
+  "Run BODY in a temp buffer with VAR (pane or panel) bound to the live SESSION.
+Records the calls to attach, focus and the pickers in `calls'."
+  (declare (indent 2))
+  `(let ((calls nil)
+         (diff-haven-session--current ,session)
+         (agent-shell-refs-capture-target-functions '(mr-x/review-capture-target)))
+     (cl-letf (((symbol-function 'diff-haven-thread-view-attach)
+                (lambda () (push 'attach calls)))
+               ((symbol-function 'diff-haven-thread-view-focus)
+                (lambda () (push 'focus calls)))
+               ((symbol-function 'major-pane-pick-buffer)
+                (lambda (&rest _) (push 'picker calls)))
+               ((symbol-function 'agent-shell-refs--find-shell-buffer)
+                (lambda () (push 'find-chat calls) nil)))
+       (with-temp-buffer
+         (setq-local ,var 'review-session)
+         ,@body))))
+
+(ert-deftest review-capture-in-a-pane-attaches-to-the-review-thread ()
+  "The three capture commands attach in a pane; only the go ones focus; no picker."
+  (quick-ask-review-test--with-review-buffer diff-haven-pane--session 'review-session
+    (mr-x/agent-shell-refs-capture-and-go)
+    (should (equal '(focus attach) calls))
+    (setq calls nil)
+    (mr-x/agent-shell-refs-capture-pick-and-go)
+    (should (equal '(focus attach) calls))
+    (setq calls nil)
+    (agent-shell-refs-capture)
+    (should (equal '(attach) calls))))
+
+(ert-deftest review-capture-in-the-panel-has-nothing-to-attach ()
+  "The panel has no code selection: go commands show the chat, plain capture refuses."
+  (quick-ask-review-test--with-review-buffer diff-haven-panel--session 'review-session
+    (mr-x/agent-shell-refs-capture-and-go)
+    (mr-x/agent-shell-refs-capture-pick-and-go)
+    (should (equal '(focus focus) calls))
+    (setq calls nil)
+    (should-error (agent-shell-refs-capture) :type 'user-error)
+    (should-not calls)))
+
+(ert-deftest review-capture-outside-a-review-behaves-as-before ()
+  "A stale pane buffer (its session is not the live one) falls through to the normal path."
+  (quick-ask-review-test--with-review-buffer diff-haven-pane--session 'other-session
+    (should-error (mr-x/agent-shell-refs-capture-and-go) :type 'user-error)
+    (should-error (mr-x/agent-shell-refs-capture-pick-and-go) :type 'user-error)
+    (should-error (agent-shell-refs-capture) :type 'user-error)
+    (should-not (memq 'attach calls))
+    (should-not (memq 'focus calls))))
+
+(provide 'quick-ask-review-test)
+;;; quick-ask-review-test.el ends here

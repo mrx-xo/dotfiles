@@ -124,6 +124,19 @@ the `quote' spec for unknown types."
 
 ;;; --- Capture ---
 
+(defvar agent-shell-refs-capture-target-functions nil
+  "Abnormal hook run by the capture commands before they queue a ref.
+Each function takes one argument, GO, non-nil when the command goes on
+to write about the ref (the \"and go\" commands).  A function that has
+taken the selection itself, somewhere other than an agent-shell
+conversation, returns non-nil and the command stops there; the hook
+runs until one does.")
+
+(defun agent-shell-refs--target-taken-p (go)
+  "Non-nil when a function of `agent-shell-refs-capture-target-functions' took it.
+GO is passed on: non-nil for the commands that go on to write."
+  (run-hook-with-args-until-success 'agent-shell-refs-capture-target-functions go))
+
 (defun agent-shell-refs--selection ()
   "Bounds of the text to capture as (BEG . END), or nil.
 The active region, or evil's visual selection: that one is still a
@@ -151,6 +164,15 @@ SEL is a (BEG . END) selection taken earlier, for callers that put a
 picker between the selection and the capture and so cannot count on
 the region still being active."
   (interactive)
+  ;; Explicit targets (SHELL-BUF or SEL) come from a caller that already
+  ;; chose; only an open-ended capture asks the hook first.
+  (unless (and (not shell-buf) (not sel)
+               (agent-shell-refs--target-taken-p nil))
+    (agent-shell-refs--capture shell-buf sel)))
+
+(defun agent-shell-refs--capture (shell-buf sel)
+  "Queue the SEL selection of the current buffer as a ref on SHELL-BUF.
+Either may be nil; see `agent-shell-refs-capture'."
   (let* ((type (agent-shell-refs--detect-type))
          (image-p (eq type 'image))
          (sel (or sel (agent-shell-refs--selection))))
