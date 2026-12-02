@@ -63,10 +63,12 @@
      (cl-letf (((symbol-function 'major-pane-toggle) (lambda (&optional arg) (interactive "P") (push (list 'major-pane arg) calls)))
                ((symbol-function 'diff-haven-thread-view-toggle) (lambda () (push 'toggle calls)))
                ((symbol-function 'diff-haven-thread-view-focus) (lambda () (push 'focus calls)))
+               ((symbol-function 'diff-haven-thread-view-available-p) (lambda (&optional _s) review-keys-test--available))
                ((symbol-function 'diff-haven-thread-view-shown-p)
                 (lambda (&optional _s) (and review-keys-test--chat-window t))))
        ,@body)))
 
+(defvar review-keys-test--available t "What the fake `diff-haven-thread-view-available-p' answers.")
 (defvar review-keys-test--chat-window nil "What the fake `diff-haven-thread-view-shown-p' goes by.")
 
 ;;;; 1. Cmd+i and Cmd+Shift+i
@@ -129,22 +131,69 @@
       (mr-x/chat-toggle)
       (should (equal calls '((major-pane nil)))))))
 
+(defconst review-keys-test--org
+  (expand-file-name "../emacs.org" (file-name-directory (or load-file-name buffer-file-name))))
+
+(defun review-keys-test--glue-text ()
+  "The glue section of emacs.org, as a file's text."
+  (with-temp-buffer
+    (insert-file-contents
+     review-keys-test--org)
+    (goto-char (point-min))
+    (search-forward ";;; Review chat keys")
+    (beginning-of-line)
+    (let ((start (point)))
+      (search-forward ";;; End review chat keys")
+      (concat ";;; -*- lexical-binding: t -*-\n" (buffer-substring start (point))))))
+
 (ert-deftest review-keys-chat-toggle-without-the-package-loads-nothing ()
-  ;; With no review library loaded the variables are void: the key must fall
-  ;; through to major-pane without a require, load or autoload.
-  (let ((saved (and (boundp 'diff-haven-session--current) diff-haven-session--current))
-        (loads nil))
+  ;; A fresh Emacs with the glue and no review package anywhere on its load
+  ;; path: Cmd+i must reach major-pane, Cmd+Shift+i must only say so, and no
+  ;; diff-haven feature may load, by require, load or autoload.  Only a
+  ;; subprocess sees autoload loads.
+  (let ((file (make-temp-file "review-keys-glue" nil ".el" (review-keys-test--glue-text)))
+        (emacs (expand-file-name invocation-name invocation-directory))
+        (script "(progn
+  (defvar stub-calls nil)
+  (defun major-pane-toggle (&optional arg) (interactive \"P\") (push (list 'major-pane arg) stub-calls))
+  (load FILE nil t)
+  (mr-x/chat-toggle)
+  (let ((current-prefix-arg '(4))) (call-interactively 'mr-x/chat-toggle))
+  (princ (list stub-calls
+               (seq-filter (lambda (f) (string-match-p \"diff-haven\" (symbol-name f))) features)
+               (let (msg) (fset 'message (lambda (f &rest a) (setq msg (apply #'format f a)))) (mr-x/chat-hop) msg))))")
+        out)
     (unwind-protect
-        (progn
-          (makunbound 'diff-haven-session--current)
-          (review-keys-test--recording
-            (cl-letf (((symbol-function 'require) (lambda (&rest args) (push args loads) nil))
-                      ((symbol-function 'load) (lambda (&rest args) (push args loads) nil)))
-              (mr-x/chat-toggle)
-              (mr-x/chat-hop))
-            (should (equal calls '((major-pane nil))))
-            (should-not loads)))
-      (setq diff-haven-session--current saved))))
+        (with-temp-buffer
+          (let ((code (call-process emacs nil t nil "-Q" "--batch"
+                                    "--eval" (format "(defconst FILE %S)" file)
+                                    "--eval" script)))
+            (unless (= 0 code) (message "subprocess: %s" (buffer-string)))
+            (should (= 0 code)))
+          (setq out (buffer-string)))
+      (delete-file file))
+    (should (string-match-p "(((major-pane (4)) (major-pane nil)) nil Not in a review)\\'" out))))
+
+(ert-deftest review-keys-chat-toggle-and-hop-without-a-chat-area ()
+  ;; A review with no files panel has nowhere to put the chat: Cmd+i is the
+  ;; major pane's, Cmd+Shift+i says so.
+  (review-keys-test--in-review s
+    (review-keys-test--recording
+      (let ((review-keys-test--available nil) messages)
+        (cl-letf (((symbol-function 'message) (lambda (f &rest a) (push (apply #'format f a) messages))))
+          (mr-x/chat-toggle)
+          (mr-x/chat-hop))
+        (should (equal calls '((major-pane nil))))
+        (should (equal messages '("This review has no chat area")))))))
+
+(ert-deftest review-keys-chat-toggle-treats-an-unreachable-view-as-hidden ()
+  ;; The first Cmd+i of a review: the view library is not loaded and its
+  ;; predicate may not be callable yet.  The toggle must show the chat, not signal.
+  (review-keys-test--in-review s
+    (review-keys-test--recording
+      (cl-letf (((symbol-function 'diff-haven-thread-view-shown-p) nil))
+        (mr-x/chat-toggle))
+      (should (equal calls '(focus))))))
 
 (ert-deftest review-keys-chat-hop-moves-between-code-and-chat-in-a-review-only ()
   (review-keys-test--in-review s
@@ -166,6 +215,9 @@
     (cl-letf (((symbol-function 'diff-haven-author-agent-available-p) (lambda (_s) t)))
       (should (eq (mr-x/review-default-destination session) 'author)))
     (cl-letf (((symbol-function 'diff-haven-author-agent-available-p) (lambda (_s) nil)))
+      (should (eq (mr-x/review-default-destination session) 'forge)))
+    ;; Before the author library loads there is no author to send to.
+    (cl-letf (((symbol-function 'diff-haven-author-agent-available-p) nil))
       (should (eq (mr-x/review-default-destination session) 'forge)))
     ;; Through the package's own rule: a git-range review is the author's even
     ;; when the function says forge.
@@ -284,5 +336,37 @@
   (review-keys-test--permissions s
     (diff-haven-thread-agent--respond (review-keys-test--request "read" nil answers))
     (should-not mr-x/pending-permissions-queue)))
+
+;; Closest: ...-answering-from-the-chat-row-or-closing-clears-the-queue.  That
+;; ends requests by an answer; here the agent dies and nothing answers.
+(ert-deftest review-keys-a-killed-agent-leaves-no-queue-entry-behind ()
+  (review-keys-test--permissions s
+    (let ((agent (generate-new-buffer " *rk-agent*"))
+          (mr-x/review--queued-permissions nil))
+      (unwind-protect
+          (progn
+            (let ((diff-haven-thread-agent--shell-buffer agent))
+              (diff-haven-thread-agent--respond (review-keys-test--request "execute" "git push" answers)))
+            (should (= (length mr-x/pending-permissions-queue) 1))
+            (should (= (length mr-x/review--queued-permissions) 1))
+            (kill-buffer agent)
+            (should-not mr-x/pending-permissions-queue)
+            (should-not mr-x/review--queued-permissions)
+            (should (eq (plist-get (car (diff-haven-thread-entries s)) :state) 'interrupted))
+            ;; SPC c 1 now has nothing to answer, and nothing was sent to the dead agent.
+            (should-error (mr-x/respond-to-permission "allow_once") :type 'user-error)
+            (should-not (car answers)))
+        (when (buffer-live-p agent) (kill-buffer agent))))))
+
+(ert-deftest review-keys-tracking-forgets-entries-agent-shell-already-cleared ()
+  ;; agent-shell's own cleanup removes a queue entry by request id without
+  ;; running our ended hook; the next request must not carry the stale record.
+  (review-keys-test--permissions s
+    (let ((mr-x/review--queued-permissions nil))
+      (diff-haven-thread-agent--respond (review-keys-test--request "execute" "one" answers))
+      (setq mr-x/pending-permissions-queue nil)
+      (diff-haven-thread-agent--respond (review-keys-test--request "execute" "two" answers))
+      (should (= (length mr-x/review--queued-permissions) 1))
+      (should (eq (cddr (car mr-x/review--queued-permissions)) (car mr-x/pending-permissions-queue))))))
 
 (provide 'review-keys-test)
