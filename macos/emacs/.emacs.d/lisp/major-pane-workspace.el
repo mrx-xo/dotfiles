@@ -212,8 +212,13 @@ empty, in which case nothing is written); later calls replace it."
                             session-id)))
               (buffer-list)))
 
+(declare-function mr-x/review-fix--offer-after-resume "init")
+
 (defun major-pane-workspace--resume-entry (entry)
-  "Resume ENTRY with exact identity checking, then restore its presentation."
+  "Resume ENTRY with exact identity checking, then restore its presentation.
+Choosing a row is a desk resume: a fix request message held for the
+session is offered once it is back, through the same gate as
+agent-recall's and a bookmark's resume (`mr-x/review-fix--offer-after-resume')."
   (require 'syzygy-recall)
   (syzygy-recall-resume-entry
    entry
@@ -230,7 +235,9 @@ empty, in which case nothing is written); later calls replace it."
            (when (plist-get entry :anchored)
              (setq major-pane--anchored (append (delq buffer major-pane--anchored) (list buffer)))))
          (pop-to-buffer buffer)
-         (major-pane-workspace-request-save))))))
+         (major-pane-workspace-request-save)
+         (when (fboundp 'mr-x/review-fix--offer-after-resume)
+           (mr-x/review-fix--offer-after-resume (plist-get entry :session-id))))))))
 
 (defun major-pane-workspace--transcript-file (entry)
   "Transcript path for ENTRY: the snapshot's, else agent-recall's index now.

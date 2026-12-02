@@ -215,6 +215,31 @@ before it: the newest older snapshot that holds convos is the default."
          (list :session-id "sid-z" :cwd "/tmp/z/" :agent "codex"))
         (should (equal resumed '("sid-z" "/tmp/z/" "codex")))))))
 
+;; Closest: ...-resume-entry-resumes-when-closed, which covers the resume
+;; call.  Choosing a row is a desk resume: a message held for the session
+;; is offered once it is back, as agent-recall's and a bookmark's resume do.
+(ert-deftest major-pane-workspace-desk-resume-offers-the-held-message ()
+  (mpw-test--with-convos ()
+    (let ((buffer (generate-new-buffer " *resumed*")) offered)
+      (unwind-protect
+          (cl-letf (((symbol-function 'syzygy-recall-resume-entry)
+                     (lambda (_entry done)
+                       (funcall done `((ok . t) (bufferName . ,(buffer-name buffer)))) nil))
+                    ((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'major-pane-workspace-request-save) #'ignore)
+                    ((symbol-function 'mr-x/review-fix--offer-after-resume)
+                     (lambda (sid) (push sid offered))))
+            (major-pane-workspace--resume-entry
+             (list :session-id "sid-z" :cwd "/tmp/z/" :agent "codex"))
+            (should (equal offered '("sid-z")))
+            ;; A resume that failed offers nothing.
+            (cl-letf (((symbol-function 'syzygy-recall-resume-entry)
+                       (lambda (_entry done) (funcall done '((ok . :false) (error . "gone"))) nil)))
+              (major-pane-workspace--resume-entry
+               (list :session-id "sid-y" :cwd "/tmp/y/" :agent "codex")))
+            (should (equal offered '("sid-z"))))
+        (kill-buffer buffer)))))
+
 (ert-deftest major-pane-workspace-candidates-mark-open-sessions ()
   "Picker rows show label, project and agent, and flag open sessions."
   (mpw-test--with-convos (("Agent @ a" "sid-a" "/tmp/proj-a/" "claude-code" "alpha" nil))
