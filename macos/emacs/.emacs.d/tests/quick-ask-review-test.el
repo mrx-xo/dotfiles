@@ -1474,16 +1474,32 @@ through in the body colour, a light notch at the left of the second line."
 
 ;;; Hidden agents start without the multiplexer
 
+(defun review-agent-test--direct-commands (claude codex opencode)
+  "The three ACP commands the direct-ACP call shows its thunk, given the configured ones."
+  (let ((agent-shell-anthropic-claude-acp-command claude)
+        (agent-shell-openai-codex-acp-command codex)
+        (agent-shell-opencode-acp-command opencode))
+    (funcall #'mr-x/agent-shell-direct-acp-call
+             (lambda () (list agent-shell-anthropic-claude-acp-command
+                              agent-shell-openai-codex-acp-command
+                              agent-shell-opencode-acp-command)))))
+
 (ert-deftest review-agent-start-wrapper-runs-the-thunk-on-direct-acp ()
-  "The wrapper the review config installs binds both commands to the direct ones."
-  (let ((agent-shell-anthropic-claude-acp-command '("claude-agent-acp" "--multiplexed"))
-        (agent-shell-openai-codex-acp-command '("codex-acp" "--multiplexed")))
-    (should (equal (list '("claude-agent-acp") '("codex-acp") 'value)
-                   (funcall #'mr-x/agent-shell-direct-acp-call
-                            (lambda () (list agent-shell-anthropic-claude-acp-command
-                                             agent-shell-openai-codex-acp-command 'value)))))
-    ;; Bound only around the thunk.
-    (should (equal '("claude-agent-acp" "--multiplexed") agent-shell-anthropic-claude-acp-command))))
+  "Each configured command loses a leading acp-multiplex; others are left alone."
+  (defvar agent-shell-opencode-acp-command)
+  ;; Multiplexed: the multiplexer is dropped, OpenCode keeps its absolute path.
+  (should (equal '(("claude-agent-acp") ("codex-acp") ("/home/x/opencode" "acp"))
+                 (review-agent-test--direct-commands
+                  '("acp-multiplex" "claude-agent-acp") '("acp-multiplex" "codex-acp")
+                  '("acp-multiplex" "/home/x/opencode" "acp"))))
+  ;; No multiplexer on this machine: nothing to drop.
+  (should (equal '(("claude-agent-acp") ("codex-acp") ("/home/x/opencode" "acp"))
+                 (review-agent-test--direct-commands
+                  '("claude-agent-acp") '("codex-acp") '("/home/x/opencode" "acp"))))
+  ;; Bound only around the thunk.
+  (let ((agent-shell-anthropic-claude-acp-command '("acp-multiplex" "claude-agent-acp")))
+    (funcall #'mr-x/agent-shell-direct-acp-call #'ignore)
+    (should (equal '("acp-multiplex" "claude-agent-acp") agent-shell-anthropic-claude-acp-command))))
 
 ;;; Reference capture inside a review
 
@@ -1500,6 +1516,7 @@ through in the body colour, a light notch at the left of the second line."
       (eval (read (current-buffer)) t))))
 
 (quick-ask-review-test--load-emacs-org-defuns
+ 'mr-x/agent-shell-direct-command
  'mr-x/agent-shell-direct-acp-call
  'mr-x/review-capture-target
  'mr-x/agent-shell-refs-capture-and-go

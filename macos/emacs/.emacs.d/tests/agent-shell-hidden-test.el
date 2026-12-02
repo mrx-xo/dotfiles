@@ -25,7 +25,9 @@
 (agent-shell-hidden-test--load-emacs-org-defuns
  'mr-x/agent-shell-hidden-p
  'mr-x/agent-shell-manager-hide-excluded
- 'mr-x/agent-shell-attention-hide-excluded)
+ 'mr-x/agent-shell-skip-hidden
+ 'mr-x/agent-shell-attention-hide-pending
+ 'mr-x/agent-shell-attention-hide-buffers)
 
 (defmacro agent-shell-hidden-test--with-chats (&rest body)
   "Bind `hidden', `ejected' and `plain' to buffers marked t, `ejected' and nil."
@@ -57,12 +59,50 @@
       (should (equal (list ejected) (mapcar #'car (cdr (assoc "proj-a" result)))))
       (should (equal (list plain) (mapcar #'car (cdr (assoc "proj-c" result))))))))
 
-(ert-deftest agent-shell-attention-jump-candidates-drop-hidden-sessions ()
-  "Records are (BUFFER ENTRY STATUS); the hidden buffer's record is dropped."
+;; The attention advice is installed on these functions of agent-shell-attention:
+;; `--mark-buffer', `--message', `--mark-busy', `--should-notify-buffer' (all
+;; through `mr-x/agent-shell-skip-hidden'), `--pending-live-entries' (hide-pending),
+;; `--busy-live-buffers' and `--live-agent-shell-buffers' (hide-buffers), and
+;; `mr-x/agent-shell-notify' (skip-hidden).  The tests cover the three advice
+;; functions; they take the same shapes the advised functions receive.
+
+(ert-deftest agent-shell-skip-hidden-never-reaches-the-original-for-a-hidden-buffer ()
+  "A (BUFFER . ARGS) function is skipped for a hidden buffer and passed through otherwise."
   (agent-shell-hidden-test--with-chats
-    (let ((records (list (list hidden nil 'busy) (list ejected nil 'busy) (list plain nil 'pending))))
-      (should (equal (list ejected plain)
-                     (mapcar #'car (mr-x/agent-shell-attention-hide-excluded records)))))))
+    (let (seen)
+      (let ((orig (lambda (buffer &rest args) (push (cons buffer args) seen) 'ran)))
+        (should-not (mr-x/agent-shell-skip-hidden orig hidden "text"))
+        (should-not seen)
+        (should (eq 'ran (mr-x/agent-shell-skip-hidden orig ejected "a" "b")))
+        (should (eq 'ran (mr-x/agent-shell-skip-hidden orig plain)))
+        (should (equal (list (list ejected "a" "b") (list plain)) (reverse seen)))))))
+
+(ert-deftest agent-shell-attention-pending-entries-drop-hidden-sessions ()
+  "`--pending-live-entries' is an alist of (BUFFER . ENTRY)."
+  (agent-shell-hidden-test--with-chats
+    (should (equal (list ejected plain)
+                   (mapcar #'car (mr-x/agent-shell-attention-hide-pending
+                                  (list (cons hidden 'e1) (cons ejected 'e2) (cons plain 'e3))))))))
+
+(ert-deftest agent-shell-attention-buffer-lists-drop-hidden-sessions ()
+  "`--busy-live-buffers' and `--live-agent-shell-buffers' return plain buffer lists."
+  (agent-shell-hidden-test--with-chats
+    (should (equal (list ejected plain)
+                   (mr-x/agent-shell-attention-hide-buffers (list hidden ejected plain))))))
+
+(ert-deftest agent-shell-hidden-p-is-nil-without-major-pane-or-a-live-buffer ()
+  (agent-shell-hidden-test--with-chats
+    (let ((dead (generate-new-buffer " *hid-dead*")))
+      (kill-buffer dead)
+      (should-not (mr-x/agent-shell-hidden-p dead))
+      (should-not (mr-x/agent-shell-hidden-p nil)))
+    ;; Unbound in this buffer only (it is automatically buffer-local), as when
+    ;; major-pane is not loaded.
+    (with-temp-buffer
+      (makunbound 'major-pane--excluded)
+      (should-not (boundp 'major-pane--excluded))
+      (should-not (mr-x/agent-shell-hidden-p hidden)))
+    (should (mr-x/agent-shell-hidden-p hidden))))
 
 (provide 'agent-shell-hidden-test)
 ;;; agent-shell-hidden-test.el ends here

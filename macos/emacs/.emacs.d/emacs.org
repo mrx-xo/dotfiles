@@ -11731,18 +11731,29 @@ coming from the provider untouched."
       (defun mr-x/agent-shell-hidden-p (buffer)
         "Non-nil when BUFFER is a deliberately hidden background session."
         (and (buffer-live-p buffer)
+             (boundp 'major-pane--excluded)
              (eq t (buffer-local-value 'major-pane--excluded buffer))))
 
-      ;; Hidden helper sessions (Quick Ask, a review's answering agent) start on
+            ;; Hidden helper sessions (Quick Ask, a review's answering agent) start on
       ;; direct ACP, not acp-multiplex: the multiplex socket is what SYZYGY
-      ;; discovers, and these have no business on the phone.  The command
-      ;; lists exist only here.
+      ;; discovers, and these have no business on the phone.  Each direct
+      ;; command is derived from the configured one, so the lists are
+      ;; written once, where they are set (the acp-command variables above).
       (defvar agent-shell-anthropic-claude-acp-command)
       (defvar agent-shell-openai-codex-acp-command)
+      (defvar agent-shell-opencode-acp-command)
+      (defun mr-x/agent-shell-direct-command (command)
+        "COMMAND without a leading acp-multiplex; any other COMMAND unchanged."
+        (if (equal (car command) "acp-multiplex") (cdr command) command))
+
       (defun mr-x/agent-shell-direct-acp-call (thunk)
-        "Call THUNK with agent-shell's ACP commands bound to the direct ones."
-        (let ((agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
-              (agent-shell-openai-codex-acp-command '("codex-acp")))
+        "Call THUNK with agent-shell's ACP commands started without the multiplexer."
+        (let ((agent-shell-anthropic-claude-acp-command
+               (mr-x/agent-shell-direct-command agent-shell-anthropic-claude-acp-command))
+              (agent-shell-openai-codex-acp-command
+               (mr-x/agent-shell-direct-command agent-shell-openai-codex-acp-command))
+              (agent-shell-opencode-acp-command
+               (mr-x/agent-shell-direct-command agent-shell-opencode-acp-command)))
           (funcall thunk)))
 
       (defun mr-x/agent-shell-manager-hide-excluded (groups)
@@ -11757,9 +11768,20 @@ group left empty is dropped."
                           (and entries (cons (car group) entries))))
                       groups)))
 
-      (defun mr-x/agent-shell-attention-hide-excluded (records)
-        "Drop hidden sessions from RECORDS, each (BUFFER ENTRY STATUS)."
-        (cl-remove-if (lambda (record) (mr-x/agent-shell-hidden-p (car record))) records))
+      (defun mr-x/agent-shell-skip-hidden (orig buffer &rest args)
+        "Around advice: call ORIG with BUFFER and ARGS unless BUFFER is hidden.
+For attention's marking, messaging and notifying functions, which all
+take the buffer first; a hidden session gets nil and no side effects."
+        (unless (mr-x/agent-shell-hidden-p buffer)
+          (apply orig buffer args)))
+
+      (defun mr-x/agent-shell-attention-hide-pending (entries)
+        "Drop hidden sessions from ENTRIES, an alist of (BUFFER . ENTRY)."
+        (cl-remove-if (lambda (entry) (mr-x/agent-shell-hidden-p (car entry))) entries))
+
+      (defun mr-x/agent-shell-attention-hide-buffers (buffers)
+        "Drop hidden sessions from the list of BUFFERS."
+        (cl-remove-if #'mr-x/agent-shell-hidden-p buffers))
 
       ;; Agent Shell Attention - Mode-line indicator for pending agent buffers
       (use-package agent-shell-attention
@@ -11789,8 +11811,19 @@ group left empty is dropped."
         ;; companion; SPC c N arms a conversation.  Design doc:
         ;; macos/docs/superpowers/specs/2026-09-05-agent-shell-phone-push-design.md
         (require 'agent-shell-push)
-        (advice-add 'agent-shell-attention--active-entry-records
-                    :filter-return #'mr-x/agent-shell-attention-hide-excluded)
+        ;; A hidden session is never marked pending or busy, never messaged or
+        ;; notified, and absent from the lists (count, menu, dashboard, jump).
+        (dolist (fn '(agent-shell-attention--mark-buffer
+                      agent-shell-attention--message
+                      agent-shell-attention--mark-busy
+                      agent-shell-attention--should-notify-buffer
+                      mr-x/agent-shell-notify))
+          (advice-add fn :around #'mr-x/agent-shell-skip-hidden))
+        (advice-add 'agent-shell-attention--pending-live-entries
+                    :filter-return #'mr-x/agent-shell-attention-hide-pending)
+        (dolist (fn '(agent-shell-attention--busy-live-buffers
+                      agent-shell-attention--live-agent-shell-buffers))
+          (advice-add fn :filter-return #'mr-x/agent-shell-attention-hide-buffers))
         (agent-shell-attention-mode 1))
 
 
