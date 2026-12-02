@@ -8383,6 +8383,8 @@ For `diff-haven-fix-other-chat-function'.  The completing-read picker, so
 the choice is made before this returns; a lone chat, which major-pane's
 picker hands over without asking, is confirmed by name.  A chat still
 starting or mid-turn refuses, and nothing is delivered."
+    ;; Its buffer list is not autoloaded.
+    (require 'major-pane)
     (let ((major-pane-picker-style 'consult)
           (single (= 1 (length (major-pane--buffer-list))))
           (delivered nil))

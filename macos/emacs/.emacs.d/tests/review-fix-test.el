@@ -8,6 +8,8 @@
 (require 'map)
 (require 'diff-haven-fix)
 (require 'mr-x-popup)
+;; Loaded first, so the glue's own require does not replace the fakes below.
+(require 'major-pane)
 
 (defvar agent-shell--state nil)
 (defvar syzygy-recall--starting-session-id nil)
@@ -96,6 +98,16 @@
             (should (mr-x/review-fix-other-chat "Fix it."))
             (should (= (length sent) 1))))
       (kill-buffer chat))))
+
+(ert-deftest review-fix-other-chat-loads-major-pane-first ()
+  ;; Its buffer list is not autoloaded: without major-pane loaded the call
+  ;; would be a void function, not the picker's own "No agent-shell buffers".
+  (let (required)
+    (cl-letf (((symbol-function 'require) (lambda (feature &rest _) (push feature required) feature))
+              ((symbol-function 'major-pane--buffer-list) (lambda () nil))
+              ((symbol-function 'major-pane-pick-buffer) (lambda (&rest _) (user-error "No agent-shell buffers"))))
+      (should-error (mr-x/review-fix-other-chat "Fix it.") :type 'user-error)
+      (should (memq 'major-pane required)))))
 
 (ert-deftest review-fix-held-gate-reads-the-state-directory-without-the-viewer ()
   (let ((dir (file-name-as-directory (make-temp-file "review-fix-gate" t))))
