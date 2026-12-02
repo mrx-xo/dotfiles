@@ -8106,6 +8106,103 @@ preferred agent has no asking mode."
     (add-hook 'diff-haven-comment-compose-mode-hook
               (lambda () (when (fboundp 'evil-insert-state) (evil-insert-state)))))
 
+  ;;; Review chat keys (Cmd+i, Cmd+Shift+i, c, the chat's Evil keys, SPC c 1/2)
+  ;; Everything here runs before the package is loaded: it reads the
+  ;; package's variables only through `bound-and-true-p', and loads nothing.
+  (defun mr-x/review--session-here ()
+    "The open review when the selected frame or the current buffer belongs to it, else nil.
+The frames are the review's compare frame and files frame; the buffers
+are a pane, the files panel and the chat.  Void variables mean the
+package is not loaded, so there is no review."
+    (when-let* ((session (bound-and-true-p diff-haven-session--current)))
+      (and (or (memq (selected-frame) (list (diff-haven-session-frame session)
+                                            (diff-haven-session-panel-frame session)))
+               (eq session (bound-and-true-p diff-haven-pane--session))
+               (eq session (bound-and-true-p diff-haven-panel--session))
+               (eq session (bound-and-true-p diff-haven-thread-view--session)))
+           session)))
+
+  (defun mr-x/chat-toggle (&optional arg)
+    "Cmd+i: in a review, show the review chat with the cursor in its input, or hide it.
+Hiding returns the cursor to where it was.  Anywhere else this is
+`major-pane-toggle' with the same prefix ARG."
+    (interactive "P")
+    (if-let* ((session (mr-x/review--session-here)))
+        (cond
+         ((not (diff-haven-thread-view--window session))
+          (diff-haven-thread-view-focus))
+         ;; In the chat itself: focus goes back to the code, then hide.
+         ((derived-mode-p 'diff-haven-chat-mode)
+          (diff-haven-thread-view-focus)
+          (diff-haven-thread-view-toggle))
+         (t (diff-haven-thread-view-toggle)))
+      (major-pane-toggle arg)))
+
+  (defun mr-x/chat-hop ()
+    "Cmd+Shift+i: in a review, move the cursor between the code and the chat input.
+The chat stays open; a hidden one is shown first."
+    (interactive)
+    (if (mr-x/review--session-here)
+        (diff-haven-thread-view-focus)
+      (message "Not in a review")))
+
+  ;; `c' in a review pane: the author when this review has one, else the forge.
+  ;; A git-range review is the author's whatever this says.
+  (defun mr-x/review-default-destination (session)
+    "Where a new draft of SESSION goes: `author' when it has one, else `forge'."
+    (if (diff-haven-author-agent-available-p session) 'author 'forge))
+
+  (with-eval-after-load 'diff-haven-comment
+    (setq diff-haven-comment-default-destination #'mr-x/review-default-destination))
+
+  ;; The review chat under Evil.  Normal state's RET is `evil-ret'; the chat's
+  ;; RET sends.  `1' and `2' on a permission row need nothing here: the row's
+  ;; text-property keymap is searched before Evil's emulation maps.
+  (with-eval-after-load 'diff-haven-thread-view
+    (evil-define-key* '(normal insert) diff-haven-chat-mode-map (kbd "RET") #'diff-haven-thread-view-send)
+    (evil-define-key* 'normal diff-haven-chat-mode-map (kbd "f") #'diff-haven-thread-view-fix-from-answer))
+
+  ;; A review agent's `ask' permission request joins the SPC c 1 / 2 queue,
+  ;; like Quick Ask's.  Allow once and deny only: SPC c 3 finds no
+  ;; `allow_always' option on it and refuses.
+  (defvar mr-x/review--queued-permissions nil
+    "Queue entries offered for a review's requests, as (SESSION ENTRY-ID . QUEUE-ENTRY).")
+
+  (defun mr-x/review--queue-permission (session id permission)
+    "Offer a review agent's PERMISSION request, thread entry ID of SESSION, to SPC c 1 / 2."
+    (when (and (boundp 'mr-x/pending-permissions-queue)
+               (fboundp 'mr-x/pending-permissions-update-legacy))
+      (let* ((tool-call (map-elt permission :tool-call))
+             (options (map-elt permission :options))
+             (entry (list :respond
+                          (lambda (option-id)
+                            (when-let* ((option (seq-find (lambda (o) (equal (map-elt o :option-id) option-id))
+                                                          options)))
+                              (diff-haven-thread-permission-resolve session id (map-elt option :kind))))
+                          :options (seq-filter (lambda (o) (member (map-elt o :kind) '("allow_once" "reject_once")))
+                                               options)
+                          :tool-call tool-call :tool-call-id nil
+                          :perm-id (or (map-elt tool-call :permission-request-id) (list 'diff-haven-review id))
+                          :buffer nil)))
+        (push entry mr-x/pending-permissions-queue)
+        (push (cons session (cons id entry)) mr-x/review--queued-permissions)
+        (mr-x/pending-permissions-update-legacy)
+        (message "Review permission: %s [SPC c 1=allow 2=deny]" (map-elt tool-call :title)))))
+
+  (defun mr-x/review--dequeue-permission (session id _permission)
+    "Take the request ID of SESSION out of the SPC c 1 / 2 queue: it was answered or ended."
+    (when-let* ((item (seq-find (lambda (i) (and (eq (car i) session) (eql (cadr i) id)))
+                                mr-x/review--queued-permissions)))
+      (setq mr-x/review--queued-permissions (delq item mr-x/review--queued-permissions))
+      (when (boundp 'mr-x/pending-permissions-queue)
+        (setq mr-x/pending-permissions-queue (delq (cddr item) mr-x/pending-permissions-queue))
+        (mr-x/pending-permissions-update-legacy))))
+
+  (with-eval-after-load 'diff-haven-thread-agent
+    (add-hook 'diff-haven-thread-permission-queued-functions #'mr-x/review--queue-permission)
+    (add-hook 'diff-haven-thread-permission-ended-functions #'mr-x/review--dequeue-permission))
+  ;;; End review chat keys
+
   ;; PR/review commands are entry points even before Magit or Forge loads.
   ;; Do not require this from Forgejo's :config: the workflow itself requires
   ;; Forge, so doing both would create a recursive load on first invocation.

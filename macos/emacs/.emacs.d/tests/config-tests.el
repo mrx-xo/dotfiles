@@ -3091,3 +3091,10 @@ The firmware sends HYPR(<letter>), so an unbound letter is a dead key."
                    '("https://duckduckgo.com"
                      "https://duckduckgo.com/?q=two%20words%20%26%20more"
                      "https://example.com/path" "https://example.org")))))
+
+(ert-deftest config-test-review-chat-keys-are-global-from-startup ()
+  "Cmd+i is the review chat inside a review and major-pane elsewhere; Cmd+Shift+i hops.
+Both are bound without the review package loaded; the commands themselves
+are covered by review-keys-test.el."
+  (should (eq (global-key-binding (kbd "s-i")) #'mr-x/chat-toggle))
+  (should (eq (global-key-binding (kbd "s-I")) #'mr-x/chat-hop)))

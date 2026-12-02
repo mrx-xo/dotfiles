@@ -1975,7 +1975,12 @@ picker-free on purpose."
         ;; loads. :commands autoloads the command, which pulls in agent-shell on
         ;; first use, so s-i can bind unconditionally at startup.
         :init
-        (global-set-key (kbd "s-i") #'major-pane-toggle)
+        ;; s-i is the review chat inside a review and `major-pane-toggle'
+        ;; elsewhere; s-I hops between the review's code and its chat.  Both
+        ;; commands are defined in the review section, and neither loads the
+        ;; review package.
+        (global-set-key (kbd "s-i") #'mr-x/chat-toggle)
+        (global-set-key (kbd "s-I") #'mr-x/chat-hop)
         (global-set-key (kbd "C-<tab>") #'major-pane-next-tab)
         ;; GUI sends C-S-<tab>; some builds/terminals send C-<iso-lefttab>.
         (global-set-key (kbd "C-S-<tab>") #'major-pane-prev-tab)
