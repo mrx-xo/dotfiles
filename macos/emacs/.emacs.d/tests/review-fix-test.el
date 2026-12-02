@@ -171,5 +171,89 @@
     (mr-x/review-fix-offer-on-bookmark-resume #'ignore "sid-1" "/p" 'claude-code)
     (should (equal (mapcar #'car offers) '("sid-1")))))
 
+;;; Safety holds whichever review library loads first
+
+;; Closest: config-tests.el's config-test-review-agents-enabled-with-workflow,
+;; which loads the workflow first.  Loading a review library before it (the
+;; held-message glue loads `diff-haven-fix') is a separate load order, and
+;; needs a fresh Emacs: this one has loaded the libraries already.
+(defun review-fix-test--org-region (start-marker end-marker)
+  "The text of emacs.org from START-MARKER's line to END-MARKER's."
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name "../emacs.org" (file-name-directory (or load-file-name buffer-file-name
+                                                                (locate-library "review-fix-test")))))
+    (goto-char (point-min))
+    (search-forward start-marker)
+    (let ((start (line-beginning-position)))
+      (search-forward end-marker)
+      (buffer-substring-no-properties start (line-beginning-position)))))
+
+(defun review-fix-test--org-defun (name)
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name "../emacs.org" (file-name-directory (or load-file-name buffer-file-name
+                                                                (locate-library "review-fix-test")))))
+    (goto-char (point-min))
+    (search-forward (format "(defun %s " name))
+    (goto-char (match-beginning 0))
+    (let ((start (point)))
+      (forward-sexp)
+      (buffer-substring-no-properties start (point)))))
+
+(defconst review-fix-test--org-file (or load-file-name buffer-file-name))
+
+(ert-deftest review-fix-loading-the-fix-library-first-configures-the-review-agents ()
+  (let* ((load-file-name review-fix-test--org-file)
+         (program (make-temp-file "review-safety" nil ".el"))
+         (code (concat
+                ";;; -*- lexical-binding: t -*-\n"
+                (format "(setq load-path '%S)\n" load-path)
+                (review-fix-test--org-defun "mr-x/agent-shell-direct-command") "\n"
+                (review-fix-test--org-defun "mr-x/agent-shell-direct-acp-call") "\n"
+                (review-fix-test--org-region ";; Review agents' safety." ";; End of review agents' safety.")
+                (review-fix-test--org-region ";; Review comments: a floating compose box"
+                                             ";; PR/review commands are entry points")
+                "(require 'diff-haven-fix)\n"
+                "(let ((agent (generate-new-buffer \" *agent*\")))\n"
+                "  (prin1 (list :pr-workflow (featurep 'pr-workflow)\n"
+                "               :wrapper diff-haven-author-agent-start-wrapper\n"
+                "               :replacement diff-haven-author-agent-replacement-config-function\n"
+                "               :author-mode diff-haven-author-agent-mode\n"
+                "               :thread-mode diff-haven-thread-agent-mode\n"
+                "               :compose diff-haven-comment-compose-style\n"
+                "               :advised (progn (diff-haven-thread-agent-mode -1)\n"
+                "                               (diff-haven-thread-agent-register agent nil)\n"
+                "                               (advice-member-p 'diff-haven-thread-agent--around-request\n"
+                "                                                'agent-shell--on-request)))))\n")))
+    (unwind-protect
+        (progn
+          (with-temp-file program (insert code))
+          (with-temp-buffer
+            (let ((status (call-process (expand-file-name invocation-name invocation-directory)
+                                        nil (list t nil) nil "--batch" "-Q" "-l" program)))
+              (should (eql status 0))
+              (let ((result (car (read-from-string
+                                  (buffer-substring (point-min) (point-max))))))
+                (should-not (plist-get result :pr-workflow))
+                (should (eq (plist-get result :wrapper) 'mr-x/agent-shell-direct-acp-call))
+                (should (eq (plist-get result :replacement) 'mr-x/review-replacement-agent-config))
+                (should (plist-get result :author-mode))
+                (should (plist-get result :thread-mode))
+                (should (eq (plist-get result :compose) 'box))
+                (should (plist-get result :advised))))))
+      (delete-file program))))
+
+;; Closest: the case above, which checks the function is configured.  What
+;; it returns is the other half: a config the package verifies has an
+;; asking mode, or no replacement would ever start.
+(ert-deftest review-fix-replacement-config-is-claude-code-with-an-asking-mode ()
+  (let ((load-file-name review-fix-test--org-file))
+    (review-fix-test--load-emacs-org-defuns 'mr-x/review-replacement-agent-config))
+  (require 'diff-haven-author-agent)
+  (let ((config (mr-x/review-replacement-agent-config)))
+    (should (eq (map-elt config :identifier) 'claude-code))
+    (should (equal (diff-haven-author-agent--asking-mode config) "default"))))
+
 (provide 'review-fix-test)
 ;;; review-fix-test.el ends here
