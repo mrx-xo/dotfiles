@@ -219,6 +219,33 @@
      (should (eq (window-buffer window) buffer))
      (should-not (frame-live-p mr-x/bookmark-popup-frame)))))
 
+;; Separate from the case above: RAISE reverses its outcome (`opened', a
+;; buffer shown in the origin frame), so sharing a body would blur both.
+(ert-deftest bookmark-popup-raised-command-shows-its-buffer ()
+  "A command bookmark with `raise' keeps the buffer its command displays."
+  (bookmark-popup-test--with-gui
+   (let* ((buffer (generate-new-buffer " *raised command*"))
+          (command (lambda () (interactive) (pop-to-buffer buffer)))
+          (bookmark-alist
+           `(("Raised fixture" (handler . mr-x/bookmark-command-handler)
+              (command . ,command) (raise . t))))
+          (bookmark-save-flag nil)
+          (bookmark-history nil)
+          (before (frame-list))
+          (origin (selected-frame)))
+     (unwind-protect
+         (progn
+           (should
+            (eq 'opened
+                (minibuffer-with-setup-hook
+                    (lambda ()
+                      (insert "Raised fixture")
+                      (run-at-time 0 nil #'exit-minibuffer))
+                  (mr-x/bookmark-popup))))
+           (should (equal before (frame-list)))
+           (should (get-buffer-window buffer origin)))
+       (kill-buffer buffer)))))
+
 (ert-deftest bookmark-command-define-is-idempotent ()
   "Redefining a command bookmark replaces it instead of duplicating it."
   (let ((bookmark-alist nil)
@@ -230,6 +257,10 @@
     (mr-x/bookmark-define-command "Fixture command" #'identity)
     (should (= 1 (length bookmark-alist)))
     (should (eq #'identity
-                (bookmark-prop-get "Fixture command" 'command)))))
+                (bookmark-prop-get "Fixture command" 'command)))
+    (should-not (bookmark-prop-get "Fixture command" 'raise))
+    (mr-x/bookmark-define-command "Fixture command" #'identity t)
+    (should (= 1 (length bookmark-alist)))
+    (should (bookmark-prop-get "Fixture command" 'raise))))
 
 (provide 'bookmark-popup-test)

@@ -1861,16 +1861,51 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
     (and leader-map (lookup-key leader-map (kbd keys)))))
 
 (ert-deftest config-test-link-hint-always-labels-single-target ()
-  "SPC f must show an Avy label even when only one link is visible."
+  "SPC f labels links and sends web URLs to Chrome only for this command."
   (should (eq (config-test--leader-key "f")
               'mr-x/link-hint-open-link))
-  (let ((observed 'not-called))
+  (let ((observed 'not-called)
+        (browse-url-handlers nil)
+        (browse-url-browser-function #'portal-open-url)
+        chrome-urls portal-urls chrome-program)
     (cl-letf (((symbol-function 'link-hint-open-link)
                (lambda ()
                  (interactive)
-                 (setq observed avy-single-candidate-jump))))
-      (call-interactively #'mr-x/link-hint-open-link))
-    (should (null observed))))
+                 (setq observed avy-single-candidate-jump)
+                 (browse-url "https://example.com")
+                 (browse-url "http://example.org")))
+              ((symbol-function 'browse-url-chrome)
+               (lambda (url &rest _)
+                 (setq chrome-program browse-url-chrome-program)
+                 (push url chrome-urls)))
+              ((symbol-function 'portal-open-url)
+               (lambda (url &rest _) (push url portal-urls))))
+      (call-interactively #'mr-x/link-hint-open-link)
+      (should-not portal-urls)
+      (should-not browse-url-handlers)
+      (browse-url "https://example.net"))
+    (should (null observed))
+    (should (equal (nreverse chrome-urls)
+                   '("https://example.com" "http://example.org")))
+    (should (equal chrome-program
+                   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+    (should (equal portal-urls '("https://example.net")))))
+
+(ert-deftest config-test-new-chat-launchers-ask-for-a-name ()
+  "Every keyboard command that starts a new chat turns on the name prompt."
+  (dolist (launcher '(mr-x/agent-shell-new-smart
+                      mr-x/agent-shell-clone
+                      mr-x/agent-shell-start-preset
+                      mr-x/agent-shell-preset-in-project
+                      mr-x/agent-shell-sol
+                      mr-x/agent-shell-roaming
+                      major-pane-new-chat
+                      major-pane-launcher--new
+                      major-pane-launcher--new-preset
+                      agent-shell-manager-new))
+    (ert-info ((symbol-name launcher))
+      (should (advice-member-p 'mr-x/major-pane-launch-with-name-prompt
+                               launcher)))))
 
 (ert-deftest config-test-leader-agent-shell-subtree ()
   "SPC c subtree: core agent-shell commands must resolve correctly."

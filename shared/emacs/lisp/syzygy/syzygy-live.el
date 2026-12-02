@@ -318,7 +318,13 @@ declare the prompt dead — so every later chunk of the phone turn falls
 back to inserting AFTER the prompt, wedging input behind read-only
 text.  In live buffers, ignore `shell-maker--marker' text when scanning
 for output after the prompt."
-  (if (not syzygy-live-mode)
+  ;; No prompt yet (PROMPT nil, or markers pointing nowhere) is the stock
+  ;; predicate's call: it answers nil.  Reading the marker here signals
+  ;; `wrong-type-argument markerp nil', once per tick when a timer asks.
+  (if (or (not syzygy-live-mode)
+          (not (and (consp prompt)
+                    (markerp (cdr prompt))
+                    (marker-position (cdr prompt)))))
       (funcall orig prompt)
     (let ((end (marker-position (cdr prompt))))
       (or (= end (point-max))

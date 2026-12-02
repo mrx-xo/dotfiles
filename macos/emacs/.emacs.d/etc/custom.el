@@ -149,7 +149,8 @@
      ("AIDOS" . "~/src/aidos/") ("Channel 5" . "~/channel5/")
      ("portfolio" . "~/roaming/projects/mrx-xo.github.io/")
      ("Code Reader" . "~/src/standalone-reader/")
-     ("Occult" . "~/src/occult/") ("acp-mobile" . "~/src/acp-mobile/"))))
+     ("Occult" . "~/src/occult/") ("acp-mobile" . "~/src/acp-mobile/")
+     ("Diff Haven" . "~/src/diff-haven/") ("Casa" . "~/casa/"))))
 (custom-set-faces
  ;; custom-set-faces was added by Custom.
  ;; If you edit it by hand, you could mess it up, so be careful.
