@@ -1472,6 +1472,19 @@ through in the body colour, a light notch at the left of the second line."
     (should (eq (overlay-get mr-x/quick-ask--field-overlay 'local-map) mr-x/quick-ask-input-map))))
 
 
+;;; Hidden agents start without the multiplexer
+
+(ert-deftest review-agent-start-wrapper-runs-the-thunk-on-direct-acp ()
+  "The wrapper the review config installs binds both commands to the direct ones."
+  (let ((agent-shell-anthropic-claude-acp-command '("claude-agent-acp" "--multiplexed"))
+        (agent-shell-openai-codex-acp-command '("codex-acp" "--multiplexed")))
+    (should (equal (list '("claude-agent-acp") '("codex-acp") 'value)
+                   (funcall #'mr-x/agent-shell-direct-acp-call
+                            (lambda () (list agent-shell-anthropic-claude-acp-command
+                                             agent-shell-openai-codex-acp-command 'value)))))
+    ;; Bound only around the thunk.
+    (should (equal '("claude-agent-acp" "--multiplexed") agent-shell-anthropic-claude-acp-command))))
+
 ;;; Reference capture inside a review
 
 (defun quick-ask-review-test--load-emacs-org-defuns (&rest names)
@@ -1487,6 +1500,7 @@ through in the body colour, a light notch at the left of the second line."
       (eval (read (current-buffer)) t))))
 
 (quick-ask-review-test--load-emacs-org-defuns
+ 'mr-x/agent-shell-direct-acp-call
  'mr-x/review-capture-target
  'mr-x/agent-shell-refs-capture-and-go
  'mr-x/agent-shell-refs-capture-pick-and-go)

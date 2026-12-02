@@ -8359,6 +8359,9 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     (diff-haven-author-agent-mode 1)
     (require 'diff-haven-thread-agent)
     (diff-haven-thread-agent-mode 1)
+    ;; The hidden answering agents (fork, replacement) start on direct ACP,
+    ;; like Quick Ask's, so they stay off the phone.
+    (setq diff-haven-author-agent-start-wrapper #'mr-x/agent-shell-direct-acp-call)
     ;; Review comments: a floating compose box at the commented line, like
     ;; Quick Ask's card.  The package ships only the window style; the box
     ;; and the Evil state are this config's.  C-c C-t switches the two.
@@ -11730,6 +11733,18 @@ coming from the provider untouched."
         (and (buffer-live-p buffer)
              (eq t (buffer-local-value 'major-pane--excluded buffer))))
 
+      ;; Hidden helper sessions (Quick Ask, a review's answering agent) start on
+      ;; direct ACP, not acp-multiplex: the multiplex socket is what SYZYGY
+      ;; discovers, and these have no business on the phone.  The command
+      ;; lists exist only here.
+      (defvar agent-shell-anthropic-claude-acp-command)
+      (defvar agent-shell-openai-codex-acp-command)
+      (defun mr-x/agent-shell-direct-acp-call (thunk)
+        "Call THUNK with agent-shell's ACP commands bound to the direct ones."
+        (let ((agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
+              (agent-shell-openai-codex-acp-command '("codex-acp")))
+          (funcall thunk)))
+
       (defun mr-x/agent-shell-manager-hide-excluded (groups)
         "Drop hidden sessions from GROUPS, `agent-shell-manager--groups' output.
 Each group is (NAME ENTRY...) and each ENTRY starts with its buffer; a
@@ -12596,18 +12611,15 @@ picker-free on purpose."
       (defun mr-x/quick-ask--start-session (&optional dir)
         "Create a hidden agent-shell session in DIR's project. Returns the buffer."
         (let* ((root (mr-x/quick-ask--project-directory dir))
-               (default-directory root)
-               ;; Direct ACP, not acp-multiplex: a hidden helper session has
-               ;; no business on the phone, and the multiplex socket is what
-               ;; SYZYGY discovers.  agent-shell reads these at start time.
-               (agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
-               (agent-shell-openai-codex-acp-command '("codex-acp")))
+               (default-directory root))
           (condition-case err
               (setq mr-x/quick-ask--shell-buffer
-                    (agent-shell--start
-                     :config agent-shell-preferred-agent-config
-                     :no-focus t
-                     :new-session t))
+                    (mr-x/agent-shell-direct-acp-call
+                     (lambda ()
+                       (agent-shell--start
+                        :config agent-shell-preferred-agent-config
+                        :no-focus t
+                        :new-session t))))
             (error
              (message "Quick Ask: agent-shell--start failed: %s" (error-message-string err))
              (setq mr-x/quick-ask--shell-buffer nil)

@@ -7945,6 +7945,9 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     (diff-haven-author-agent-mode 1)
     (require 'diff-haven-thread-agent)
     (diff-haven-thread-agent-mode 1)
+    ;; The hidden answering agents (fork, replacement) start on direct ACP,
+    ;; like Quick Ask's, so they stay off the phone.
+    (setq diff-haven-author-agent-start-wrapper #'mr-x/agent-shell-direct-acp-call)
     ;; Review comments: a floating compose box at the commented line, like
     ;; Quick Ask's card.  The package ships only the window style; the box
     ;; and the Evil state are this config's.  C-c C-t switches the two.
