@@ -8129,7 +8129,7 @@ Hiding returns the cursor to where it was.  Anywhere else this is
     (interactive "P")
     (if-let* ((session (mr-x/review--session-here)))
         (cond
-         ((not (diff-haven-thread-view--window session))
+         ((not (diff-haven-thread-view-shown-p session))
           (diff-haven-thread-view-focus))
          ;; In the chat itself: focus goes back to the code, then hide.
          ((derived-mode-p 'diff-haven-chat-mode)

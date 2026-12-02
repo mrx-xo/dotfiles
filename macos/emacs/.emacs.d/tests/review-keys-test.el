@@ -63,10 +63,11 @@
      (cl-letf (((symbol-function 'major-pane-toggle) (lambda (&optional arg) (interactive "P") (push (list 'major-pane arg) calls)))
                ((symbol-function 'diff-haven-thread-view-toggle) (lambda () (push 'toggle calls)))
                ((symbol-function 'diff-haven-thread-view-focus) (lambda () (push 'focus calls)))
-               ((symbol-function 'diff-haven-thread-view--window) (lambda (_s) review-keys-test--chat-window)))
+               ((symbol-function 'diff-haven-thread-view-shown-p)
+                (lambda (&optional _s) (and review-keys-test--chat-window t))))
        ,@body)))
 
-(defvar review-keys-test--chat-window nil "What the fake `diff-haven-thread-view--window' answers.")
+(defvar review-keys-test--chat-window nil "What the fake `diff-haven-thread-view-shown-p' goes by.")
 
 ;;;; 1. Cmd+i and Cmd+Shift+i
 
