@@ -12856,7 +12856,8 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
       ;; one the review's thread is the record, and the box shows what was added
       ;; since it opened.
       (defvar-local mr-x/quick-ask--exchanges nil
-        "The (QUESTION . ANSWER) pairs this box has answered, oldest first.")
+        "The (QUESTION . ANSWER) pairs this box has answered, oldest first.
+In a review a finished answer is (QUESTION ANSWER ID), ID its thread entry.")
       (defvar-local mr-x/quick-ask--thread-session nil
         "The review session this box asks through, or nil outside a review.")
       (defvar-local mr-x/quick-ask--mine nil
@@ -13109,10 +13110,13 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
           (define-key map (kbd "c") #'mr-x/quick-ask--surface-session)
           (define-key map (kbd "u") #'mr-x/quick-ask--park)
           (define-key map (kbd "y") #'mr-x/quick-ask--copy)
+          ;; In a review: a fix request for the author from an answer.
+          (define-key map (kbd "f") #'mr-x/quick-ask-fix-from-answer)
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
           map)
-        "Keymap for response viewing. q dismiss, r again, R reset+again, C surface agent-shell.")
+        "Keymap for response viewing. q dismiss, r again, R reset+again, C surface agent-shell.
+In a review, f makes a fix request from an answer.")
 
       ;; Major mode
       (define-derived-mode mr-x/quick-ask-mode fundamental-mode "QuickAsk"
@@ -13170,6 +13174,7 @@ Each returns a context item (:type SYMBOL :label STRING :content STRING) or nil.
           (kbd "c") #'mr-x/quick-ask--surface-session
           (kbd "u") #'mr-x/quick-ask--park
           (kbd "y") #'mr-x/quick-ask--copy
+          (kbd "f") #'mr-x/quick-ask-fix-from-answer
           (kbd "j") #'next-line
           (kbd "k") #'previous-line
           (kbd "G") #'end-of-buffer
@@ -14041,7 +14046,8 @@ that was tall a moment ago ends up over the rows it should avoid."
                                      entries)))
               (pcase (and answer (plist-get answer :state))
                 ((or 'nil 'streaming) (setq waiting (cons text "thinking")))
-                ('done (push (cons text (plist-get answer :text)) exchanges))
+                ;; A finished answer names its thread entry, for a fix request.
+                ('done (push (list text (plist-get answer :text) (plist-get answer :id)) exchanges))
                 (_ (push (cons text (mr-x/quick-ask--failed-text answer)) exchanges)))))
           ;; A question sent but not in the thread yet waits behind a notice, or
           ;; was never asked (the wait was cancelled, or the retry failed).
@@ -14057,6 +14063,26 @@ that was tall a moment ago ends up over the rows it should avoid."
                               (list (cons (car mr-x/quick-ask--awaiting) (or notice "The question was not asked.")))))
                 (setq mr-x/quick-ask--awaiting nil))))
           (list :exchanges (append (nreverse exchanges) mr-x/quick-ask--stale) :waiting waiting)))
+
+      (defun mr-x/quick-ask--exchange-answer (exchange)
+        "The answer text of EXCHANGE: (QUESTION . ANSWER), or (QUESTION ANSWER ID)."
+        (if (consp (cdr exchange)) (cadr exchange) (cdr exchange)))
+
+      (defvar diff-haven-thread-view--session)
+      (defun mr-x/quick-ask-fix-from-answer ()
+        "Make a fix request for the author from an answer in this review's box.
+The answer at point, else the box's latest finished answer: the chat's
+`diff-haven-thread-view-fix-from-answer', from the box."
+        (interactive)
+        (let ((session (or mr-x/quick-ask--thread-session
+                           (user-error "Fix requests are made from answers in a review")))
+              (id (or (get-text-property (point) 'diff-haven-answer-id)
+                      (seq-some (lambda (exchange) (and (consp (cdr exchange)) (nth 2 exchange)))
+                                (reverse mr-x/quick-ask--exchanges))
+                      (user-error "No finished answer to make a fix request from"))))
+          (require 'diff-haven-thread-view)
+          (let ((diff-haven-thread-view--session session))
+            (diff-haven-thread-view-fix-from-answer id))))
 
       (defun mr-x/quick-ask--input-text ()
         "What is typed in the input line, or nil."
@@ -14083,7 +14109,7 @@ that was tall a moment ago ends up over the rows it should avoid."
               (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
               (let ((last (car (last exchanges))))
                 (setq mr-x/quick-ask--question (car last)
-                      mr-x/quick-ask--response (cdr last)))
+                      mr-x/quick-ask--response (mr-x/quick-ask--exchange-answer last)))
               (when mr-x/quick-ask--thinking-timer
                 (cancel-timer mr-x/quick-ask--thinking-timer)
                 (setq mr-x/quick-ask--thinking-timer nil))
@@ -14226,7 +14252,11 @@ that was tall a moment ago ends up over the rows it should avoid."
           ;; The design's card (Figma "Compare / quick ask"): origin, then each
           ;; question and answer, the input line, and the exits as keycaps.
           (diff-haven-panel-ask-thread (plist-get mr-x/quick-ask--source-origin :label)
-                                       exchanges #'mr-x/quick-ask--render-markdown)
+                                       exchanges #'mr-x/quick-ask--render-markdown
+                                       ;; In a review an answer can become a fix request.
+                                       (and mr-x/quick-ask--thread-session
+                                            (append diff-haven-panel-ask-default-exits
+                                                    '(("f" "fix request" dim)))))
           (setq mr-x/quick-ask--context-end
                 (copy-marker (or (text-property-not-all (point-min) (point-max)
                                                         'diff-haven-ask-context t)

@@ -1233,6 +1233,43 @@ through in the body colour, a light notch at the left of the second line."
       (should-not (string-match-p "\\*\\*\\|`" (quick-ask-review-test--box)))
       (should (string-match-p (regexp-quote "'/cmd?'") (quick-ask-review-test--box))))))
 
+;; Closest: quick-ask-review-test--streams-exactly, which draws a finished
+;; answer in the box.  Making a fix request from it is the chat's action
+;; (diff-haven-thread-view-fix-from-answer), new to the box.
+(ert-deftest quick-ask-review-box-makes-a-fix-request-from-an-answer ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*"
+      (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "Because.")
+    (quick-ask-review-test--done 'ok)
+    (with-current-buffer "*quick-ask*"
+      (quick-ask-review-test--type "and then?"))
+    (quick-ask-review-test--chunk "Then this.")
+    (quick-ask-review-test--done 'ok)
+    (let* ((answers (seq-filter (lambda (e) (eq (plist-get e :kind) 'answer)) (diff-haven-thread-entries s)))
+           (first (plist-get (car answers) :id))
+           (last (plist-get (cadr answers) :id))
+           asked)
+      (with-current-buffer "*quick-ask*"
+        ;; Offered in the footer, on a key the response map left free.
+        (should (string-match-p "f.*fix request" (quick-ask-review-test--box)))
+        (should (eq (lookup-key mr-x/quick-ask-response-map "f") #'mr-x/quick-ask-fix-from-answer))
+        (should (eq (lookup-key (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal t) "f")
+                    #'mr-x/quick-ask-fix-from-answer))
+        ;; The answers carry their thread ids.
+        (should (eql (get-text-property (1+ (string-match "Because" (buffer-string))) 'diff-haven-answer-id) first))
+        (should (equal mr-x/quick-ask--response "Then this."))
+        (cl-letf (((symbol-function 'diff-haven-thread-view-fix-from-answer)
+                   (lambda (id) (push (list id diff-haven-thread-view--session) asked))))
+          ;; Point on an answer: that one.
+          (goto-char (1+ (string-match "Because" (buffer-string))))
+          (mr-x/quick-ask-fix-from-answer)
+          ;; Elsewhere: the box's latest finished answer.
+          (goto-char (point-min))
+          (mr-x/quick-ask-fix-from-answer))
+        (should (equal asked (list (list last s) (list first s))))))))
+
 (ert-deftest quick-ask-follow-up-outside-a-review-reuses-the-session ()
   (let* ((shell (generate-new-buffer " *qa-shell*"))
          (mr-x/quick-ask--sessions (make-hash-table :test #'equal))
