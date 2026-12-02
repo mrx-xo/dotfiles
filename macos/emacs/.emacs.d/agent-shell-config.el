@@ -1922,7 +1922,13 @@ picker-free on purpose."
       (dolist (launcher '(mr-x/agent-shell-new-smart
                           mr-x/agent-shell-clone
                           mr-x/agent-shell-start-preset
-                          major-pane-new-chat))
+                          mr-x/agent-shell-preset-in-project
+                          mr-x/agent-shell-sol
+                          mr-x/agent-shell-roaming
+                          major-pane-new-chat
+                          major-pane-launcher--new
+                          major-pane-launcher--new-preset
+                          agent-shell-manager-new))
         (advice-add launcher :around #'mr-x/major-pane-launch-with-name-prompt))
 
       ;; SPC c j walks the "needs me next" queue: chats waiting on an

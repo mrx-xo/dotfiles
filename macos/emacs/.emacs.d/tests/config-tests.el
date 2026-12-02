@@ -1889,6 +1889,22 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
                    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
     (should (equal portal-urls '("https://example.net")))))
 
+(ert-deftest config-test-new-chat-launchers-ask-for-a-name ()
+  "Every keyboard command that starts a new chat turns on the name prompt."
+  (dolist (launcher '(mr-x/agent-shell-new-smart
+                      mr-x/agent-shell-clone
+                      mr-x/agent-shell-start-preset
+                      mr-x/agent-shell-preset-in-project
+                      mr-x/agent-shell-sol
+                      mr-x/agent-shell-roaming
+                      major-pane-new-chat
+                      major-pane-launcher--new
+                      major-pane-launcher--new-preset
+                      agent-shell-manager-new))
+    (ert-info ((symbol-name launcher))
+      (should (advice-member-p 'mr-x/major-pane-launch-with-name-prompt
+                               launcher)))))
+
 (ert-deftest config-test-leader-agent-shell-subtree ()
   "SPC c subtree: core agent-shell commands must resolve correctly."
   (should (eq (config-test--leader-key "c c") 'mr-x/agent-shell-new-smart))
