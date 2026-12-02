@@ -165,11 +165,10 @@
         out)
     (unwind-protect
         (with-temp-buffer
-          (let ((code (call-process emacs nil t nil "-Q" "--batch"
+          (let ((code (call-process emacs nil '(t t) nil "-Q" "--batch"
                                     "--eval" (format "(defconst FILE %S)" file)
                                     "--eval" script)))
-            (unless (= 0 code) (message "subprocess: %s" (buffer-string)))
-            (should (= 0 code)))
+            (unless (eq code 0) (ert-fail (list "child Emacs exited" code (buffer-string)))))
           (setq out (buffer-string)))
       (delete-file file))
     (should (string-match-p "(((major-pane (4)) (major-pane nil)) nil Not in a review)\\'" out))))
