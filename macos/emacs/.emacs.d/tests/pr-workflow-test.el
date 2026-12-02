@@ -746,7 +746,16 @@
         (mr-x/review-pr-approve)
         (should (equal called '(drafts t approve)))
         (mr-x/review-pr-comment)
-        (should (equal called '(drafts t comment)))))))
+        (should (equal called '(drafts t comment)))
+        ;; Fix requests for the author are not forge drafts: with only those,
+        ;; each verdict is the plain one.
+        (setf (diff-haven-session-comments session) '((:id 2 :to author)))
+        (mr-x/review-pr-request-changes)
+        (should (equal called '(plain mr-x/pr-request-changes)))
+        (mr-x/review-pr-approve)
+        (should (equal called '(plain mr-x/pr-approve)))
+        (mr-x/review-pr-comment)
+        (should (equal called '(plain mr-x/pr-comment)))))))
 
 
 (ert-deftest review-author-agent-old-name-still-loads ()

@@ -459,10 +459,13 @@ HERE keeps the windows as they were once COMMAND returns."
                (t (signal (car err) (cdr err)))))))))
 
 (defun mr-x/review-pr--draft-session ()
-  "The review session of this pane or panel when it holds draft comments."
+  "The review session of this pane or panel when it holds forge draft comments.
+Fix requests for the author are drafts too, but never posted: with only
+those, a verdict is the plain one."
   (when-let ((session (or (bound-and-true-p diff-haven-pane--session)
                           (bound-and-true-p diff-haven-panel--session))))
-    (and (diff-haven-session-comments session) session)))
+    (require 'diff-haven-comment)
+    (and (diff-haven-comment-drafts session 'forge) session)))
 
 ;;;###autoload
 (defun mr-x/review-pr-comment ()
