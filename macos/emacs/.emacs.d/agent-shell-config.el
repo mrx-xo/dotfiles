@@ -3820,6 +3820,12 @@ The answer at point, else the box's latest finished answer: the chat's
         "Grow a popup with what is typed in it."
         (mr-x/quick-ask--refit (current-buffer)))
 
+      (defun mr-x/quick-ask--prompt ()
+        "The follow-up line's prompt: the agent-shell prompt, else a plain glyph."
+        (if (and (boundp 'mr-x/agent-shell-prompt) (stringp mr-x/agent-shell-prompt))
+            mr-x/agent-shell-prompt
+          "› "))
+
       (defun mr-x/quick-ask--make-field (start end &optional follow-up)
         "Make START..END, the input line, this box's editable field.
       START and END become the input markers.  A FOLLOW-UP line, under an
@@ -3834,7 +3840,7 @@ The answer at point, else the box's latest finished answer: the chat's
           (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-input-map)
           (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
           (overlay-put mr-x/quick-ask--field-overlay 'line-prefix
-                       (if follow-up (concat indent (propertize "› " 'face 'shadow)) indent))
+                       (if follow-up (concat indent (propertize (mr-x/quick-ask--prompt) 'face 'shadow)) indent))
           (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix
                        (if follow-up (concat indent "  ") indent)))
         ;; A popup grows with the question as it is typed.
@@ -3864,7 +3870,9 @@ The answer at point, else the box's latest finished answer: the chat's
           (let ((input (text-property-any (point-min) (point-max) 'diff-haven-ask-input t)))
             (mr-x/quick-ask--make-field input (1+ input) t)
             (add-text-properties mr-x/quick-ask--context-end input '(read-only t))
-            (put-text-property (1- input) input 'rear-nonsticky '(read-only))
+            ;; Typing at the field's start must pick up neither the lock nor the
+            ;; thin row's 0.1 height from the character before it.
+            (put-text-property (1- input) input 'rear-nonsticky '(read-only face display line-height))
             (add-text-properties (1+ input) (point-max) '(read-only t)))
           (when mr-x/quick-ask--typed
             (goto-char mr-x/quick-ask--input-start)

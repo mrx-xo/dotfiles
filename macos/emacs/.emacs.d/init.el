@@ -8195,6 +8195,14 @@ The chat stays open; a hidden one is shown first."
   ;; The review chat under Evil.  Normal state's RET is `evil-ret'; the chat's
   ;; RET sends.  `1' and `2' on a permission row need nothing here: the row's
   ;; text-property keymap is searched before Evil's emulation maps.
+  (defun mr-x/review--sync-chat-prompt ()
+    "Give the review chat's input line the agent-shell prompt, when there is one."
+    (when (and (boundp 'mr-x/agent-shell-prompt) (stringp mr-x/agent-shell-prompt))
+      (setq diff-haven-thread-view-prompt (string-trim-right mr-x/agent-shell-prompt))))
+
+  (with-eval-after-load 'diff-haven-thread-view
+    (mr-x/review--sync-chat-prompt))
+
   (with-eval-after-load 'diff-haven-thread-view
     (evil-define-key* '(normal insert) diff-haven-chat-mode-map (kbd "RET") #'diff-haven-thread-view-send)
     (evil-define-key* 'normal diff-haven-chat-mode-map (kbd "f") #'diff-haven-thread-view-fix-from-answer))

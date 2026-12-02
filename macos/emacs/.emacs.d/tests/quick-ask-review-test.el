@@ -1233,6 +1233,62 @@ through in the body colour, a light notch at the left of the second line."
       (should-not (string-match-p "\\*\\*\\|`" (quick-ask-review-test--box)))
       (should (string-match-p (regexp-quote "'/cmd?'") (quick-ask-review-test--box))))))
 
+;; Closest: quick-ask-review-box-makes-a-fix-request-from-an-answer, which
+;; draws a sitting of two exchanges.  What typed text looks like in the
+;; follow-up line is a distinct behaviour.
+(defun quick-ask-review-test--typed-faces ()
+  "Faces of text typed at the input start, as typing inserts it (inheriting)."
+  (goto-char mr-x/quick-ask--input-start)
+  (insert-and-inherit "typed")
+  (prog1 (mapcar (lambda (i) (get-text-property i 'face))
+                 (number-sequence (- (point) 5) (1- (point))))
+    (delete-region (- (point) 5) (point))))
+
+(defun quick-ask-review-test--normal-size-p (faces)
+  (seq-every-p (lambda (f) (let ((h (and (listp f) (plist-get f :height)))) (or (null h) (>= h 1))))
+               faces))
+
+(defvar mr-x/agent-shell-prompt)
+
+(ert-deftest quick-ask-review-follow-up-text-is-drawn-at-normal-size ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "Because.")
+    (quick-ask-review-test--done 'ok)
+    (with-current-buffer "*quick-ask*"
+      (should (quick-ask-review-test--normal-size-p (quick-ask-review-test--typed-faces)))
+      ;; A redraw restores typed text: it is normal size too, and so is more typing.
+      (quick-ask-review-test--type-only "draft")
+      (setq mr-x/quick-ask--typed (mr-x/quick-ask--input-text))
+      (mr-x/quick-ask--draw-exchanges '(("why?" . "Because.")))
+      (should (equal (mr-x/quick-ask--input-text) "draft"))
+      (should (quick-ask-review-test--normal-size-p
+               (mapcar (lambda (i) (get-text-property i 'face))
+                       (number-sequence mr-x/quick-ask--input-start
+                                        (1- mr-x/quick-ask--input-end)))))
+      (should (quick-ask-review-test--normal-size-p (quick-ask-review-test--typed-faces))))))
+
+(ert-deftest quick-ask-review-follow-up-line-wears-the-agent-shell-prompt ()
+  (quick-ask-review-test--in-review s
+    (let ((mr-x/agent-shell-prompt "PROMPT ")
+          (saved (and (boundp 'mr-x/agent-shell-prompt) (list mr-x/agent-shell-prompt))))
+      (mr-x/quick-ask)
+      (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+      (quick-ask-review-test--chunk "Because.")
+      (quick-ask-review-test--done 'ok)
+      (with-current-buffer "*quick-ask*"
+        (let ((prefix (overlay-get mr-x/quick-ask--field-overlay 'line-prefix)))
+          (should (string-match-p "PROMPT " prefix))
+          (should-not (string-match-p "›" prefix))))
+      ;; Unbound, the old glyph stays.
+      (unwind-protect
+          (progn (makunbound 'mr-x/agent-shell-prompt)
+                 (with-current-buffer "*quick-ask*"
+                   (mr-x/quick-ask--draw-exchanges '(("why?" . "Because.")))
+                   (should (string-match-p "›" (overlay-get mr-x/quick-ask--field-overlay 'line-prefix)))))
+        (when saved (setq mr-x/agent-shell-prompt (car saved)))))))
+
 ;; Closest: quick-ask-review-test--streams-exactly, which draws a finished
 ;; answer in the box.  Making a fix request from it is the chat's action
 ;; (diff-haven-thread-view-fix-from-answer), new to the box.

@@ -369,3 +369,21 @@
       (should (eq (cddr (car mr-x/review--queued-permissions)) (car mr-x/pending-permissions-queue))))))
 
 (provide 'review-keys-test)
+
+;; Closest: review-keys-chat-* above test commands and keys; none touches
+;; the chat's prompt, which is a setting the glue copies from agent-shell's.
+(defvar mr-x/agent-shell-prompt)
+
+(ert-deftest review-keys-chat-prompt-is-the-agent-shell-prompt ()
+  (let ((diff-haven-thread-view-prompt "›"))
+    (let ((mr-x/agent-shell-prompt "𐆖 "))
+      (mr-x/review--sync-chat-prompt))
+    (should (equal diff-haven-thread-view-prompt "𐆖")))
+  ;; With no agent-shell prompt the package's own stays.
+  (let ((diff-haven-thread-view-prompt "›")
+        (saved (and (boundp 'mr-x/agent-shell-prompt) (list mr-x/agent-shell-prompt))))
+    (unwind-protect
+        (progn (makunbound 'mr-x/agent-shell-prompt)
+               (mr-x/review--sync-chat-prompt)
+               (should (equal diff-haven-thread-view-prompt "›")))
+      (when saved (setq mr-x/agent-shell-prompt (car saved))))))
