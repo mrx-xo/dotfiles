@@ -9,7 +9,7 @@
 (require 'agent-shell-ui)
 (require 'agent-shell-markdown)
 (require 'agent-shell)
-(require 'diff-haven-conversation-test)
+(require 'diff-haven-walkthrough-test)
 (require 'diff-haven-thread-agent)
 (require 'diff-haven-thread-test)
 
@@ -88,78 +88,80 @@
                 #'mr-x/quick-ask--submit))
     (should (eq (lookup-key mr-x/quick-ask-input-map (kbd "RET")) #'mr-x/quick-ask--submit))))
 
-(ert-deftest quick-ask-continue-preserves-panes-and-walkthrough-producer ()
-  (diff-haven-conversation-test--with s
+(defmacro quick-ask-review-test--single (session &rest body)
+  "BODY with SESSION a review whose files panel is a side window of its frame."
+  (declare (indent 1))
+  `(let ((diff-haven-session-pop-out nil) (diff-haven-panel-pop-out nil)
+         (diff-haven-session-pulse nil))
+     (diff-haven-walk-test--with ,session ,@body)))
+
+;; The three `quick-ask-continue-*' cases that stood here asserted the old
+;; bottom conversation window (its place, its header, its repair and
+;; removal), which is gone.  These replace them: the "c" exit opens the
+;; chat area in a review and keeps its own behaviour outside one.
+
+(ert-deftest quick-ask-continue-in-a-review-rotates-the-chat-into-the-panel-slot ()
+  (quick-ask-review-test--single s
     (diff-haven-panel-open s)
-    (let* ((producer (diff-haven-conversation-test--shell "producer"))
-           (shell (diff-haven-conversation-test--shell "quick-ask"))
+    (let* ((shell (generate-new-buffer " *quick-ask agent*"))
            (mr-x/quick-ask--shell-buffer shell)
            (mr-x/quick-ask--sessions (make-hash-table :test #'equal))
            (old (diff-haven-session-old-window s))
-           (new (diff-haven-session-new-window s)))
+           (new (diff-haven-session-new-window s))
+           (slot (get-buffer-window (diff-haven-session-panel s)))
+           (edges (list (window-edges old) (window-edges new))))
       (unwind-protect
           (progn
-            (diff-haven-walkthrough-start diff-haven-walk-test--steps)
-            (diff-haven-conversation--accepted s producer)
             (puthash "project" shell mr-x/quick-ask--sessions)
             (with-temp-buffer
               (setq-local mr-x/quick-ask--source-buffer (diff-haven-session-new-buffer s))
-              (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss)
-                         (lambda () (select-window old)))
+              (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss) (lambda () (select-window old)))
                         ((symbol-function 'pop-to-buffer)
-                         (lambda (&rest _) (ert-fail "Review chat must not use generic buffer placement"))))
+                         (lambda (&rest _) (ert-fail "The chat must not use generic buffer placement"))))
                 (call-interactively (lookup-key mr-x/quick-ask-response-map (kbd "c")))))
+            ;; The chat took the panel's slot; the panes were not touched.
+            (should (eq (window-buffer slot) (diff-haven-thread-view--buffer-for s)))
             (should (eq (window-buffer old) (diff-haven-session-old-buffer s)))
             (should (eq (window-buffer new) (diff-haven-session-new-buffer s)))
-            (should (eq (window-buffer (diff-haven-conversation--window s)) shell))
-            (should (>= (nth 1 (window-edges (diff-haven-conversation--window s)))
-                        (nth 3 (window-edges old))))
-            (should-not mr-x/quick-ask--shell-buffer)
-            (should (= 0 (hash-table-count mr-x/quick-ask--sessions)))
-            (should (equal "producer" (plist-get (plist-get (diff-haven-conversation--data s) :producer) :session-id)))
-            (with-current-buffer shell
-              (should (string-prefix-p " [Collapse] Quick Ask agent" (diff-haven-conversation--header)))
-              (should (string-match-p "Review context supplied" (plist-get
-                       (diff-haven-conversation--prompt-args (list :shell-buffer shell :prompt "why?")) :prompt))))
-            (diff-haven-walkthrough-next)
-            (should (eq (window-buffer (diff-haven-conversation--window s)) shell))
-            (diff-haven-conversation-hide)
-            (should-not (diff-haven-conversation--window s))
-            (should (buffer-live-p shell))
-            (should (eq (window-buffer old) (diff-haven-session-old-buffer s)))
-            (should (eq (window-buffer new) (diff-haven-session-new-buffer s)))
-            (diff-haven-conversation-continue)
-            (should (eq (window-buffer (diff-haven-conversation--window s)) producer)))
-        (kill-buffer shell)
-        (kill-buffer producer)))))
+            (should (equal edges (list (window-edges old) (window-edges new))))
+            ;; The review's chat is the thread, not the box's hidden shell.
+            (should (eq mr-x/quick-ask--shell-buffer shell))
+            (should (= 1 (hash-table-count mr-x/quick-ask--sessions)))
+            ;; Toggling gives the slot back to the files panel.
+            (diff-haven-thread-view-toggle)
+            (should (eq (window-buffer slot) (diff-haven-session-panel s))))
+        (kill-buffer shell)))))
+
+(ert-deftest quick-ask-continue-from-the-panel-in-a-review-opens-the-chat ()
+  (quick-ask-review-test--single s
+    (diff-haven-panel-open s)
+    (let (shown dismissed)
+      (with-temp-buffer
+        (setq-local mr-x/quick-ask--source-buffer (diff-haven-session-panel s))
+        (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss) (lambda () (setq dismissed t)))
+                  ((symbol-function 'diff-haven-thread-view-show)
+                   (lambda (session) (should dismissed) (setq shown session))))
+          (mr-x/quick-ask--surface-session)
+          (should (eq shown s)))))))
 
 (ert-deftest quick-ask-continue-outside-review-keeps-normal-placement ()
-  (diff-haven-conversation-test--with _s
-    (let* ((shell (diff-haven-conversation-test--shell "quick-ask"))
-           (mr-x/quick-ask--shell-buffer shell)
-           (mr-x/quick-ask--sessions (make-hash-table :test #'equal)) shown)
-      (unwind-protect
-          (with-temp-buffer
-            (setq-local mr-x/quick-ask--source-buffer (current-buffer))
-            (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss) #'ignore)
-                      ((symbol-function 'pop-to-buffer) (lambda (buffer &rest _) (setq shown buffer))))
-              (mr-x/quick-ask--surface-session)
-              (should (eq shown shell))))
-        (kill-buffer shell)))))
-
-(ert-deftest quick-ask-continue-repairs-replaced-pane-and-can-reopen ()
-  (diff-haven-conversation-test--with s
-    (let ((shell (diff-haven-conversation-test--shell "quick-ask")))
-      (unwind-protect
-          (progn
-            (set-window-buffer (diff-haven-session-old-window s) shell)
-            (diff-haven-conversation-open-quick-ask s shell)
-            (should (eq (window-buffer (diff-haven-session-old-window s)) (diff-haven-session-old-buffer s)))
-            (should-not (diff-haven-conversation--data s))
-            (diff-haven-conversation-hide)
-            (diff-haven-conversation-continue)
-            (should (eq (window-buffer (diff-haven-conversation--window s)) shell)))
-        (kill-buffer shell)))))
+  (let* ((shell (generate-new-buffer " *quick-ask agent*"))
+         (mr-x/quick-ask--shell-buffer shell)
+         (mr-x/quick-ask--sessions (make-hash-table :test #'equal)) shown)
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local mr-x/quick-ask--source-buffer (current-buffer))
+          (puthash "project" shell mr-x/quick-ask--sessions)
+          (cl-letf (((symbol-function 'mr-x/quick-ask--dismiss) #'ignore)
+                    ((symbol-function 'diff-haven-thread-view-show)
+                     (lambda (&rest _) (ert-fail "No review: no chat area")))
+                    ((symbol-function 'pop-to-buffer) (lambda (buffer &rest _) (setq shown buffer))))
+            (mr-x/quick-ask--surface-session)
+            (should (eq shown shell))
+            ;; It is a normal chat now; the next question starts afresh.
+            (should-not mr-x/quick-ask--shell-buffer)
+            (should (= 0 (hash-table-count mr-x/quick-ask--sessions)))))
+      (kill-buffer shell))))
 
 (ert-deftest quick-ask-park-keeps-review-origin-and-clean-context ()
   (diff-haven-session-test--with s
@@ -1347,7 +1349,7 @@ through in the body colour, a light notch at the left of the second line."
         (should (string-match-p "stopped waiting" (quick-ask-review-test--box)))))))
 
 (ert-deftest quick-ask-continue-in-a-review-opens-the-thread-view ()
-  (diff-haven-conversation-test--with s
+  (quick-ask-review-test--single s
     (let (shown (source (diff-haven-session-new-buffer s)))
       (with-temp-buffer
         (setq-local mr-x/quick-ask--source-buffer source)

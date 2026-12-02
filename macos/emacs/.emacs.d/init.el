@@ -7936,10 +7936,15 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     :commands (hydra-pr/body mr-x/review mr-x/pr-list mr-x/pr-diff mr-x/pr-merge
                mr-x/pr-review-session mr-x/review-git-range diff-haven-session-resume)
     :config
-    ;; Continue with the walkthrough's own agent inside the review frame.
-    ;; Agent-shell itself stays lazy; opening a review does not start an agent.
-    (require 'diff-haven-conversation)
-    (diff-haven-conversation-mode 1)
+    ;; Questions about a review go to a fork of the agent that wrote it, in
+    ;; the chat area of the review.  The agent-shell side stays lazy; opening
+    ;; a review does not start an agent.  The first mode reads the author's
+    ;; handoff and names who answers; the second holds the fork to read-only
+    ;; tools.
+    (require 'diff-haven-author-agent)
+    (diff-haven-author-agent-mode 1)
+    (require 'diff-haven-thread-agent)
+    (diff-haven-thread-agent-mode 1)
     ;; Review comments: a floating compose box at the commented line, like
     ;; Quick Ask's card.  The package ships only the window style; the box
     ;; and the Evil state are this config's.  C-c C-t switches the two.

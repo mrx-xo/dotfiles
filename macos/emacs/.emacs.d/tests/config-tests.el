@@ -874,6 +874,8 @@ Payload shapes live-probed from claude-agent-acp 0.54.1 (2026-07-25)."
   (save-window-excursion
     (let* ((diff-haven-session-pop-out nil)
            (diff-haven-panel-pop-out nil)
+           ;; This is about the strip's one-line window, so keep it shown.
+           (diff-haven-panel-hints 'always)
            (session (diff-haven-session-start
                      (make-diff-haven-source
                       :name "popup-test" :title "Popup test" :range-label "old -> new"
@@ -1969,12 +1971,15 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
           (call-interactively (config-test--leader-key "g r")))))
     (should (eq opened 'range))))
 
-(ert-deftest config-test-review-conversation-enabled-with-workflow ()
-  "Loading the PR workflow enables linked chat without changing frame placement."
+(ert-deftest config-test-review-agents-enabled-with-workflow ()
+  "Loading the PR workflow enables the review chat's agents without changing frame placement."
   (require 'pr-workflow)
-  (should (featurep 'diff-haven-conversation))
-  (should diff-haven-conversation-mode)
-  (should (eq diff-haven-walkthrough-agent-session-function #'diff-haven-conversation--ensure-shell))
+  ;; The bottom conversation window is gone; the chat is the thread.
+  (should-not (featurep 'diff-haven-conversation))
+  (should (featurep 'diff-haven-thread-agent))
+  (should diff-haven-thread-agent-mode)
+  (should diff-haven-author-agent-mode)
+  (should (eq diff-haven-walkthrough-agent-session-function #'diff-haven-author-agent-thread-agent))
   (should diff-haven-session-pop-out)
   (should diff-haven-panel-pop-out))
 

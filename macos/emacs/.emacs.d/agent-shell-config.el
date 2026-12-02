@@ -3437,19 +3437,13 @@ that was tall a moment ago ends up over the rows it should avoid."
                             (with-current-buffer source
                               (or (bound-and-true-p diff-haven-pane--session)
                                   (bound-and-true-p diff-haven-panel--session))))))
-          (if (and review (fboundp 'diff-haven-thread-view-show))
+          (if review
               (progn (mr-x/quick-ask--dismiss)
                      (diff-haven-thread-view-show review))
-            (when review
-              (unless (and (eq review (bound-and-true-p diff-haven-session--current))
-                           (bound-and-true-p diff-haven-conversation-mode))
-                (user-error "Return to the originating review and enable diff-haven-conversation-mode first")))
             (mr-x/quick-ask--dismiss)
             (if (and shell-buf (buffer-live-p shell-buf))
                 (progn
-                  (if review
-                      (diff-haven-conversation-open-quick-ask review shell-buf)
-                    (pop-to-buffer shell-buf))
+                  (pop-to-buffer shell-buf)
                   (setq mr-x/quick-ask--shell-buffer nil)
                   ;; It is a normal chat now; the next question starts afresh.
                   (maphash (lambda (root buf)
