@@ -7206,18 +7206,42 @@ The keymap overlay commands drive the Hammerspoon widget
 stuck Hammerspoon never blocks Emacs.
 
 #+begin_src emacs-lisp
-  (defun mr-x/hammerspoon-call (lua)
-    "Run LUA in Hammerspoon without blocking; report a failure in the echo area."
-    (let ((buffer (generate-new-buffer " *hs-call*")))
+  (defun mr-x/run-quietly (label &rest command)
+    "Run COMMAND without blocking; report a failure as LABEL in the echo area."
+    (let ((buffer (generate-new-buffer (format " *%s*" label)))
+          ;; The selected buffer may be remote; these commands are for this Mac.
+          (default-directory (expand-file-name "~/")))
       (make-process
-       :name "hs-call" :buffer buffer :noquery t
-       :command (list "/opt/homebrew/bin/hs" "-t" "5" "-c" lua)
+       :name label :buffer buffer :noquery t
+       :connection-type 'pipe
+       :command command
        :sentinel (lambda (proc _event)
                    (unless (process-live-p proc)
                      (unless (zerop (process-exit-status proc))
                        (message "Hammerspoon call failed: %s"
                                 (string-trim (with-current-buffer buffer (buffer-string)))))
                      (kill-buffer buffer))))))
+
+  (defun mr-x/hammerspoon-call (lua)
+    "Run LUA in Hammerspoon without blocking; report a failure in the echo area."
+    (mr-x/run-quietly "Hammerspoon call" "/opt/homebrew/bin/hs" "-t" "5" "-c" lua))
+
+  (defun mr-x/restart-yabai ()
+    "Restart yabai (same as alt+shift+R in skhdrc)."
+    (interactive)
+    (mr-x/run-quietly "Restart yabai" "/opt/homebrew/bin/yabai" "--restart-service"))
+
+  (defun mr-x/restart-skhd ()
+    "Restart skhd."
+    (interactive)
+    (mr-x/run-quietly "Restart skhd" "/opt/homebrew/bin/skhd" "--restart-service"))
+
+  (defun mr-x/reset-monitors ()
+    "Point every monitor back at POLLUX (same as ctrl+alt+0 in skhdrc)."
+    (interactive)
+    (mr-x/run-quietly "Reset monitors"
+                      (expand-file-name "~/.dotfiles/macos/scripts/monitor-mode.sh")
+                      "reset"))
 
   (defun mr-x/keymap-overlay-toggle ()
     "Show or hide the floating keymap overlay."
@@ -7244,7 +7268,10 @@ stuck Hammerspoon never blocks Emacs.
                      ("Keymap overlay: drag on or off" . mr-x/keymap-overlay-toggle-drag)
                      ("Keymap overlay: recenter" . mr-x/keymap-overlay-recenter)
                      ("Keymap overlay: remember spot on or off"
-                      . mr-x/keymap-overlay-toggle-remember)))
+                      . mr-x/keymap-overlay-toggle-remember)
+                     ("Restart yabai" . mr-x/restart-yabai)
+                     ("Restart skhd" . mr-x/restart-skhd)
+                     ("Reset monitors" . mr-x/reset-monitors)))
       (mr-x/bookmark-define-command (car entry) (cdr entry)))
     (mr-x/bookmark-define-command "Keymap explorer: open"
                                   'mr-x/keymap-explorer-open t))
