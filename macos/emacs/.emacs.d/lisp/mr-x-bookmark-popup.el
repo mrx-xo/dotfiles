@@ -62,11 +62,13 @@ Displays nothing, so `bookmark-jump' leaves the windows as they were."
   "Non-nil when BOOKMARK (a name or record) is a command bookmark."
   (eq (bookmark-get-handler bookmark) #'mr-x/bookmark-command-handler))
 
-(defun mr-x/bookmark-define-command (name command)
-  "Make bookmark NAME run COMMAND, replacing any bookmark of that name."
+(defun mr-x/bookmark-define-command (name command &optional raise)
+  "Make bookmark NAME run COMMAND, replacing any bookmark of that name.
+With RAISE, the popup brings Emacs forward for a COMMAND that shows a buffer."
   (bookmark-maybe-load-default-file)
-  (let ((record (list name (cons 'handler #'mr-x/bookmark-command-handler)
-                      (cons 'command command))))
+  (let ((record `(,name (handler . mr-x/bookmark-command-handler)
+                        (command . ,command)
+                        ,@(and raise '((raise . t))))))
     ;; Defined at every startup: leave the saved file alone when unchanged.
     (unless (equal (assoc name bookmark-alist) record)
       (setq bookmark-alist (seq-remove (lambda (b) (equal (car b) name)) bookmark-alist))
@@ -151,7 +153,8 @@ Return `opened', `ran' (a command bookmark ran without raising Emacs) or
      ((or (null choice) (string-empty-p choice)) 'cancelled)
      ;; A command acts on the world, not on Emacs windows: run it without
      ;; raising Emacs so Hammerspoon hands focus back to the invoking app.
-     ((mr-x/bookmark-command-p choice)
+     ((and (mr-x/bookmark-command-p choice)
+           (not (bookmark-prop-get choice 'raise)))
       (bookmark-handle-bookmark choice)
       (bookmark-update-last-modified choice)
       'ran)
@@ -164,7 +167,11 @@ Return `opened', `ran' (a command bookmark ran without raising Emacs) or
       (let ((display-buffer-overriding-action
              (list (list (lambda (buffer _alist)
                            (mr-x/bookmark-popup--display-buffer buffer origin))))))
-        (bookmark-jump choice))
+        ;; `bookmark-jump' would undo a command's own window changes.
+        (if (mr-x/bookmark-command-p choice)
+            (progn (bookmark-handle-bookmark choice)
+                   (bookmark-update-last-modified choice))
+          (bookmark-jump choice)))
       'opened))))
 
 (provide 'mr-x-bookmark-popup)

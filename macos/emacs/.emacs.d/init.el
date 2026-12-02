@@ -4394,9 +4394,15 @@ Falls back to a one-liner if fastfetch isn't installed."
         :global-prefix "C-SPC"))
 
     (defun mr-x/link-hint-open-link ()
-      "Select a visible link with an Avy label, even when only one exists."
+      "Select a visible link with an Avy label; open web links in Chrome.
+Other link types retain their normal handlers.  Portal remains the browser
+for the surf menu and links opened outside this command."
       (interactive)
-      (let ((avy-single-candidate-jump nil))
+      (let ((avy-single-candidate-jump nil)
+            (browse-url-handlers
+             (cons '("\\`https?://" . browse-url-chrome) browse-url-handlers))
+            (browse-url-chrome-program
+             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         (call-interactively #'link-hint-open-link)))
 
     (with-eval-after-load 'general
@@ -4459,6 +4465,9 @@ Falls back to a one-liner if fastfetch isn't installed."
         "Launch the hydra for the current major mode."
         (interactive)
         (cond
+         ;; A Diff Haven file pane is a real file in its own major mode,
+         ;; so the review comes first or that mode's hydra would win.
+         ((bound-and-true-p diff-haven-file-pane-mode) (hydra-diff-haven/body))
          ((derived-mode-p 'music-assistant-mode)
           (hydra-music-assistant/body))
          ((derived-mode-p 'portal-web-mode) (hydra-portal/body))
@@ -6842,7 +6851,9 @@ from the old one. The change is persisted with `bookmark-save'."
                    ("Keymap overlay: recenter" . mr-x/keymap-overlay-recenter)
                    ("Keymap overlay: remember spot on or off"
                     . mr-x/keymap-overlay-toggle-remember)))
-    (mr-x/bookmark-define-command (car entry) (cdr entry))))
+    (mr-x/bookmark-define-command (car entry) (cdr entry)))
+  (mr-x/bookmark-define-command "Keymap explorer: open"
+                                'mr-x/keymap-explorer-open t))
 
 
 (use-package lispyville
@@ -7823,6 +7834,18 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     :ensure t
     :after magit
     :commands (difftastic-magit-diff difftastic-magit-show difftastic-dired-diff))
+
+  ;; Browse GitHub repositories and remote files without cloning.
+  ;; Uses the existing `gh' CLI login.  M-x consult-gh-search-repos searches;
+  ;; M-x consult-gh-user-repos lists your repos; M-x consult-gh-dired browses.
+  (use-package consult-gh
+    :ensure t
+    :after consult
+    :commands (consult-gh-search-repos consult-gh-repo-list
+               consult-gh-user-repos consult-gh-find-file consult-gh-dired)
+    :custom
+    (consult-gh-repo-action #'consult-gh--repo-browse-files-action)
+    (consult-gh-file-action #'consult-gh--files-view-action))
 
   ;; Forge - GitHub/GitLab PR and issue management
   (use-package forge
