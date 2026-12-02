@@ -59,6 +59,21 @@
       (should (equal syzygy-busy-submit-test--calls
                      '((:prompt "after-stream" :override nil)))))))
 
+;; No closer case exists: the tests above cover the submit guard, not the
+;; live-prompt predicate advice.
+(ert-deftest syzygy-live-prompt-fix-tolerates-missing-prompt ()
+  "A live buffer with no prompt yet must defer to the stock predicate.
+`agent-shell--live-input-prompt-p' is called with a nil
+`comint-last-prompt' from timers; signalling there repeats
+`wrong-type-argument markerp nil' on every tick."
+  (with-temp-buffer
+    (setq-local syzygy-live-mode t)
+    (let ((orig (lambda (prompt) (if prompt :orig-detached :orig-nil))))
+      (should (eq (syzygy-live--live-prompt-fix orig nil) :orig-nil))
+      (should (eq (syzygy-live--live-prompt-fix
+                   orig (cons (make-marker) (make-marker)))
+                  :orig-detached)))))
+
 (defun syzygy-busy-submit-test--notification (kind)
   "Return a minimal ACP notification whose update has KIND."
   `((method . "session/update")
