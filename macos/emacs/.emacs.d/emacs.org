@@ -8342,6 +8342,102 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     (add-hook 'diff-haven-session-fontify-hook
               (lambda () (when (fboundp 'rainbow-delimiters-mode) (rainbow-delimiters-mode 1)))))
 
+  ;; Fix requests go to the author with C-c C-r.  When the author is not
+  ;; running, the reviewer picks what to do in the popup picker; "another
+  ;; chat" picks with major-pane's picker.  A message held for the author
+  ;; comes back when that session is resumed here at the desk: through
+  ;; agent-recall (SPC c / r and its embark resume) or an agent-shell
+  ;; bookmark.  The review's own hidden resume, the phone's resume and a
+  ;; workspace restore ask nothing.  The resume hooks are installed with
+  ;; agent-recall and the bookmarks, not with the review commands, so a
+  ;; held message is offered before any review has been opened; they load
+  ;; the viewer only when something is held.
+  (defun mr-x/review-fix--held-p (session-id)
+    "Whether a message is held for SESSION-ID, without loading the review viewer.
+The state directory is `diff-haven-author-agent-state-directory' when
+it is bound, else its documented default."
+    (and (stringp session-id)
+         (file-exists-p
+          (expand-file-name (format "%s.held" (replace-regexp-in-string "[^A-Za-z0-9_.-]" "_" session-id))
+                            (if (boundp 'diff-haven-author-agent-state-directory)
+                                diff-haven-author-agent-state-directory
+                              "~/.local/state/review-authors/")))))
+
+  (defun mr-x/review-fix-choose (prompt choices)
+    "Ask PROMPT in the popup picker; return the symbol of the choice, or nil.
+CHOICES is a list of (LABEL . SYMBOL).  A typed answer counts when it
+names one label, or begins only one.  For `diff-haven-fix-choose-function'."
+    (unless (fboundp 'mr-x/select-or-input) (require 'mr-x-popup))
+    (let ((answer (mr-x/select-or-input (string-trim prompt) (mapcar #'car choices)
+                                        :header "FIX REQUESTS")))
+      (when (stringp answer)
+        (let* ((typed (string-trim answer))
+               (hits (and (not (string-empty-p typed))
+                          (seq-filter (lambda (c) (string-prefix-p typed (car c) t)) choices))))
+          (or (cdr (assoc-string typed choices t))
+              (and (= (length hits) 1) (cdar hits)))))))
+
+  (defun mr-x/review-fix-other-chat (text)
+    "Pick an open chat and submit TEXT there; non-nil once it is submitted.
+For `diff-haven-fix-other-chat-function'.  The completing-read picker, so
+the choice is made before this returns; a lone chat, which major-pane's
+picker hands over without asking, is confirmed by name.  A chat still
+starting or mid-turn refuses, and nothing is delivered."
+    (let ((major-pane-picker-style 'consult)
+          (single (= 1 (length (major-pane--buffer-list))))
+          (delivered nil))
+      (major-pane-pick-buffer
+       (lambda (buffer)
+         (when (or (not single)
+                   (y-or-n-p (format "Send the fix requests to %s? " (buffer-name buffer))))
+           (if-let* ((why (diff-haven-fix-submit buffer text)))
+               (message "Not sent to %s: %s" (buffer-name buffer) why)
+             (setq delivered t)))))
+      delivered))
+
+  (defun mr-x/review-fix--offer-after-resume (session-id)
+    "Offer the fix requests held for SESSION-ID, once the resume has returned."
+    (when (mr-x/review-fix--held-p session-id)
+      (require 'diff-haven-fix)
+      (when (diff-haven-fix-held session-id)
+        (run-at-time
+         0 nil
+         (lambda ()
+           (diff-haven-fix-offer-held
+            session-id
+            (seq-find (lambda (b)
+                        (let ((state (buffer-local-value 'agent-shell--state b)))
+                          (member session-id (list (map-nested-elt state '(:session :id))
+                                                   (map-elt state :resume-session-id)))))
+                      (seq-filter (lambda (b) (local-variable-p 'agent-shell--state b)) (buffer-list)))))))))
+
+  (defun mr-x/review-fix-offer-on-recall-resume (original session-id &rest args)
+    "Resume SESSION-ID through ORIGINAL with ARGS; then offer what is held for it.
+Around `agent-recall--start-resume', outermost.  The phone's resume and
+SYZYGY's strict path bind `syzygy-recall--starting-session-id' first, so
+only a resume started at the desk offers."
+    (let ((desk (not (bound-and-true-p syzygy-recall--starting-session-id))))
+      (prog1 (apply original session-id args)
+        (when desk (mr-x/review-fix--offer-after-resume session-id)))))
+
+  (defun mr-x/review-fix-offer-on-bookmark-resume (original session-id project-path agent &optional no-focus)
+    "Resume SESSION-ID through ORIGINAL; then offer what is held for it.
+Around `agent-shell-bookmark--resume'.  A bookmark jump resumes with
+focus; the hidden resumes (`syzygy-recall-resume-entry', so the review's
+fork and a workspace restore) pass NO-FOCUS and ask nothing."
+    (prog1 (funcall original session-id project-path agent no-focus)
+      (unless (or no-focus (bound-and-true-p syzygy-recall--starting-session-id))
+        (mr-x/review-fix--offer-after-resume session-id))))
+
+  (with-eval-after-load 'diff-haven-fix
+    (setq diff-haven-fix-choose-function #'mr-x/review-fix-choose
+          diff-haven-fix-other-chat-function #'mr-x/review-fix-other-chat))
+  (with-eval-after-load 'agent-recall
+    (advice-add 'agent-recall--start-resume :around #'mr-x/review-fix-offer-on-recall-resume
+                '((depth . -90))))
+  (with-eval-after-load 'agent-shell-bookmark
+    (advice-add 'agent-shell-bookmark--resume :around #'mr-x/review-fix-offer-on-bookmark-resume))
+
   ;; PR/review commands are entry points even before Magit or Forge loads.
   ;; Do not require this from Forgejo's :config: the workflow itself requires
   ;; Forge, so doing both would create a recursive load on first invocation.
@@ -8362,76 +8458,8 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     ;; The hidden answering agents (fork, replacement) start on direct ACP,
     ;; like Quick Ask's, so they stay off the phone.
     (setq diff-haven-author-agent-start-wrapper #'mr-x/agent-shell-direct-acp-call)
-    ;; Fix requests go to the author with C-c C-r.  When the author is not
-    ;; running, the reviewer picks what to do in the popup picker; "another
-    ;; chat" picks with major-pane's picker.  A message held for the author
-    ;; comes back when that session is resumed here at the desk: through
-    ;; agent-recall (SPC c / r and its embark resume) or an agent-shell
-    ;; bookmark.  The review's own hidden resume, the phone's resume and a
-    ;; workspace restore ask nothing.
+    ;; Fix requests go to the author with C-c C-r; the glue is above.
     (require 'diff-haven-fix)
-    (defun mr-x/review-fix-choose (prompt choices)
-      "Ask PROMPT in the popup picker; return the symbol of the choice, or nil.
-CHOICES is a list of (LABEL . SYMBOL).  A typed answer counts when it
-names one label, or begins only one.  For `diff-haven-fix-choose-function'."
-      (unless (fboundp 'mr-x/select-or-input) (require 'mr-x-popup))
-      (let ((answer (mr-x/select-or-input (string-trim prompt) (mapcar #'car choices)
-                                          :header "FIX REQUESTS")))
-        (when (stringp answer)
-          (let* ((typed (string-trim answer))
-                 (hits (and (not (string-empty-p typed))
-                            (seq-filter (lambda (c) (string-prefix-p typed (car c) t)) choices))))
-            (or (cdr (assoc-string typed choices t))
-                (and (= (length hits) 1) (cdar hits)))))))
-
-    (defun mr-x/review-fix-other-chat (text)
-      "Pick an open chat and submit TEXT there; non-nil once submitted.
-For `diff-haven-fix-other-chat-function'.  The completing-read picker, so
-the choice is made before this returns; the chat is not displayed."
-      (let ((major-pane-picker-style 'consult) (delivered nil))
-        (major-pane-pick-buffer
-         (lambda (buffer)
-           (funcall diff-haven-thread-agent-send-function buffer text #'ignore #'ignore)
-           (setq delivered t)))
-        delivered))
-
-    (defun mr-x/review-fix--offer-after-resume (session-id)
-      "Offer the fix requests held for SESSION-ID, once the resume has returned."
-      (when (and (fboundp 'diff-haven-fix-held) (diff-haven-fix-held session-id))
-        (run-at-time
-         0 nil
-         (lambda ()
-           (diff-haven-fix-offer-held
-            session-id
-            (seq-find (lambda (b)
-                        (let ((state (buffer-local-value 'agent-shell--state b)))
-                          (member session-id (list (map-nested-elt state '(:session :id))
-                                                   (map-elt state :resume-session-id)))))
-                      (seq-filter (lambda (b) (local-variable-p 'agent-shell--state b)) (buffer-list))))))))
-
-    (defun mr-x/review-fix-offer-on-recall-resume (original session-id &rest args)
-      "Resume SESSION-ID through ORIGINAL with ARGS; then offer what is held for it.
-Around `agent-recall--start-resume', outermost.  The phone's resume and
-SYZYGY's strict path bind `syzygy-recall--starting-session-id' first, so
-only a resume started at the desk offers."
-      (let ((desk (not (bound-and-true-p syzygy-recall--starting-session-id))))
-        (prog1 (apply original session-id args)
-          (when desk (mr-x/review-fix--offer-after-resume session-id)))))
-
-    (defun mr-x/review-fix-offer-on-bookmark-resume (original session-id project-path agent &optional no-focus)
-      "Resume SESSION-ID through ORIGINAL; then offer what is held for it.
-Around `agent-shell-bookmark--resume'.  A bookmark jump resumes with
-focus; the hidden resumes (`syzygy-recall-resume-entry', so the review's
-fork and a workspace restore) pass NO-FOCUS and ask nothing."
-      (prog1 (funcall original session-id project-path agent no-focus)
-        (unless (or no-focus (bound-and-true-p syzygy-recall--starting-session-id))
-          (mr-x/review-fix--offer-after-resume session-id))))
-
-    (setq diff-haven-fix-choose-function #'mr-x/review-fix-choose
-          diff-haven-fix-other-chat-function #'mr-x/review-fix-other-chat)
-    (advice-add 'agent-recall--start-resume :around #'mr-x/review-fix-offer-on-recall-resume
-                '((depth . -90)))
-    (advice-add 'agent-shell-bookmark--resume :around #'mr-x/review-fix-offer-on-bookmark-resume)
     ;; Review comments: a floating compose box at the commented line, like
     ;; Quick Ask's card.  The package ships only the window style; the box
     ;; and the Evil state are this config's.  C-c C-t switches the two.

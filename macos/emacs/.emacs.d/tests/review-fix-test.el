@@ -26,6 +26,7 @@
       (eval (read (current-buffer)) t))))
 
 (review-fix-test--load-emacs-org-defuns
+ 'mr-x/review-fix--held-p
  'mr-x/review-fix-choose
  'mr-x/review-fix-other-chat
  'mr-x/review-fix--offer-after-resume
@@ -57,23 +58,63 @@
       (should-not (mr-x/review-fix-choose "Q " '(("Send them now" . send) ("Send later" . later)))))))
 
 (ert-deftest review-fix-other-chat-submits-to-the-picked-chat ()
-  (let ((chat (generate-new-buffer " *chat*")) sent styles)
+  (let ((chat (generate-new-buffer " *chat*")) (other (generate-new-buffer " *other*")) sent styles)
     (unwind-protect
         (let ((diff-haven-thread-agent-send-function (lambda (&rest args) (push args sent))))
-          (cl-letf (((symbol-function 'major-pane-pick-buffer)
+          (cl-letf (((symbol-function 'major-pane--buffer-list) (lambda () (list chat other)))
+                    ((symbol-function 'major-pane-pick-buffer)
                      (lambda (callback &optional _action)
                        (push major-pane-picker-style styles)
                        (funcall callback chat))))
             (should (mr-x/review-fix-other-chat "Fix it."))
             (should (equal (mapcar (lambda (c) (list (car c) (nth 1 c))) sent) (list (list chat "Fix it."))))
             ;; The picker that answers before returning.
-            (should (equal styles '(consult))))
+            (should (equal styles '(consult)))
+            ;; Picked, but the chat refused it: not delivered.
+            (let ((diff-haven-thread-agent-send-function (lambda (&rest _) (user-error "The agent is busy"))))
+              (should-not (mr-x/review-fix-other-chat "Fix it."))))
           ;; No chat picked: not delivered.
-          (cl-letf (((symbol-function 'major-pane-pick-buffer) (lambda (&rest _) nil)))
+          (cl-letf (((symbol-function 'major-pane--buffer-list) (lambda () (list chat other)))
+                    ((symbol-function 'major-pane-pick-buffer) (lambda (&rest _) nil)))
             (setq sent nil)
             (should-not (mr-x/review-fix-other-chat "Fix it."))
             (should-not sent)))
+      (kill-buffer chat) (kill-buffer other))))
+
+(ert-deftest review-fix-other-chat-asks-before-using-the-only-chat ()
+  ;; major-pane's picker hands over a lone chat without asking.
+  (let ((chat (generate-new-buffer " *only chat*")) sent asked (answer nil))
+    (unwind-protect
+        (let ((diff-haven-thread-agent-send-function (lambda (&rest args) (push args sent))))
+          (cl-letf (((symbol-function 'major-pane--buffer-list) (lambda () (list chat)))
+                    ((symbol-function 'major-pane-pick-buffer) (lambda (callback &optional _) (funcall callback chat)))
+                    ((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt asked) answer)))
+            (should-not (mr-x/review-fix-other-chat "Fix it."))
+            (should-not sent)
+            (should (string-match-p "only chat" (car asked)))
+            (setq answer t)
+            (should (mr-x/review-fix-other-chat "Fix it."))
+            (should (= (length sent) 1))))
       (kill-buffer chat))))
+
+(ert-deftest review-fix-held-gate-reads-the-state-directory-without-the-viewer ()
+  (let ((dir (file-name-as-directory (make-temp-file "review-fix-gate" t))))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "sid_x.held" dir) (insert "()"))
+          (let ((diff-haven-author-agent-state-directory dir))
+            (should (mr-x/review-fix--held-p "sid/x"))
+            (should-not (mr-x/review-fix--held-p "sid-y"))
+            (should-not (mr-x/review-fix--held-p nil)))
+          ;; Unbound (the viewer not loaded): the documented default.
+          (let ((value diff-haven-author-agent-state-directory) seen)
+            (makunbound 'diff-haven-author-agent-state-directory)
+            (unwind-protect
+                (cl-letf (((symbol-function 'file-exists-p) (lambda (f) (push f seen) nil)))
+                  (mr-x/review-fix--held-p "sid-1")
+                  (should (equal (car seen) (expand-file-name "~/.local/state/review-authors/sid-1.held"))))
+              (setq diff-haven-author-agent-state-directory value))))
+      (delete-directory dir t))))
 
 (defmacro review-fix-test--with-held (&rest body)
   "BODY with a message held for sid-1, and `offers' collecting offer calls."
