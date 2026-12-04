@@ -3121,3 +3121,126 @@ The firmware sends HYPR(<letter>), so an unbound letter is a dead key."
                    '("https://duckduckgo.com"
                      "https://duckduckgo.com/?q=two%20words%20%26%20more"
                      "https://example.com/path" "https://example.org")))))
+
+(defconst config-test--viewer-languages
+  '(("a.py" "import json\nx = data.get(1).row\n" "get" "row")
+    ("a.ts" "const x = data.get(1);\n" "const" "get")
+    ("a.tsx" "const x = data.get(1);\n" "const" "get")
+    ("a.js" "const x = data.get(1).row;\n" "get" "row")
+    ("a.go" "package a\n\nfunc f() { x := data.get(1).row }\n" "get" "row")
+    ("a.lua" "local x = data.get(1).row\n" "get" "row")
+    ("a.kt" "fun f() { val x = data.get(1).row }\n" "get" "row")
+    ("a.c" "int f(void) { return data.get(1).row; }\n" "get" "row")
+    ("a.el" "(defun a (x) (eq (car x) 1))\n" "defun" "eq" "car")
+    ("a.sh" "if true; then echo \"hi\"; fi\n" "if" "then")
+    ("a.css" "a { margin: 1px; }\n" "margin")
+    ("a.json" "{\"row\": 1}\n" "row")
+    ("a.yml" "row: get\n" "row")
+    ("a.toml" "row = 1\n" "row"))
+  "Samples as (FILE TEXT WORD...); each WORD must be colored.")
+
+(defconst config-test--viewer-languages-not-set-up '("rust" "swift")
+  "Languages with no highlighting here, reported but not checked.
+Give one a sample in `config-test--viewer-languages' once it is set up.")
+
+(defun config-test--face-runs (text)
+  "TEXT's non-blank characters as a list of (CHAR . FACES)."
+  (cl-loop for i below (length text)
+           unless (memq (aref text i) '(?\s ?\n ?\t))
+           collect (cons (aref text i)
+                         (delq nil (ensure-list (get-text-property i 'face text))))))
+
+(ert-deftest config-test-symbol-colors-by-role ()
+  "Methods, properties and variable uses differ; config keys are names."
+  (require 'diff-haven-session)
+  (pcase-dolist (`(,name ,text . ,wanted)
+                 '(("a.ts" "const total = user.items;\nuser.reset();\n"
+                    ("total" . font-lock-variable-name-face) ("user" . font-lock-variable-use-face)
+                    ("items" . font-lock-property-use-face) ("reset" . font-lock-function-call-face))
+                   ("a.tsx" "const total = user.items;\nuser.reset();\n"
+                    ("items" . font-lock-property-use-face) ("reset" . font-lock-function-call-face))
+                   ("a.py" "total = user.items\nuser.reset()\n"
+                    ("total" . font-lock-variable-name-face) ("user" . font-lock-variable-use-face)
+                    ("items" . font-lock-property-use-face) ("reset" . font-lock-function-call-face))
+                   ("a.kt" "import b.Config\nfun f(limit: Int) {\n val total = user.items\n user.reset(limit)\n}\n"
+                    ("Config" . font-lock-type-face)
+                    ("limit" . font-lock-variable-name-face) ("total" . font-lock-variable-name-face)
+                    ("user" . font-lock-variable-use-face) ("items" . font-lock-property-use-face)
+                    ("reset" . font-lock-function-name-face))
+                   ("a.json" "{\"row\": 1}\n" ("row" . mr-x-config-key-face))
+                   ("a.yml" "row: get\n" ("row" . mr-x-config-key-face))
+                   ("a.toml" "row = 1\n" ("row" . mr-x-config-key-face))))
+    (let ((code (string-join (diff-haven-session--fontified-lines text (concat "/tmp/" name)) "\n")))
+      (pcase-dolist (`(,word . ,face) wanted)
+        (string-match (concat "\\_<" word "\\_>") code)
+        (should (equal (list name word face)
+                       (list name word
+                             (car (ensure-list (get-text-property (match-beginning 0) 'face code))))))))))
+
+(ert-deftest config-test-language-servers-leave-symbol-colors-alone ()
+  "Language servers must not repaint variables, parameters or properties."
+  (require 'lsp-semantic-tokens)
+  (dolist (type '("variable" "parameter" "property"))
+    (should-not (cdr (assoc type (default-value 'lsp-semantic-token-faces)))))
+  (pcase-dolist (`(,modifier . ,face) (default-value 'lsp-semantic-token-modifier-faces))
+    (unless (equal modifier "deprecated")
+      (should (equal (list modifier nil) (list modifier face))))))
+
+(ert-deftest config-test-chat-code-colors-match-review ()
+  "Code blocks in chat use the same symbol colors as the review viewer."
+  (require 'diff-haven-session)
+  (require 'agent-shell-markdown)
+  (pcase-dolist (`(,lang ,file ,code)
+                 '(("kotlin" "a.kt" "val total = user.items\nuser.reset()\n")
+                   ("python" "a.py" "total = user.items\nuser.reset()\n")
+                   ("ts" "a.ts" "const total = user.items;\nuser.reset();\n")
+                   ("tsx" "a.tsx" "const total = user.items;\nuser.reset();\n")
+                   ("js" "a.js" "const total = user.items;\nuser.reset();\n")
+                   ("json" "a.json" "{\"total\": 1}\n")))
+    (let ((chat (agent-shell-markdown--highlight-code code lang))
+          (review (string-join (diff-haven-session--fontified-lines code (concat "/tmp/" file)) "\n")))
+      (dolist (word '("total" "user" "items" "reset"))
+        (when (string-match (concat "\\_<" word "\\_>") code)
+          (let ((at (match-beginning 0)))
+            (should (equal (list lang word (get-text-property at 'face review))
+                           (list lang word (get-text-property at 'face chat))))))))))
+
+(ert-deftest config-test-review-viewer-colors-match-major-mode ()
+  "The review viewer colors each language as an ordinary buffer does.
+The viewer delays mode hooks, so a color set only in a hook is missing
+there.  Language servers are left out: the viewer never runs them."
+  (require 'diff-haven-session)
+  (message "Viewer colors not checked, language not set up: %s"
+           (string-join config-test--viewer-languages-not-set-up ", "))
+  (let ((dir (make-temp-file "viewer-colors" t)) (problems nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'lsp-deferred) #'ignore)
+                  ((symbol-function 'lsp) #'ignore)
+                  ((symbol-function 'flycheck-mode) #'ignore)
+                  ((symbol-function 'y-or-n-p) #'ignore)
+                  ((symbol-function 'yes-or-no-p) #'ignore))
+          (pcase-dolist (`(,name ,text . ,words) config-test--viewer-languages)
+            (let* ((file (expand-file-name name dir))
+                   (viewer (string-join (diff-haven-session--fontified-lines text file) "\n"))
+                   (buffer (progn (write-region text nil file nil 'silent)
+                                  (find-file-noselect file t)))
+                   (normal (unwind-protect
+                               (with-current-buffer buffer
+                                 (font-lock-mode 1)
+                                 (font-lock-ensure)
+                                 (buffer-string))
+                             (with-current-buffer buffer (set-buffer-modified-p nil))
+                             (kill-buffer buffer))))
+              (cl-loop for a in (config-test--face-runs viewer)
+                       for b in (config-test--face-runs normal)
+                       unless (equal a b)
+                       do (push (format "%s: %c is %S in the file, %S in the viewer"
+                                        name (car b) (cdr b) (cdr a))
+                                problems))
+              (dolist (word words)
+                (unless (and (string-match (concat "\\_<" word "\\_>") viewer)
+                             (get-text-property (match-beginning 0) 'face viewer))
+                  (push (format "%s: %s has no color in the viewer" name word) problems))))))
+      (delete-directory dir t))
+    (should-not (nreverse problems))))
+
