@@ -150,7 +150,9 @@
      ("portfolio" . "~/roaming/projects/mrx-xo.github.io/")
      ("Code Reader" . "~/src/standalone-reader/")
      ("Occult" . "~/src/occult/") ("acp-mobile" . "~/src/acp-mobile/")
-     ("Diff Haven" . "~/src/diff-haven/") ("Casa" . "~/casa/"))))
+     ("Diff Haven" . "~/src/diff-haven/") ("Casa" . "~/casa/")
+     ("Agent Shell Recall Oracle" . "~/agent-shell-recall-oracle/")
+     ("mrx" . "~/mrx/") ("Agent Workshop" . "~/agent-workshop/"))))
 (custom-set-faces
  ;; custom-set-faces was added by Custom.
  ;; If you edit it by hand, you could mess it up, so be careful.
@@ -176,6 +178,7 @@
  '(font-lock-property-name-face ((t (:foreground "#83a598"))))
  '(font-lock-property-use-face ((t (:foreground "#83a598"))))
  '(font-lock-punctuation-face ((t (:foreground "#a89984"))))
+ '(font-lock-variable-name-face ((t (:foreground "#83a598"))))
  '(font-lock-variable-use-face ((t (:foreground "#83a598"))))
  '(jsx-tag-delimiter-face ((t (:foreground "#83a598"))))
  '(markdown-blockquote-face ((t (:foreground "#928374" :slant italic))))
@@ -194,6 +197,7 @@
  '(markdown-markup-face ((t (:foreground "#665c54"))))
  '(markdown-pre-face ((t (:foreground "#8ec07c" :background "#3c3836"))))
  '(markdown-url-face ((t (:foreground "#83a598" :underline t))))
+ '(mr-x-config-key-face ((t (:foreground "#83a598"))))
  '(org-level-1 ((t (:foreground "#fe8019" :weight bold :height 1.15))))
  '(org-level-2 ((t (:foreground "#fabd2f" :weight bold))))
  '(org-level-3 ((t (:foreground "#b8bb26"))))

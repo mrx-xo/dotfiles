@@ -2102,26 +2102,6 @@ picker-free on purpose."
                     :override #'mr-x/agent-shell--make-tool-call-permission-text))
 
 
-      ;; (use-package claude-code
-      ;;   :ensure (:host github :repo "stevemolitor/claude-code.el")
-      ;;   :after general
-      ;;   :config
-      ;;   ;; Use vterm as the terminal backend (since you already have it)
-      ;;   (setq claude-code-terminal-backend 'vterm)
-        
-      ;;   ;; Enable claude-code-mode
-      ;;   (claude-code-mode 1)
-        
-      ;;   ;; Key binding for the command map - using a different prefix since you use C-c c for org-capture
-      ;;   :bind-keymap
-      ;;   ("C-c C-l" . claude-code-command-map)  ; or choose your preferred prefix
-        
-      ;;   ;; Optional: Set up repeat map for mode cycling
-      ;;   :bind
-      ;;   (:repeat-map my-claude-code-repeat-map 
-      ;;                ("M" . claude-code-cycle-mode)))
-
-      ;; (add-hook 'claude-code-process-environment-functions #'monet-start-server-function)
 
 
 

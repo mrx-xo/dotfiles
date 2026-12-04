@@ -5912,8 +5912,8 @@ yabai placement can join on it instead of on titles or creation order."
 
   (defun mr-x/--restore-buffer-from-spec (spec)
     "Reconstruct a stateful buffer from SPEC. Returns the new buffer or nil.
-Signal handler errors so the frame transaction can roll back and keep evidence.
-Nil means no handler could reconstruct the buffer; the caller must reject it."
+Signal handler errors; nil means no handler could reconstruct the buffer.
+Either way the caller shows a note in that window."
     (condition-case err
         (pcase (car spec)
           ('vterm
@@ -5954,33 +5954,76 @@ Nil means no handler could reconstruct the buffer; the caller must reject it."
        (error "Restore handler failed for %S: %s"
               (car spec) (error-message-string err)))))
 
+  (defvar mr-x/--restore-skipped nil
+    "Windows the running restore could not rebuild, as (BUFFER-NAME . REASON).")
+
+  (defun mr-x/--restore-skipped-report ()
+    "Log skipped windows to *Warnings* and return a short summary, or \"\".
+The log never pops up: that would split the layout just restored."
+    (let ((skipped (nreverse mr-x/--restore-skipped)))
+      (setq mr-x/--restore-skipped nil)
+      (if (null skipped)
+          ""
+        (let ((warning-minimum-level :error))
+          (display-warning
+           'crash-restore
+           (mapconcat (lambda (s) (format "%s: %s" (car s) (cdr s))) skipped "\n")
+           :warning))
+        (format "; %d window%s not reopened (see *Warnings*)"
+                (length skipped) (if (cdr skipped) "s" "")))))
+
+  (defun mr-x/--restore-skip (name reason)
+    "Record that the window showing NAME was not rebuilt because of REASON."
+    (push (cons name reason) mr-x/--restore-skipped))
+
+  (defun mr-x/--restore-note (name reason)
+    "Record the skipped window for NAME and return a note buffer giving REASON."
+    (mr-x/--restore-skip name reason)
+    (let ((buffer (generate-new-buffer (format "*Not reopened: %s*" name))))
+      (with-current-buffer buffer
+        (insert (format "This window showed %s, which was not reopened.\n\n" name)
+                (format "Reason: %s\n\n" reason)
+                "Everything else was restored.  Nothing will retry this one.\n")
+        (special-mode))
+      (mr-x/crash-workspace-own-buffer buffer)))
+
+  (defun mr-x/--restore-leaf-buffer (tree)
+    "Return the live buffer leaf TREE showed, or signal why there is none."
+    (let* ((file (plist-get tree :file))
+           (buf-name (plist-get tree :buffer))
+           (spec (plist-get tree :restore-spec))
+           (buf (cond
+                 (file
+                  (unless (file-exists-p file)
+                    (error "Cannot restore buffer %S: file missing: %s" buf-name file))
+                  (find-file-noselect file))
+                 (spec (mr-x/--restore-buffer-from-spec spec))
+                 (t (get-buffer buf-name)))))
+      (unless (buffer-live-p buf)
+        (error "Cannot restore buffer %S%s"
+               buf-name (if spec (format ": handler %S returned no live buffer" (car spec))
+                          ": no saved file, restore handler, or live buffer")))
+      buf))
+
   (defun mr-x/--restore-window-tree (window tree)
     "Restore TREE into WINDOW, splitting as needed.
 Each leaf must resolve its saved file, restore-spec, or existing buffer name.
-File and handler failures signal rather than fall back to another buffer, so
-the frame transaction cannot consume a bundle after an incomplete restore."
+A leaf that cannot gets a note saying why, never another buffer, so one bad
+window never costs the rest.  Quitting still stops the whole restore."
     (if (eq (plist-get tree :type) 'leaf)
-        (let* ((file (plist-get tree :file))
-               (buf-name (plist-get tree :buffer))
-               (spec (plist-get tree :restore-spec))
-               (buf (cond
-                     (file
-                      (unless (file-exists-p file)
-                        (error "Cannot restore buffer %S: file missing: %s" buf-name file))
-                      (find-file-noselect file))
-                     (spec (mr-x/--restore-buffer-from-spec spec))
-                     (t (get-buffer buf-name)))))
-          (unless (buffer-live-p buf)
-            (error "Cannot restore buffer %S%s"
-                   buf-name (if spec (format ": handler %S returned no live buffer" (car spec))
-                              ": no saved file, restore handler, or live buffer")))
-          (set-window-buffer window buf)
-          (set-window-point window (or (plist-get tree :point) 1))
-          (set-window-start window (or (plist-get tree :start) 1))
-          (set-window-dedicated-p window (plist-get tree :dedicated))
-          (when (plist-get tree :pane-mode)
-            (set-window-parameter window 'major-pane t)
-            (set-window-parameter window 'mr-x/restored-pane-mode (plist-get tree :pane-mode))))
+        (let* ((reason nil)
+               (buf (condition-case err
+                        (mr-x/--restore-leaf-buffer tree)
+                      (error (setq reason (error-message-string err)) nil))))
+          (if reason
+              (set-window-buffer window (mr-x/--restore-note (plist-get tree :buffer) reason))
+            (set-window-buffer window buf)
+            (set-window-point window (or (plist-get tree :point) 1))
+            (set-window-start window (or (plist-get tree :start) 1))
+            (set-window-dedicated-p window (plist-get tree :dedicated))
+            (when (plist-get tree :pane-mode)
+              (set-window-parameter window 'major-pane t)
+              (set-window-parameter window 'mr-x/restored-pane-mode (plist-get tree :pane-mode)))))
       ;; Split node
       (let* ((direction (plist-get tree :direction))
              (children-data (plist-get tree :children))
@@ -5994,11 +6037,20 @@ the frame transaction cannot consume a bundle after an incomplete restore."
                                         (if (eq direction :horizontal)
                                             (window-total-width window)
                                           (window-total-height window)))))))
-            (push (split-window (car (last windows))
-                                fraction
-                                (if (eq direction :horizontal) 'right 'below))
-                  windows)))
-        (setq windows (nreverse windows))
+            (condition-case err
+                (push (split-window (car (last windows))
+                                    fraction
+                                    (if (eq direction :horizontal) 'right 'below))
+                      windows)
+              (error
+               (dolist (name (mr-x/--collect-tree-buffers (nth (1+ i) children-data)))
+                 (mr-x/--restore-skip name (error-message-string err)))
+               (setq children-data
+                     (append (seq-take children-data (1+ i))
+                             (list nil)
+                             (nthcdr (+ i 2) children-data)))))))
+        (setq children-data (delq nil children-data)
+              windows (nreverse windows))
         ;; Recurse into each child
         (cl-loop for w in windows
                  for child in children-data
@@ -6037,7 +6089,7 @@ placement."
     (let ((session (mr-x/crash-restore-legacy-session
                     (mr-x/crash-capture--read mr-x/session-file)))
           (workspace (unless layout-only (mr-x/--session-restore-workspace))))
-      (setq mr-x/session-restore-result '(:status pending))
+      (setq mr-x/session-restore-result '(:status pending) mr-x/--restore-skipped nil)
       (condition-case err
           (setq mr-x/session-restore-operation
                 (mr-x/crash-workspace-start
@@ -6045,7 +6097,8 @@ placement."
                  #'mr-x/--crash-replay-tree
                  (lambda (result)
                    (setq mr-x/session-restore-result result)
-                   (message "%s" (mr-x/--session-restore-report result))
+                   (message "%s%s" (mr-x/--session-restore-report result)
+                            (mr-x/--restore-skipped-report))
                    (major-pane-workspace-request-save))))
         ((error quit)
          (setq mr-x/session-restore-result
@@ -6343,6 +6396,7 @@ still be recovered from the evidence."
            (status (mr-x/crash-bundle-status directory))
            (leaked (append (plist-get result :leaked) (plist-get result :agent-leaks)))
            (missing (mr-x/--crash-restore-missing result))
+           (skipped (mr-x/--restore-skipped-report))
            (restored-frames (mapcar (lambda (f) (list :restore-key (plist-get f :restore-key)
                                                      :window-id nil))
                                     (plist-get result :frames))))
@@ -6353,7 +6407,7 @@ still be recovered from the evidence."
              directory 'restoring-frames (if leaked 'cleanup-pending 'pending-frames)
              :last-error (format "%S" (plist-get result :errors)) :residual-resources leaked)
             (mr-x/crash-recovery)
-            (message "Recovery failed; evidence kept: %S" (plist-get result :errors)))
+            (message "Recovery failed; evidence kept: %S%s" (plist-get result :errors) skipped))
            (missing
             (mr-x/crash-bundle-transition
              directory 'restoring-frames 'pending-frames
@@ -6361,17 +6415,17 @@ still be recovered from the evidence."
              :last-error (format "Not resumed: %s" missing))
             (when (frame-live-p splash-frame)
               (lower-frame splash-frame))
-            (message "Workspace restored: %d frames; %d conversation(s) not resumed, evidence kept"
-                     (length (plist-get result :frames)) (length (plist-get result :failed))))
+            (message "Workspace restored: %d frames; %d conversation(s) not resumed, evidence kept%s"
+                     (length (plist-get result :frames)) (length (plist-get result :failed)) skipped))
            (t
             (mr-x/crash-bundle-transition
              directory 'restoring-frames 'pending-yabai :restored-frames restored-frames)
             (if (plist-get status :yabai-required)
-                (message "Conversations and frames restored; Space placement remains pending")
+                (message "Conversations and frames restored; Space placement remains pending%s" skipped)
               (mr-x/crash-bundle-transition directory 'pending-yabai 'complete)
               (mr-x/crash-bundle-consume (mr-x/--crash-store) (plist-get info :id))
               (mr-x/--crash-after-consume splash-frame)
-              (message "Workspace restored: %d frames" (length (plist-get result :frames))))))
+              (message "Workspace restored: %d frames%s" (length (plist-get result :frames)) skipped))))
         (setq mr-x/--crash-restore-active nil mr-x/--crash-restore-operation nil
               major-pane-workspace-inhibit-save nil)
         (major-pane-workspace-request-save))))
@@ -6409,7 +6463,8 @@ still be recovered from the evidence."
            (mr-x/crash-bundle-transition directory 'pending-frames 'restoring-frames
                                          :owner (list :run-id (getenv "MR_X_EMACS_RUN_ID") :pid (emacs-pid))
                                          :attempt attempt)
-           (setq mr-x/--crash-restore-active id major-pane-workspace-inhibit-save t)
+           (setq mr-x/--crash-restore-active id major-pane-workspace-inhibit-save t
+                 mr-x/--restore-skipped nil)
            (condition-case err
                (let ((operation
                       (mr-x/crash-workspace-start
@@ -6427,15 +6482,16 @@ still be recovered from the evidence."
     (let* ((splash-frame (selected-frame))
            (session (mr-x/crash-restore-legacy-session
                      (mr-x/crash-capture--read (plist-get info :session))))
-           (result (mr-x/crash-restore-frames session #'mr-x/--crash-replay-tree)))
+           (result (mr-x/crash-restore-frames session #'mr-x/--crash-replay-tree))
+           (skipped (mr-x/--restore-skipped-report)))
       (if (eq (plist-get result :status) 'restored)
           (progn
             (dolist (name '("session-state.el" "yabai-state.json" "stderr.log"))
               (let ((file (expand-file-name name (mr-x/--crash-store))))
                 (when (file-exists-p file) (delete-file file))))
             (mr-x/--crash-after-consume splash-frame)
-            (message "Legacy session restored: %d frames (no placement)"
-                     (length (plist-get result :frames))))
+            (message "Legacy session restored: %d frames (no placement)%s"
+                     (length (plist-get result :frames)) skipped))
         (message "Legacy restore failed; snapshot kept: %S" (plist-get result :errors)))))
 
   (defun mr-x/crash-restore ()
@@ -9709,44 +9765,6 @@ Bound to o in the symbol tree only; the file tree keeps its o prefix."
               (add-hook 'after-save-hook #'mr-x/latex-compile-on-save nil t))))
 
 
-
-  (use-package monet
-    :ensure (:host github :repo "https://github.com/stevemolitor/monet")
-    :config
-    ;; Use ediff as the diff tool
-    (setq monet-diff-tool 'ediff)
-    
-    ;; Comment out Delta functions for now - will deal with later
-    ;; ;; Custom Delta-powered diff function for beautiful syntax highlighting
-    ;; (defun mr-x/monet-delta-diff (old-file-path new-file-path new-file-contents on-accept on-quit &optional session)
-    ;;   "Display diff using Delta for beautiful syntax highlighting."
-    ;;   ;; Write new content to the new file path
-    ;;   (with-temp-file new-file-path
-    ;;     (insert new-file-contents))
-    ;;   
-    ;;   ;; Just run the delta diff command and let Emacs handle the display
-    ;;   (let ((cmd (format "git diff --no-index %s %s | delta --paging=never"
-    ;;                      (shell-quote-argument old-file-path)
-    ;;                      (shell-quote-argument new-file-path))))
-    ;;     (async-shell-command cmd "*Monet Delta Diff*"))
-    ;;   
-    ;;   ;; Return simple context
-    ;;   (list :buffer-name "*Monet Delta Diff*"))
-
-    ;; 
-    ;; ;; Simple cleanup function
-    ;; (defun mr-x/monet-delta-diff-cleanup (context)
-    ;;   "Cleanup function for Delta diff."
-    ;;   (when context
-    ;;     (let ((diff-buffer (plist-get context :diff-buffer)))
-    ;;       (when (and diff-buffer (buffer-live-p diff-buffer))
-    ;;         (kill-buffer diff-buffer)))))
-
-    ;;
-    ;; ;; Set Delta as the diff tool with proper cleanup
-    ;; (setq monet-diff-tool #'mr-x/monet-delta-diff)
-    ;; (setq monet-diff-cleanup-tool #'mr-x/monet-delta-diff-cleanup)
-    )
 
   ;;; Agent Shell - Native Emacs buffer for Claude Code
   ;; ACP (Agent Client Protocol) implementation for Emacs
