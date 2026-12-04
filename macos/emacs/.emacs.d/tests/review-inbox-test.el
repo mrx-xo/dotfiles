@@ -524,7 +524,14 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                    ("a lone * star, a snake_case_name and 2 * 3 * 4" . "a lone * star, a snake_case_name and 2 * 3 * 4")
                    ("a **bold** and *soft* word, a [link](https://example.test/y)"
                     . "a bold and soft word, a link")
-                   ("<details><summary>More</summary>" . "More")))
+                   ("<details><summary>More</summary>" . "More")
+                   ("see lisp/*.el and lib/*.org" . "see lisp/*.el and lib/*.org")
+                   ("path/__init__.py and __init__.py" . "path/__init__.py and __init__.py")
+                   ("a **bold** word." . "a bold word.")
+                   ("(*soft*) and \"**loud**\"" . "(soft) and \"loud\"")
+                   ("foo(*args, **kw)" . "foo(*args, **kw)")
+                   ("*.el, then *.org" . "*.el, then *.org")
+                   ("snake_case_names and a_b_c" . "snake_case_names and a_b_c")))
     (should (equal (substring-no-properties (mr-x/review-inbox--inline markdown)) text)))
   ;; A code span keeps its code face.
   (let ((text (mr-x/review-inbox--inline "keep `**kwargs` here")))

@@ -485,19 +485,24 @@ For `diff-haven-inbox-directories', read each time the inbox asks."
 
 (defun mr-x/review-inbox--unwrap (text marker)
   "TEXT with emphasis MARKER removed where it pairs up around non-space text.
-The opening marker must not follow, and the closing one not precede, a
-letter, digit or marker character, so snake_case and 2 * 3 * 4 stay."
+When in doubt the text stays as written.  The opening marker must be at
+the start, or follow whitespace or one of ( [ \" \\=';  the closing one must
+be at the end, or precede whitespace, or punctuation then whitespace or
+the end.  So snake_case, lisp/*.el, __init__.py, 2 * 3 * 4 and
+foo(*args, **kw) stay."
   (let* ((m (regexp-quote marker))
          (char (substring marker 0 1))
          (regexp (concat m "\\([^ \t" char "]\\|[^ \t" char "].*?[^ \t" char "]\\)" m))
-         (outside (lambda (pos)
-                    (or (< pos 0) (>= pos (length text))
-                        (not (string-match-p (concat "[[:alnum:]" (regexp-quote char) "]")
-                                             (string (aref text pos)))))))
+         (opens (lambda (pos)
+                  (or (< pos 0) (memq (aref text pos) '(?\s ?\t ?\( ?\[ ?\" ?\')))))
+         (closes (lambda (pos)
+                   (while (and (< pos (length text)) (memq (aref text pos) '(?. ?, ?\; ?: ?! ?? ?\) ?\] ?\" ?\')))
+                     (setq pos (1+ pos)))
+                   (or (>= pos (length text)) (memq (aref text pos) '(?\s ?\t)))))
          (start 0) (out nil))
     (while (string-match regexp text start)
       (let ((from (match-beginning 0)) (to (match-end 0)) (inner (match-string 1 text)))
-        (if (and (funcall outside (1- from)) (funcall outside to))
+        (if (and (funcall opens (1- from)) (funcall closes to))
             (progn (push (substring text start from) out)
                    (push inner out)
                    (setq start to))
