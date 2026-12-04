@@ -180,6 +180,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                        '("approve" "merge" "comment" "request changes" "browser")))
         (should (cl-every (lambda (a) (commandp (nth 2 a))) (plist-get first :actions)))
         (should-not (plist-get first :checks))
+        (should (equal (plist-get first :pending) '(checks files)))
         ;; Every answer carries the whole plist so far.
         (should (> (length answers) 3))
         (dolist (answer answers) (should (plist-get answer :actions)))
@@ -191,7 +192,11 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
         (should (equal (plist-get last :readiness) review-inbox-test--ready))
         (should (equal (plist-get last :files)
                        '((:path "tool.el" :status modified :added 10 :removed 2)
-                         (:path "tool-test.el" :status added :added 2 :removed 1))))))))
+                         (:path "tool-test.el" :status added :added 2 :removed 1))))
+        ;; Complete: nothing pending, nothing failed; only the last answer.
+        (should-not (plist-member last :pending))
+        (should-not (plist-member last :failed))
+        (dolist (answer (butlast answers)) (should (plist-get answer :pending)))))))
 
 (ert-deftest review-inbox-details-without-handoff-give-the-description ()
   (let ((mr-x/review-inbox--files-cache (make-hash-table :test #'equal))
@@ -203,20 +208,32 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
         (should (equal (plist-get (car answers) :description)
                        "Reads the widget list from the settings file."))
         (should-not (plist-get (car answers) :handoff))
-        (should (= (plist-get (car answers) :discussion-count) 2))))))
+        (should (= (plist-get (car answers) :discussion-count) 2))
+        ;; Neither part has answered: both still pending.
+        (should (equal (plist-get (car answers) :pending) '(checks files)))))))
 
-(ert-deftest review-inbox-details-failed-parts-add-nothing ()
+(ert-deftest review-inbox-details-failed-parts-are-named ()
   (let ((mr-x/review-inbox--files-cache (make-hash-table :test #'equal))
         (item (review-inbox-test--item 3)))
+    ;; Readiness answers (:error ...), the file list fails: each failure is
+    ;; answered as it happens, and the last answer names both.
     (review-inbox-test--with-fetches nil nil
-      (let ((last (car (last (review-inbox-test--details item)))))
+      (let* ((answers (review-inbox-test--details item))
+             (last (car (last answers))))
+        (should (equal (mapcar (lambda (a) (plist-get a :pending)) answers)
+                       '((checks files) (checks files) (files) nil)))
+        (should (equal (plist-get (nth 2 answers) :failed) '(checks)))
+        (should (equal (plist-get last :failed) '(checks files)))
         (should-not (plist-get last :checks))
         (should-not (plist-get last :files))
         (should (equal (plist-get last :description) "Fresh body."))))
     ;; A fetch that signals is a failed part too.
     (cl-letf (((symbol-function 'mr-x/pr-readiness-fetch-recipe) (lambda (&rest _) (error "Boom")))
               ((symbol-function 'forgejo-api-get-all) (lambda (&rest _) (error "Boom"))))
-      (should (plist-get (car (last (review-inbox-test--details item))) :actions)))))
+      (let ((last (car (last (review-inbox-test--details item)))))
+        (should (plist-get last :actions))
+        (should (equal (plist-get last :failed) '(checks files)))
+        (should-not (plist-member last :pending))))))
 
 (ert-deftest review-inbox-details-file-list-requested-once-per-key-and-update ()
   (let ((mr-x/review-inbox--files-cache (make-hash-table :test #'equal))
@@ -277,6 +294,74 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
             (accept-process-output nil 0.01))))
       (should (= tries 3)))))
 
+;; The cases above run actions in a scratch buffer; this one in real
+;; pages, two pull requests with one project and number on two hosts.
+(ert-deftest review-inbox-page-actions-follow-the-shown-item ()
+  (let* ((recipe (lambda (host) (list :kind 'forgejo :host host :owner "owner" :repo "tools" :number 7)))
+         (item (lambda (host title)
+                 (list :provider 'forgejo :key (diff-haven-changeset-key (funcall recipe host))
+                       :project "tools" :title title :number 7 :state 'waiting
+                       :recipe (funcall recipe host))))
+         (a (funcall item review-inbox-test--host "First"))
+         (b (funcall item review-inbox-test--other "Second"))
+         (diff-haven-providers
+          (list (list 'forgejo :details (lambda (i callback)
+                                          (funcall callback (list :description "Text."
+                                                                  :actions (mr-x/review-inbox--actions i)))))))
+         (diff-haven-inbox-page-function #'mr-x/review-inbox-page)
+         (diff-haven-inbox--details-cache (make-hash-table :test #'equal))
+         (timers nil) (acted nil) (said nil) (loading t)
+         (page-a nil) (page-b nil))
+    (cl-letf (((symbol-function 'run-at-time)
+               (lambda (_time _repeat function &rest args) (push (cons function args) timers) nil))
+              ((symbol-function 'mr-x/pr-approve)
+               (lambda ()
+                 (if loading
+                     (user-error "PR details are loading; run the action again when they appear")
+                   (push (plist-get (mr-x/pr-context t) :host) acted))))
+              ((symbol-function 'message)
+               (lambda (format &rest args) (push (apply #'format-message format args) said))))
+      (cl-flet ((approve (page)
+                  (with-current-buffer page
+                    (funcall (nth 2 (assoc "a" (plist-get (diff-haven-inbox-page-details) :actions))))))
+                (fire () (let ((timer (pop timers))) (apply (car timer) (cdr timer)))))
+        (unwind-protect
+            (progn
+              (setq page-a (diff-haven-inbox--page a))
+              ;; The action waits for the PR view: a retry is scheduled.
+              (approve page-a)
+              (should (= (length timers) 1))
+              (setq page-b (diff-haven-inbox--page b))
+              (should-not (eq page-a page-b))
+              ;; Each page answers with what it shows; nothing stays behind.
+              (with-current-buffer page-b
+                (should (equal (plist-get (mr-x/pr-context t) :host) review-inbox-test--other)))
+              (with-current-buffer page-a
+                (should (equal (plist-get (mr-x/pr-context t) :host) review-inbox-test--host))
+                (should-not mr-x/pr-recipe))
+              ;; The retry acts on A, never on B.
+              (setq loading nil)
+              (fire)
+              (should (equal acted (list review-inbox-test--host)))
+              ;; A retry whose page no longer shows A says so and does nothing.
+              (setq loading t acted nil)
+              (approve page-a)
+              (setq loading nil)
+              (cl-letf (((symbol-function 'diff-haven-inbox-page-item) (lambda (&optional _buffer) b)))
+                (fire))
+              (should-not acted)
+              (should (string-match-p "no longer shows First" (car said)))
+              ;; And one whose page was closed.
+              (setq loading t)
+              (approve page-a)
+              (kill-buffer page-a)
+              (setq loading nil)
+              (fire)
+              (should-not acted)
+              (should (string-match-p "closed" (car said))))
+          (dolist (page (list page-a page-b))
+            (when (buffer-live-p page) (kill-buffer page))))))))
+
 (ert-deftest review-inbox-closed-paused-row-uses-its-record ()
   ;; The package's orphan row for a paused review no longer listed: no
   ;; :recipe or :body of its own, the recipe only in the saved record.
@@ -299,6 +384,8 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
           (should (plist-get last :files))
           (should (plist-get last :checks))
           (should (equal (plist-get last :description) "Fresh body."))
+          (should-not (plist-member last :pending))
+          (should-not (plist-member last :failed))
           (dolist (answer answers)
             (should (equal (mapcar #'cadr (plist-get answer :actions)) '("browser"))))
           (let ((opened nil))
@@ -531,12 +618,29 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                    ("(*soft*) and \"**loud**\"" . "(soft) and \"loud\"")
                    ("foo(*args, **kw)" . "foo(*args, **kw)")
                    ("*.el, then *.org" . "*.el, then *.org")
-                   ("snake_case_names and a_b_c" . "snake_case_names and a_b_c")))
+                   ("snake_case_names and a_b_c" . "snake_case_names and a_b_c")
+                   ;; Bold prose before a code span: nothing repeated.
+                   ("a **bold** word, then `code` here" . "a bold word, then code here")
+                   ("**Note:** run `make` and *then* `make test`." . "Note: run make and then make test.")))
     (should (equal (substring-no-properties (mr-x/review-inbox--inline markdown)) text)))
   ;; A code span keeps its code face.
   (let ((text (mr-x/review-inbox--inline "keep `**kwargs` here")))
     (should (memq 'font-lock-variable-use-face
                   (ensure-list (get-text-property (string-search "**" text) 'face text))))))
+
+;; `--inline' above covers one line; this covers the block drawing around
+;; it, where a paragraph is flushed between reading a line's match and
+;; using it.
+(ert-deftest review-inbox-markdown-paragraph-then-list-or-heading ()
+  (pcase-dolist (`(,markdown . ,text)
+                 '(("Some **bold** prose.\n- Next item" . "  Some bold prose.\n  › Next item\n")
+                   ("Before **bold**.\n## Why\nAfter." . "  Before bold.\n\n  Why\n  After.\n")
+                   ("Plain *soft* text.\n1. First `step`" . "  Plain soft text.\n  1. First step\n")
+                   ("A **bold** start, then `code` here.\n- *one*" . "  A bold start, then code here.\n  › one\n")))
+    (should (equal (with-temp-buffer
+                     (mr-x/review-inbox--insert-markdown markdown)
+                     (buffer-substring-no-properties (point-min) (point-max)))
+                   text))))
 
 (ert-deftest review-inbox-page-looks-right-at-every-stage ()
   (let ((item (review-inbox-test--pr-item)))
@@ -545,17 +649,38 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
       (should (string-search "tools #7" (car (split-string text "\n"))))
       (should (string-search "Loading" text))
       (should (review-inbox-test--keys-line text)))
-    ;; The first answer: the listed row, no checks or files yet.
+    ;; The first answer: the listed row, checks and files still coming.
     (let* ((text (review-inbox-test--page
                   item (append (mr-x/review-inbox--body-details review-inbox-test--handoff-body)
-                               (list :actions (mr-x/review-inbox--actions item)))))
+                               (list :actions (mr-x/review-inbox--actions item)
+                                     :pending '(checks files)))))
            (lines (review-inbox-test--lines text)))
       (should (member "Intent" lines))
       (should-not (member "Files" lines))
-      (should-not (string-search "Loading" text))
+      (should (member "Loading…" lines))
+      (should-not (string-search "unavailable" text))
       (should-not (string-search "mergeable" text))
       (should (member "Walkthrough: 2 steps" lines))
-      (review-inbox-test--no-markdown text))))
+      (review-inbox-test--no-markdown text))
+    ;; Everything arrived: no loading line.
+    (should-not (string-search "Loading" (review-inbox-test--page item (review-inbox-test--page-details))))
+    ;; Both parts failed: said, dimly, and nothing is loading.
+    (let* ((text (review-inbox-test--page
+                  item (append (mr-x/review-inbox--body-details review-inbox-test--handoff-body)
+                               (list :actions (mr-x/review-inbox--actions item)
+                                     :failed '(checks files)))))
+           (lines (review-inbox-test--lines text)))
+      (should (string-suffix-p "checks unavailable" (car lines)))
+      (should (member "files unavailable" lines))
+      (should-not (member "Files" lines))
+      (should-not (string-search "Loading" text))
+      (should (eq (get-text-property 0 'face (with-temp-buffer
+                                                (mr-x/review-inbox-page
+                                                 item (list :failed '(files) :description "x"))
+                                                (goto-char (point-min))
+                                                (search-forward "files unavailable")
+                                                (buffer-substring (match-beginning 0) (point))))
+                  'shadow)))))
 
 (ert-deftest review-inbox-page-without-handoff-shows-the-description ()
   (let* ((item (review-inbox-test--pr-item))

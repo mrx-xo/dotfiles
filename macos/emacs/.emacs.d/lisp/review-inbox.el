@@ -11,8 +11,10 @@
 ;;
 ;; A page's details arrive in parts: the description, handoff and actions
 ;; at once from the listed row; then the fresh pull request, its readiness
-;; (through `mr-x/pr-readiness-fetch-recipe') and its file list.  The file
-;; list is cached here by item key and update time.
+;; (through `mr-x/pr-readiness-fetch-recipe') and its file list.  Answers
+;; carry :pending until readiness and the file list have each arrived or
+;; failed, and :failed for those that failed.  The file list is cached here
+;; by item key and update time.
 ;;
 ;; This file loads without forge, forgejo or pr-workflow: those are reached
 ;; only when a provider runs, which the config does after loading them.
@@ -123,14 +125,32 @@ is only in its saved record."
   (or (plist-get item :recipe)
       (plist-get (plist-get (plist-get item :paused) :record) :recipe)))
 
+(defun mr-x/review-inbox-page-recipe (&optional buffer)
+  "The recipe of the item the inbox page BUFFER shows now, or nil.
+BUFFER defaults to the current buffer.  `mr-x/pr-context' asks this
+first, so the PR commands in a page act on what the page shows."
+  (when-let* ((item (diff-haven-inbox-page-item buffer)))
+    (mr-x/review-inbox--recipe item)))
+
 (defun mr-x/review-inbox--command (item command)
   "An interactive command running COMMAND on ITEM's pull request.
-While the PR view it opens is loading, it tries again on its own."
+While the PR view it opens is loading, it tries again on its own.  Each
+try runs only while its buffer, when an inbox page, still shows ITEM;
+otherwise it says so and does nothing.  The recipe is bound around
+COMMAND only, so nothing of ITEM stays behind in the buffer."
   (lambda ()
     (interactive)
-    (setq-local mr-x/pr-recipe (mr-x/review-inbox--recipe item))
-    (mr-x/pr-run-retrying (current-buffer) command
-                          (or (bound-and-true-p mr-x/review-pr-action-retries) 8))))
+    (let ((key (plist-get item :key))
+          (recipe (mr-x/review-inbox--recipe item)))
+      (mr-x/pr-run-retrying
+       (current-buffer)
+       (lambda ()
+         (let ((shown (diff-haven-inbox-page-item)))
+           (if (and shown (not (equal (plist-get shown :key) key)))
+               (message "Not run: this page no longer shows %s" (or (plist-get item :title) key))
+             (let ((mr-x/pr-recipe recipe))
+               (funcall command)))))
+       (or (bound-and-true-p mr-x/review-pr-action-retries) 8)))))
 
 (defun mr-x/review-inbox-browse ()
   "Open the pull request this buffer acts on in the browser."
@@ -194,41 +214,67 @@ A closed pull request, or one no longer listed, only opens in the browser."
               (when files (puthash key files mr-x/review-inbox--files-cache))
               (funcall callback files))))))
 
+(defconst mr-x/review-inbox--parts '(checks files)
+  "The parts of a page's details fetched after the listed row, in order.")
+
 (defun mr-x/review-inbox--details (item callback)
   "Call CALLBACK with the page details of ITEM, a pull request, as they arrive.
 At once: :description, :handoff, :discussion-count and :actions from the
 listed row.  Again with the fresh body, counts and :branches when the pull
 request arrives, with :checks (text) and :readiness (plist) when its
 readiness does, and with :files when the file list does.  Every call
-carries the whole plist so far.  A part that fails adds nothing."
-  (let ((details nil))
-    (cl-flet ((emit (parts)
-                (while parts
-                  (setq details (plist-put details (pop parts) (pop parts))))
-                (funcall callback (copy-sequence details))))
+carries the whole plist so far.  Until readiness and the file list have
+each arrived or failed, it carries :pending, the parts still coming; a
+part that fails is answered at once and listed in :failed."
+  (let ((details nil)
+        (pending (copy-sequence mr-x/review-inbox--parts))
+        (failed nil))
+    (cl-labels ((emit (parts)
+                  (while parts
+                    (setq details (plist-put details (pop parts) (pop parts))))
+                  (funcall callback
+                           (append (copy-sequence details)
+                                   (and pending (list :pending (copy-sequence pending)))
+                                   (and failed
+                                        (list :failed (seq-filter (lambda (part) (memq part failed))
+                                                                  mr-x/review-inbox--parts))))))
+                (finish (part parts &optional fail)
+                  (when (memq part pending)
+                    (setq pending (delq part pending))
+                    (when fail (push part failed))
+                    (emit parts))))
       (emit (append (mr-x/review-inbox--body-details (plist-get item :body))
                     (and (plist-get item :discussion-count)
                          (list :discussion-count (plist-get item :discussion-count)))
                     (list :actions (mr-x/review-inbox--actions item))))
-      (ignore-errors
-        (mr-x/pr-readiness-fetch-recipe
-         (mr-x/review-inbox--recipe item)
-         (lambda (ready pr)
-           (cond ((null ready) (when pr (emit (mr-x/review-inbox--pr-details pr))))
-                 ((plist-get ready :error) nil)
-                 (t (emit (list :checks (or (ignore-errors (mr-x/pr-readiness--text ready))
-                                            (format "%s" (plist-get ready :checks)))
-                                :readiness ready)))))))
-      (ignore-errors
-        (mr-x/review-inbox--files item (lambda (files) (when files (emit (list :files files)))))))))
+      (condition-case nil
+          (mr-x/pr-readiness-fetch-recipe
+           (mr-x/review-inbox--recipe item)
+           (lambda (ready pr)
+             (let ((pr-parts (and pr (mr-x/review-inbox--pr-details pr))))
+               (cond ((null ready) (when pr (emit pr-parts)))
+                     ((plist-get ready :error) (finish 'checks pr-parts t))
+                     (t (finish 'checks
+                                (append pr-parts
+                                        (list :checks (or (ignore-errors (mr-x/pr-readiness--text ready))
+                                                          (format "%s" (plist-get ready :checks)))
+                                              :readiness ready))))))))
+        (error (finish 'checks nil t)))
+      (condition-case nil
+          (mr-x/review-inbox--files item (lambda (files)
+                                           (if files
+                                               (finish 'files (list :files files))
+                                             (finish 'files nil t))))
+        (error (finish 'files nil t))))))
 
 ;;;; Forgejo
 
 (defconst mr-x/review-inbox-forgejo-limit 50
-  "Open pull requests asked of each Forgejo host; one page, never more.")
+  "Open pull requests asked of each Forgejo host per page of its search.")
 
 (defvar mr-x/review-inbox--forgejo-complete nil
-  "Alist of (HOST . COMPLETE): whether HOST's latest search listed every open PR.")
+  "Alist of (HOST . COMPLETE): whether HOST's latest search listed every open PR.
+Nil while that search is still paging.")
 
 (defun mr-x/review-inbox--host (host)
   "HOST's URL without trailing slashes, for comparing."
@@ -530,9 +576,11 @@ A code span keeps its text exactly, colored, without its backticks; the
 markup rules apply only between code spans."
   (let ((start 0) (out nil))
     (while (string-match "\\(`+\\)\\(.+?\\)\\1" line start)
-      (push (mr-x/review-inbox--prose (substring line start (match-beginning 0))) out)
-      (push (mr-x/review-inbox--face (match-string 2 line) 'font-lock-variable-use-face) out)
-      (setq start (match-end 0)))
+      ;; Read the match before `--prose', whose regexps replace it.
+      (let ((from (match-beginning 0)) (to (match-end 0)) (code (match-string 2 line)))
+        (push (mr-x/review-inbox--prose (substring line start from)) out)
+        (push (mr-x/review-inbox--face code 'font-lock-variable-use-face) out)
+        (setq start to)))
     (push (mr-x/review-inbox--prose (substring line start)) out)
     (apply #'concat (nreverse out))))
 
@@ -584,20 +632,26 @@ EVIDENCE marks tested and unverified list items; see
          (fence (insert "    " (mr-x/review-inbox--face line 'font-lock-variable-use-face) "\n"))
          ((string-match-p "\\`[ \t]*\\'" line) (flush) (setq blank t))
          ((string-match-p "\\`[ \t]*\\([-*_][ \t]*\\)\\{3,\\}\\'" line) (flush) (setq blank t))
+         ;; Each clause reads its match before `flush', which runs
+         ;; regexps of its own and replaces the match data.
          ((string-match "\\`[ \t]*#\\{1,6\\}[ \t]+\\(.*?\\)[ \t#]*\\'" line)
-          (flush) (when started (setq blank t)) (separate)
-          (insert "  " (mr-x/review-inbox--face (mr-x/review-inbox--inline (match-string 1 line)) 'bold) "\n"))
+          (let ((title (match-string 1 line)))
+            (flush) (when started (setq blank t)) (separate)
+            (insert "  " (mr-x/review-inbox--face (mr-x/review-inbox--inline title) 'bold) "\n")))
          ((string-match "\\`\\([ \t]*\\)[-*+][ \t]+\\(.*\\)\\'" line)
-          (flush) (separate)
-          (let* ((indent (make-string (+ 2 (* 2 (/ (length (match-string 1 line)) 2))) ?\s))
-                 (marked (mr-x/review-inbox--marker (mr-x/review-inbox--inline (match-string 2 line)) evidence)))
-            (mr-x/review-inbox--insert-filled (cdr marked) (concat indent (car marked) " ") (concat indent "  "))))
-         ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
-          (flush) (separate)
           (let ((indent (make-string (+ 2 (* 2 (/ (length (match-string 1 line)) 2))) ?\s))
-                (number (match-string 2 line)))
+                (text (match-string 2 line)))
+            (flush) (separate)
+            (let ((marked (mr-x/review-inbox--marker (mr-x/review-inbox--inline text) evidence)))
+              (mr-x/review-inbox--insert-filled (cdr marked) (concat indent (car marked) " ")
+                                                (concat indent "  ")))))
+         ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
+          (let ((indent (make-string (+ 2 (* 2 (/ (length (match-string 1 line)) 2))) ?\s))
+                (number (match-string 2 line))
+                (text (match-string 3 line)))
+            (flush) (separate)
             (mr-x/review-inbox--insert-filled
-             (mr-x/review-inbox--inline (match-string 3 line)) (concat indent number " ")
+             (mr-x/review-inbox--inline text) (concat indent number " ")
              (concat indent (make-string (1+ (length number)) ?\s)))))
          (t (push (string-trim (replace-regexp-in-string "\\`[ \t]*>[ \t]?" "" line)) paragraph))))
       (flush))))
@@ -659,8 +713,11 @@ The rest follow as they came; text before any heading is called Notes."
              " ")
             "  "
             (mr-x/review-inbox--face (or (plist-get item :title) "") '(bold font-lock-variable-use-face)))
-    (when readiness
-      (insert (make-string (max 3 (- 64 (- (point) start))) ?\s) readiness))
+    (cond (readiness
+           (insert (make-string (max 3 (- 64 (- (point) start))) ?\s) readiness))
+          ((memq 'checks (plist-get details :failed))
+           (insert (make-string (max 3 (- 64 (- (point) start))) ?\s)
+                   (mr-x/review-inbox--face "checks unavailable" 'shadow))))
     (insert "\n")))
 
 (defun mr-x/review-inbox--state (item)
@@ -754,7 +811,9 @@ The rest follow as they came; text before any heading is called Notes."
 For `diff-haven-inbox-page-function': the title and readiness, then the
 handoff's Intent, Decisions and Evidence (the description when there is
 no handoff), the files, the walkthrough and discussion counts, and the
-keys ITEM offers.  Draws whatever part of DETAILS has arrived."
+keys ITEM offers.  Draws whatever part of DETAILS has arrived: \"Loading…\"
+while parts are :pending, and a dim \"checks unavailable\" or \"files
+unavailable\" for :failed ones."
   (mr-x/review-inbox--insert-title item details)
   (mr-x/review-inbox--insert-meta item details)
   (insert "\n")
@@ -764,7 +823,11 @@ keys ITEM offers.  Draws whatever part of DETAILS has arrived."
                                           'shadow)
                  "\n\n"))
         (t (mr-x/review-inbox--insert-story details)
-           (mr-x/review-inbox--insert-files (plist-get details :files))))
+           (mr-x/review-inbox--insert-files (plist-get details :files))
+           (when (and (not (plist-get details :files)) (memq 'files (plist-get details :failed)))
+             (insert (mr-x/review-inbox--face "  files unavailable" 'shadow) "\n\n"))
+           (when (plist-get details :pending)
+             (insert (mr-x/review-inbox--face "  Loading…" 'shadow) "\n\n"))))
   (mr-x/review-inbox--insert-counts details)
   (mr-x/review-inbox--insert-keys item details))
 

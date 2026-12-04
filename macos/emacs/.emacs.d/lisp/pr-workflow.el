@@ -49,8 +49,11 @@
 
 (defvar-local mr-x/pr-recipe nil
   "Recipe of the pull request the PR commands act on in this buffer, or nil.
-Set by a buffer that shows one pull request outside a review session, such
-as a review inbox page.  It comes before anything else the buffer shows.")
+Bound around a PR command run for one pull request outside a review
+session.  It comes before anything else the buffer shows, except a review
+inbox page's own item, which `mr-x/review-inbox-page-recipe' gives.")
+
+(declare-function mr-x/review-inbox-page-recipe "review-inbox" (&optional buffer))
 
 (defun mr-x/pr--session-context ()
   "The PR context of the review session this pane or panel shows.
@@ -82,9 +85,12 @@ database."
 (defun mr-x/pr-context (&optional require-pr)
   "Resolve the current repository and, when available, pull request.
 REQUIRE-PR means to reject contexts without a specific PR.
-A buffer with `mr-x/pr-recipe' answers with that PR, and a review pane
-or panel with the PR its session reviews."
-  (let* ((session (or (and mr-x/pr-recipe (mr-x/pr--recipe-context mr-x/pr-recipe))
+A review inbox page answers with the PR it shows now, a buffer with
+`mr-x/pr-recipe' with that PR, and a review pane or panel with the PR
+its session reviews."
+  (let* ((recipe (or (and (fboundp 'mr-x/review-inbox-page-recipe) (mr-x/review-inbox-page-recipe))
+                     mr-x/pr-recipe))
+         (session (or (and recipe (mr-x/pr--recipe-context recipe))
                       (mr-x/pr--session-context)))
          (fj (and (not session) (bound-and-true-p forgejo-repo--host)
                   (or (derived-mode-p 'forgejo-pull-list-mode 'forgejo-pull-view-mode)
@@ -284,12 +290,15 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
          (path (format "/repos/:owner/:repo/pulls/%d" number))
          (origin (current-buffer))
          (valid (lambda ()
-                  (and (buffer-live-p origin)
-                       (with-current-buffer origin
-                         (let ((current (ignore-errors (mr-x/pr-context t))))
-                           (cl-every (lambda (key) (equal (plist-get context key)
-                                                         (plist-get current key)))
-                                     '(:backend :host :owner :name :number))))))))
+                  (or (and (buffer-live-p origin)
+                           (with-current-buffer origin
+                             (let ((current (ignore-errors (mr-x/pr-context t))))
+                               (cl-every (lambda (key) (equal (plist-get context key)
+                                                             (plist-get current key)))
+                                         '(:backend :host :owner :name :number)))))
+                      (progn (message "Merge of %s/%s#%d stopped: its buffer no longer shows it"
+                                      (plist-get context :owner) (plist-get context :name) number)
+                             nil)))))
     (forge--rest repo "GET" "/repos/:owner/:repo" nil
       :callback
       (lambda (settings &rest _)
@@ -476,7 +485,8 @@ A Forgejo PR view loads asynchronously and the PR commands signal \"PR
 details are loading\" until it has.  AFTER, when non-nil, is called with
 no arguments once COMMAND has run.  HERE keeps the windows as they were
 once COMMAND returns."
-  (when (buffer-live-p buffer)
+  (if (not (buffer-live-p buffer))
+      (message "PR action not run: its buffer was closed")
     (condition-case err
         (progn
           (if here
@@ -488,7 +498,8 @@ once COMMAND returns."
          (cond ((and loading (> retries 0))
                 (run-at-time mr-x/pr-action-retry-delay nil
                              #'mr-x/pr-run-retrying buffer command (1- retries) after here))
-               (loading (message "PR details did not load; try %s again" command))
+               (loading (message "PR details did not load; try %s again"
+                                 (if (symbolp command) command "the action")))
                (t (signal (car err) (cdr err)))))))))
 
 (defun mr-x/review-pr--attempt (command pane session retries &optional here)
