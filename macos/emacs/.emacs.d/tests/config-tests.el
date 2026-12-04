@@ -877,7 +877,7 @@ Payload shapes live-probed from claude-agent-acp 0.54.1 (2026-07-25)."
            ;; This is about the strip's one-line window, so keep it shown.
            (diff-haven-panel-hints 'always)
            (session (diff-haven-session-start
-                     (make-diff-haven-source
+                     (make-diff-haven-changeset
                       :name "popup-test" :title "Popup test" :range-label "old -> new"
                       :files (lambda () (list (list :path "test.el" :kind 'modified)))
                       :text (lambda (_file side callback)

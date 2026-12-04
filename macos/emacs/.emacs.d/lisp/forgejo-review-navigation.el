@@ -188,14 +188,14 @@ The file must match BLOB and have no unsaved edits.  Return its path or nil."
 
 (advice-add 'diff-goto-source :around #'mr-x/forgejo-diff-goto-source)
 
-(declare-function diff-haven-session-source "diff-haven-session")
+(declare-function diff-haven-session-changeset "diff-haven-session")
 (declare-function diff-haven-session-directory "diff-haven-session")
-(declare-function diff-haven-source-recipe "diff-haven-source")
+(declare-function diff-haven-changeset-recipe "diff-haven-changeset")
 
 (defun mr-x/forgejo-review-visit (session file side line)
   "Open FILE's SIDE at LINE for a Forgejo review SESSION.
 A worktree at the matching blob wins; otherwise a read-only API snapshot."
-  (let ((recipe (diff-haven-source-recipe (diff-haven-session-source session))))
+  (let ((recipe (diff-haven-changeset-recipe (diff-haven-session-changeset session))))
     (when (eq (plist-get recipe :kind) 'forgejo)
       (let* ((revs (or (plist-get recipe :revs)
                        (user-error "PR revisions are not known yet; press gr to refresh")))

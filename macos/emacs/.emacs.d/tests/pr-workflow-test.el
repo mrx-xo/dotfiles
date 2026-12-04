@@ -240,17 +240,17 @@
       (should-error (mr-x/pr-merge) :type 'user-error)
       (should-not pulled))))
 
-(require 'diff-haven-source-test)
+(require 'diff-haven-changeset-test)
 
-(ert-deftest pr-workflow-review-session-builds-forgejo-source ()
-  (diff-haven-source-test--with-patch
+(ert-deftest pr-workflow-review-session-builds-forgejo-changeset ()
+  (diff-haven-changeset-test--with-patch
     (let (started)
       (cl-letf (((symbol-function 'diff-haven-session-start) (lambda (src) (setq started src) nil))
                 ((symbol-function 'diff-haven-panel-open) #'ignore))
         (mr-x/pr-review-session)
-        (should (equal (diff-haven-source-name started) "forgejo"))
-        (should (equal (diff-haven-source-range-label started) "team/project#41"))
-        (should (equal (length (funcall (diff-haven-source-files started))) 4))))))
+        (should (equal (diff-haven-changeset-name started) "forgejo"))
+        (should (equal (diff-haven-changeset-range-label started) "team/project#41"))
+        (should (equal (length (funcall (diff-haven-changeset-files started))) 4))))))
 
 (ert-deftest pr-workflow-review-open-fetches-diff-and-starts-session ()
   (let (requested token-host reviewed)
@@ -283,7 +283,7 @@
 (ert-deftest pr-workflow-review-open-rejects-non-pr-url ()
   (should-error (mr-x/pr-review-open "https://forge.example/team/project") :type 'user-error))
 
-(ert-deftest pr-workflow-refresh-fetches-fresh-source-before-restoring-extensions ()
+(ert-deftest pr-workflow-refresh-fetches-fresh-changeset-before-restoring-extensions ()
   (let ((diff-haven-session--current nil) callback opened completed)
     (cl-letf (((symbol-function 'forgejo-token) (lambda (_host) "test-token"))
               ((symbol-function 'url-retrieve)
@@ -303,17 +303,17 @@
         (when (get-buffer "*forgejo-diff: team/project#7*")
           (kill-buffer "*forgejo-diff: team/project#7*"))))))
 
-(ert-deftest pr-workflow-review-session-builds-github-source-from-forge-shas ()
+(ert-deftest pr-workflow-review-session-builds-github-changeset-from-forge-shas ()
   (pr-test--github
     (oset pr base-rev "b1") (oset pr head-rev "h1") (oset pr head-ref "fix-nav")
     (let (args started)
       (cl-letf (((symbol-function 'forge-get-worktree) (lambda (_repo) "/tmp/project/"))
-                ((symbol-function 'diff-haven-source-github-pr)
-                 (lambda (&rest a) (setq args a) 'github-source))
+                ((symbol-function 'diff-haven-changeset-github-pr)
+                 (lambda (&rest a) (setq args a) 'github-changeset))
                 ((symbol-function 'diff-haven-store-open) (lambda (src) (setq started src) nil)))
         (should (mr-x/pr-review-available-p))
         (mr-x/pr-review-session)
-        (should (eq started 'github-source))
+        (should (eq started 'github-changeset))
         (should (equal (seq-take args 4) '("/tmp/project/" "team" "project" 11)))
         (should (equal (plist-get (nthcdr 4 args) :base-rev) "b1"))
         (should (equal (plist-get (nthcdr 4 args) :head-rev) "h1"))
@@ -339,8 +339,8 @@
                (lambda (&rest _) (ert-fail "Expected the range picker, not read-string")))
               ((symbol-function 'completing-read) (lambda (&rest _) "main...HEAD")))
       (mr-x/review-git-range)
-      (should (equal (diff-haven-source-name started) "git"))
-      (should (equal (diff-haven-source-range-label started) "main...HEAD")))))
+      (should (equal (diff-haven-changeset-name started) "git"))
+      (should (equal (diff-haven-changeset-range-label started) "main...HEAD")))))
 
 (ert-deftest pr-workflow-range-picker-offers-annotated-presets-and-free-input ()
   (cl-letf (((symbol-function 'completing-read)
@@ -380,7 +380,7 @@
     (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (car case))))
       (should (equal (mr-x/review--read-git-range) (cdr case))))))
 
-(ert-deftest pr-workflow-range-picker-starts-working-tree-and-staged-sources ()
+(ert-deftest pr-workflow-range-picker-starts-working-tree-and-staged-changesets ()
   (dolist (case '(("Uncommitted changes" . "working tree vs HEAD")
                   ("Staged changes" . "staged vs HEAD")))
     (let (started)
@@ -388,7 +388,7 @@
                 ((symbol-function 'magit-toplevel) (lambda (&rest _) "/tmp/repo/"))
                 ((symbol-function 'completing-read) (lambda (&rest _) (car case))))
         (mr-x/review-git-range)
-        (should (equal (diff-haven-source-range-label started) (cdr case)))))))
+        (should (equal (diff-haven-changeset-range-label started) (cdr case)))))))
 
 (ert-deftest pr-workflow-explicit-git-range-bypasses-picker ()
   (let (started)
@@ -397,9 +397,9 @@
               ((symbol-function 'completing-read)
                (lambda (&rest _) (ert-fail "Explicit range opened a picker"))))
       (mr-x/review-git-range "HEAD~2..HEAD")
-      (should (equal (diff-haven-source-range-label started) "HEAD~2..HEAD"))
+      (should (equal (diff-haven-changeset-range-label started) "HEAD~2..HEAD"))
       (mr-x/review-git-range "")
-      (should (equal (diff-haven-source-range-label started) "working tree vs HEAD")))))
+      (should (equal (diff-haven-changeset-range-label started) "working tree vs HEAD")))))
 
 (ert-deftest pr-workflow-range-picker-cancel-does-not-start-a-session ()
   (let (started cancelled)
@@ -444,7 +444,7 @@
                  (lambda (&rest _) (list :backend 'forgejo :host "h" :owner "o" :name "n" :number 7)))
                 ((symbol-function 'mr-x/pr-review-available-p) (lambda () t)))
         (mr-x/review))
-      ;; A GitHub PR goes to its own review source.
+      ;; A GitHub PR goes to its own review changeset.
       (cl-letf (((symbol-function 'mr-x/pr-context)
                  (lambda (&rest _) (list :backend 'github :number 3)))
                 ((symbol-function 'mr-x/pr-review-available-p) #'ignore))
@@ -456,14 +456,14 @@
 (require 'diff-haven-session)
 
 (defun pr-test--session-buffer (recipe)
-  "A pane buffer showing a review session whose source has RECIPE."
+  "A pane buffer showing a review session whose changeset has RECIPE."
   (let ((buffer (generate-new-buffer " *pr-test-pane*")))
     (with-current-buffer buffer
       (setq default-directory temporary-file-directory)
       (setq-local diff-haven-pane--session
-                  (make-diff-haven-session :source (make-diff-haven-source :recipe recipe)
-                                       :files (vector) :current 0 :hunk 0
-                                       :directory temporary-file-directory)))
+                  (make-diff-haven-session :changeset (make-diff-haven-changeset :recipe recipe)
+                                           :files (vector) :current 0 :hunk 0
+                                           :directory temporary-file-directory)))
     buffer))
 
 (ert-deftest pr-context-comes-from-the-review-session-forgejo ()
@@ -647,12 +647,12 @@
     (should (equal (plain '(:error "boom")) "readiness ?"))))
 
 (ert-deftest pr-readiness-segment-shows-only-for-pr-sessions ()
-  (let* ((pr (make-diff-haven-session :source (make-diff-haven-source
-                                            :recipe '(:kind forgejo :host "h" :owner "o" :repo "r" :number 1))
-                                   :files (vector) :current 0 :hunk 0))
-         (range (make-diff-haven-session :source (make-diff-haven-source
-                                               :recipe '(:kind git-range :directory "/tmp/" :range "a..b"))
-                                      :files (vector) :current 0 :hunk 0)))
+  (let* ((pr (make-diff-haven-session :changeset (make-diff-haven-changeset
+                                                  :recipe '(:kind forgejo :host "h" :owner "o" :repo "r" :number 1))
+                                      :files (vector) :current 0 :hunk 0))
+         (range (make-diff-haven-session :changeset (make-diff-haven-changeset
+                                                     :recipe '(:kind git-range :directory "/tmp/" :range "a..b"))
+                                         :files (vector) :current 0 :hunk 0)))
     (clrhash mr-x/pr-readiness--table)
     (should-not (mr-x/pr-readiness-segment pr))
     (should-not (mr-x/pr-readiness-segment range))
@@ -709,8 +709,8 @@
 
 (ert-deftest pr-submit-review-posts-to-forgejo-and-reports ()
   (let* ((session (make-diff-haven-session
-                   :source (make-diff-haven-source
-                            :recipe '(:kind forgejo :host "https://h" :owner "o" :repo "r" :number 4))))
+                   :changeset (make-diff-haven-changeset
+                               :recipe '(:kind forgejo :host "https://h" :owner "o" :repo "r" :number 4))))
          posted ok failed)
     (cl-letf (((symbol-function 'forgejo-api-post)
                (lambda (host endpoint _params body callback &rest args)
@@ -730,7 +730,7 @@
 
 (ert-deftest pr-viewer-actions-use-the-drafts-when-there-are-some ()
   (let* ((session (make-diff-haven-session
-                   :source (make-diff-haven-source :recipe '(:kind forgejo :host "h" :owner "o" :repo "r" :number 4))))
+                   :changeset (make-diff-haven-changeset :recipe '(:kind forgejo :host "h" :owner "o" :repo "r" :number 4))))
          called)
     (with-temp-buffer
       (setq-local diff-haven-pane--session session)

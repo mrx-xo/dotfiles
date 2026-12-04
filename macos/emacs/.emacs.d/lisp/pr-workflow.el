@@ -15,7 +15,7 @@
 (require 'forgejo-review)
 (require 'forgejo-merge)
 (require 'forgejo-review-ediff)
-(require 'diff-haven-source)
+(require 'diff-haven-changeset)
 (require 'diff-haven-session)
 (require 'diff-haven-panel)
 (require 'diff-haven-store)
@@ -43,8 +43,8 @@
 
 (defvar diff-haven-pane--session)
 (defvar diff-haven-panel--session)
-(declare-function diff-haven-session-source "diff-haven-session")
-(declare-function diff-haven-source-recipe "diff-haven-source")
+(declare-function diff-haven-session-changeset "diff-haven-session")
+(declare-function diff-haven-changeset-recipe "diff-haven-changeset")
 (declare-function diff-haven-session--other-frame "diff-haven-session")
 
 (defun mr-x/pr--session-context ()
@@ -52,7 +52,7 @@
 Nil outside a review, and for a review of a git range, which has no PR."
   (when-let* ((session (or (bound-and-true-p diff-haven-pane--session)
                            (bound-and-true-p diff-haven-panel--session)))
-              (recipe (diff-haven-source-recipe (diff-haven-session-source session))))
+              (recipe (diff-haven-changeset-recipe (diff-haven-session-changeset session))))
     (pcase (plist-get recipe :kind)
       ('forgejo
        (list :backend 'forgejo :host (plist-get recipe :host)
@@ -340,40 +340,40 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
   (or (mr-x/forgejo-ediff-available-p)
       (and (mr-x/pr--github-review-context) t)))
 
-(defun mr-x/pr--github-review-source (c)
-  "A review source for GitHub PR context C, read from its local clone."
+(defun mr-x/pr--github-review-changeset (c)
+  "A review changeset for GitHub PR context C, read from its local clone."
   (let* ((repo (plist-get c :repository))
          (pr (plist-get c :pullreq))
          (dir (or (forge-get-worktree repo)
                   (user-error "Review needs a local clone of %s/%s"
                               (plist-get c :owner) (plist-get c :name)))))
-    (diff-haven-source-github-pr dir (plist-get c :owner) (plist-get c :name) (plist-get c :number)
-                             :title (oref pr title)
-                             :base-ref (oref pr base-ref) :head-ref (oref pr head-ref)
-                             :base-rev (oref pr base-rev) :head-rev (oref pr head-rev))))
+    (diff-haven-changeset-github-pr dir (plist-get c :owner) (plist-get c :name) (plist-get c :number)
+                                :title (oref pr title)
+                                :base-ref (oref pr base-ref) :head-ref (oref pr head-ref)
+                                :base-rev (oref pr base-rev) :head-rev (oref pr head-rev))))
 
 (defun mr-x/pr-review-session (&optional fresh)
   "Review this PR one file at a time: an open Forgejo PR diff, or a GitHub PR."
   (interactive)
-  (let ((source
+  (let ((changeset
          (cond
           ((mr-x/forgejo-ediff-available-p)
-           (diff-haven-source-forgejo-pr forgejo-repo--host forgejo-repo--owner forgejo-repo--name
-                                     forgejo-diff--pr-number (diff-haven-source-forgejo-patch-files)))
+           (diff-haven-changeset-forgejo-pr forgejo-repo--host forgejo-repo--owner forgejo-repo--name
+                                        forgejo-diff--pr-number (diff-haven-changeset-forgejo-patch-files)))
           ((mr-x/pr--github-review-context)
-           (mr-x/pr--github-review-source (mr-x/pr--github-review-context)))
+           (mr-x/pr--github-review-changeset (mr-x/pr--github-review-context)))
           (t (user-error "Open a Forgejo PR diff (SPC , d) or a GitHub PR first")))))
     ;; A review quit with a walkthrough comes back as it was left.
     (if fresh
-        (let ((session (diff-haven-session-start source)))
+        (let ((session (diff-haven-session-start changeset)))
           (diff-haven-panel-open session)
           session)
-      (diff-haven-store-open source))))
+      (diff-haven-store-open changeset))))
 
 (defun mr-x/pr--review-forgejo (host owner repo number &optional after-refresh)
   "Fetch Forgejo PR NUMBER of OWNER/REPO on HOST, then review it.
 Needs no PR buffer: this is the route from a PR list row or details.
-With AFTER-REFRESH, open fresh source content and call it with the new session."
+With AFTER-REFRESH, open fresh changeset content and call it with the new session."
   (let ((url-request-method "GET")
         (url-request-extra-headers
          `(("Authorization" . ,(encode-coding-string
@@ -542,7 +542,7 @@ general comment in the main frame."
 
 (defun mr-x/pr-submit-review (session verdict summary drafts success failure)
   "Post a review of SESSION's PR.  For `diff-haven-comment-submit-function'."
-  (let* ((recipe (diff-haven-source-recipe (diff-haven-session-source session)))
+  (let* ((recipe (diff-haven-changeset-recipe (diff-haven-session-changeset session)))
          (number (plist-get recipe :number))
          (posted (lambda (&rest _)
                    (funcall success)
@@ -694,7 +694,7 @@ For `diff-haven-panel-bar-functions'."
   "Fetch merge readiness for SESSION's PR and show it in the top bar.
 Nothing happens for a review of a git range."
   (let* ((session (or session diff-haven-session--current))
-         (recipe (and session (diff-haven-source-recipe (diff-haven-session-source session)))))
+         (recipe (and session (diff-haven-changeset-recipe (diff-haven-session-changeset session)))))
     (pcase (plist-get recipe :kind)
       ('forgejo (mr-x/pr-readiness--fetch-forgejo session recipe))
       ('github (mr-x/pr-readiness--fetch-github session recipe)))))
@@ -825,8 +825,8 @@ Empty input means the working tree against HEAD; \"--staged\" the index."
   (interactive)
   (let* ((root (or (magit-toplevel) (user-error "Not inside a git repository")))
          (range (or range (mr-x/review--read-git-range)))
-         (source (diff-haven-source-git-range root (unless (string-empty-p range) range))))
-    (diff-haven-store-open source)))
+         (changeset (diff-haven-changeset-git-range root (unless (string-empty-p range) range))))
+    (diff-haven-store-open changeset)))
 
 (defun mr-x/review ()
   "Review the PR in this buffer, or else pick a git range to review.
