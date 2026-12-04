@@ -47,32 +47,45 @@
 (declare-function diff-haven-changeset-recipe "diff-haven-changeset")
 (declare-function diff-haven-session--other-frame "diff-haven-session")
 
+(defvar-local mr-x/pr-recipe nil
+  "Recipe of the pull request the PR commands act on in this buffer, or nil.
+Set by a buffer that shows one pull request outside a review session, such
+as a review inbox page.  It comes before anything else the buffer shows.")
+
 (defun mr-x/pr--session-context ()
   "The PR context of the review session this pane or panel shows.
 Nil outside a review, and for a review of a git range, which has no PR."
   (when-let* ((session (or (bound-and-true-p diff-haven-pane--session)
                            (bound-and-true-p diff-haven-panel--session)))
               (recipe (diff-haven-changeset-recipe (diff-haven-session-changeset session))))
-    (pcase (plist-get recipe :kind)
-      ('forgejo
-       (list :backend 'forgejo :host (plist-get recipe :host)
-             :owner (plist-get recipe :owner) :name (plist-get recipe :repo)
-             :number (plist-get recipe :number)))
-      ('github
-       (let* ((default-directory (plist-get recipe :directory))
-              (repo (forge-get-repository :tracked?))
-              (pr (and repo (forge-get-pullreq repo (plist-get recipe :number)))))
-         (when (and repo pr)
-           (list :backend 'github :repository repo :pullreq pr
-                 :host (concat "https://" (oref repo githost))
-                 :owner (oref repo owner) :name (oref repo name)
-                 :number (plist-get recipe :number))))))))
+    (mr-x/pr--recipe-context recipe)))
+
+(defun mr-x/pr--recipe-context (recipe)
+  "The PR context of RECIPE, a forgejo or github review recipe, or nil.
+A GitHub recipe needs its clone tracked by Forge, with the PR in Forge's
+database."
+  (pcase (plist-get recipe :kind)
+    ('forgejo
+     (list :backend 'forgejo :host (plist-get recipe :host)
+           :owner (plist-get recipe :owner) :name (plist-get recipe :repo)
+           :number (plist-get recipe :number)))
+    ('github
+     (let* ((default-directory (plist-get recipe :directory))
+            (repo (forge-get-repository :tracked?))
+            (pr (and repo (forge-get-pullreq repo (plist-get recipe :number)))))
+       (when (and repo pr)
+         (list :backend 'github :repository repo :pullreq pr
+               :host (concat "https://" (oref repo githost))
+               :owner (oref repo owner) :name (oref repo name)
+               :number (plist-get recipe :number)))))))
 
 (defun mr-x/pr-context (&optional require-pr)
   "Resolve the current repository and, when available, pull request.
 REQUIRE-PR means to reject contexts without a specific PR.
-A review pane or panel answers with the PR its session reviews."
-  (let* ((session (mr-x/pr--session-context))
+A buffer with `mr-x/pr-recipe' answers with that PR, and a review pane
+or panel with the PR its session reviews."
+  (let* ((session (or (and mr-x/pr-recipe (mr-x/pr--recipe-context mr-x/pr-recipe))
+                      (mr-x/pr--session-context)))
          (fj (and (not session) (bound-and-true-p forgejo-repo--host)
                   (or (derived-mode-p 'forgejo-pull-list-mode 'forgejo-pull-view-mode)
                       (and (derived-mode-p 'diff-mode)
