@@ -723,11 +723,17 @@ Nothing happens for a review of a git range."
   (let* ((host (plist-get recipe :host))
          (owner (plist-get recipe :owner)) (repo (plist-get recipe :repo))
          (base (format "repos/%s/%s/pulls/%d" owner repo (plist-get recipe :number)))
+         (pr nil)
          (fail (lambda (err)
-                 (funcall callback (list :error (format "%s" (plist-get err :message))) nil))))
+                 (let ((message (plist-get err :message)))
+                   (funcall callback
+                            (list :error (if (stringp message) message (format "%S" message)))
+                            pr)))))
     (forgejo-api-get
      host base nil
-     (lambda (pr _headers)
+     (lambda (pr-alist _headers)
+       (setq pr pr-alist)
+       (funcall callback nil pr)
        (forgejo-api-get
         host (concat base "/reviews") nil
         (lambda (reviews _headers)
@@ -746,15 +752,18 @@ Nothing happens for a review of a git range."
   (let* ((repo (let ((default-directory (plist-get recipe :directory)))
                  (forge-get-repository :tracked?)))
          (number (plist-get recipe :number))
+         (pr nil)
          (fail (lambda (err &rest _)
                  (funcall callback
-                          (list :error (if (stringp err) err (format "%S" err))) nil))))
+                          (list :error (if (stringp err) err (format "%S" err))) pr))))
     (if (not repo)
         (funcall callback (list :error "no Forge repository for this clone") nil)
       (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d" number) nil
         :errorback fail
         :callback
-        (lambda (pr &rest _)
+        (lambda (pr-alist &rest _)
+          (setq pr pr-alist)
+          (funcall callback nil pr)
           (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d/reviews" number) nil
             :errorback fail
             :callback
@@ -774,24 +783,28 @@ Nothing happens for a review of a git range."
 
 (defun mr-x/pr-readiness-fetch-recipe (recipe callback)
   "Fetch merge readiness for the pull request RECIPE names; needs no session.
-Call CALLBACK with (READY PR): READY is the readiness plist, or (:error MESSAGE),
-and PR is the raw pull request alist (nil on error), whose `body' holds the
-author handoff.  A RECIPE of any other kind reports an error the same way."
+As soon as the pull request itself arrives, call (funcall CALLBACK nil PR):
+READY nil means still loading, PR is the raw alist (its `body' holds the author
+handoff).  Then call CALLBACK exactly once more with the final READY: the
+parsed readiness plist, or (:error MESSAGE).  PR is the alist whenever it was
+fetched (also when the reviews, status or check-runs request fails), and nil
+only when the pull request request itself failed or the kind is unsupported;
+in those cases there is no early call, just the one final call."
   (pcase (plist-get recipe :kind)
     ('forgejo (mr-x/pr-readiness--fetch-forgejo-recipe recipe callback))
     ('github (mr-x/pr-readiness--fetch-github-recipe recipe callback))
     (kind (funcall callback (list :error (format "no readiness for a %s review" kind)) nil))))
 
 (defun mr-x/pr-readiness--fetch-session (session recipe)
-  "Fetch readiness for SESSION from RECIPE, then store it and collect the handoff."
+  "Fetch readiness for SESSION from RECIPE.
+Collect the handoff when the pull request arrives, store readiness at the end."
   (puthash session 'loading mr-x/pr-readiness--table)
   (mr-x/pr-readiness-fetch-recipe
    recipe
    (lambda (ready pr)
-     (if (plist-get ready :error)
-         (mr-x/pr-readiness--fail session (plist-get ready :error))
-       (mr-x/pr-handoff--collect session pr)
-       (mr-x/pr-readiness--store session ready)))))
+     (cond ((null ready) (mr-x/pr-handoff--collect session pr))
+           ((plist-get ready :error) (mr-x/pr-readiness--fail session (plist-get ready :error)))
+           (t (mr-x/pr-readiness--store session ready))))))
 
 (defun mr-x/pr-readiness--fetch-forgejo (session recipe)
   "Fetch Forgejo readiness for SESSION from RECIPE."
