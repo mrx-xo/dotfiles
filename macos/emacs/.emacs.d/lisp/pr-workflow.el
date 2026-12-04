@@ -770,7 +770,7 @@ Nothing happens for a review of a git range."
                       (lambda (check-runs &rest _)
                         (funcall callback
                                  (mr-x/pr-readiness--parse-github pr reviews status check-runs)
-                                 pr))))))))))))))
+                                 pr)))))))))))))
 
 (defun mr-x/pr-readiness-fetch-recipe (recipe callback)
   "Fetch merge readiness for the pull request RECIPE names; needs no session.
