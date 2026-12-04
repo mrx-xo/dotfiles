@@ -383,41 +383,55 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
           session)
       (diff-haven-store-open changeset))))
 
-(defun mr-x/pr--review-forgejo (host owner repo number &optional after-refresh)
-  "Fetch Forgejo PR NUMBER of OWNER/REPO on HOST, then review it.
-Needs no PR buffer: this is the route from a PR list row or details.
-With AFTER-REFRESH, open fresh changeset content and call it with the new session."
+(defun mr-x/pr--forgejo-diff-request (host owner repo number fn)
+  "Call FN with the URL of the patch of Forgejo PR NUMBER of OWNER/REPO on HOST.
+Inside FN, `url-request-method' and `url-request-extra-headers' carry the
+request and HOST's token, so a `url-retrieve' there sends them; the token
+goes nowhere else.  Return FN's value."
   (let ((url-request-method "GET")
         (url-request-extra-headers
          `(("Authorization" . ,(encode-coding-string
                                 (concat "token " (forgejo-token host)) 'ascii)))))
-    ;; Same request and diff buffer as `forgejo-pull-view-diff', so the
-    ;; session sees exactly what the raw PR diff would have shown.
-    (url-retrieve
-     (format "%s/api/v1/repos/%s/%s/pulls/%d.diff" host owner repo number)
-     (lambda (status)
-       (let ((response (current-buffer)))
-         (unwind-protect
-             (condition-case err
-                 (if (and after-refresh diff-haven-session--current)
-                     (message "PR refresh skipped: another review is already open")
-                   (if-let ((failure (plist-get status :error)))
-                     (message "PR review: fetching %s/%s#%d failed: %S" owner repo number failure)
-                   (goto-char (point-min))
-                   (re-search-forward "\r?\n\r?\n" nil t)
-                   (let ((text (buffer-substring-no-properties (point) (point-max)))
-                         (name (format "*forgejo-diff: %s/%s#%d*" owner repo number)))
-                     ;; It also switches the selected window to the diff;
-                     ;; only the review frames should appear.
-                     (save-window-excursion
-                       (forgejo-view--show-diff-buffer name text host owner repo number))
-                     (let ((session (with-current-buffer name
-                                      (if after-refresh (mr-x/pr-review-session t)
-                                        (mr-x/pr-review-session)))))
-                       (when after-refresh (funcall after-refresh session))))))
-               (error (message "PR review: %s" (error-message-string err))))
-           (when (buffer-live-p response) (kill-buffer response)))))
-     nil t)))
+    (funcall fn (format "%s/api/v1/repos/%s/%s/pulls/%d.diff" host owner repo number))))
+
+(defun mr-x/pr--response-body ()
+  "The body of the HTTP response in the current buffer, after its headers."
+  (goto-char (point-min))
+  (re-search-forward "\r?\n\r?\n" nil t)
+  (buffer-substring-no-properties (point) (point-max)))
+
+(defun mr-x/pr--review-forgejo (host owner repo number &optional after-refresh)
+  "Fetch Forgejo PR NUMBER of OWNER/REPO on HOST, then review it.
+Needs no PR buffer: this is the route from a PR list row or details.
+With AFTER-REFRESH, open fresh changeset content and call it with the new session."
+  ;; Same request and diff buffer as `forgejo-pull-view-diff', so the
+  ;; session sees exactly what the raw PR diff would have shown.
+  (mr-x/pr--forgejo-diff-request
+   host owner repo number
+   (lambda (url)
+     (url-retrieve
+      url
+      (lambda (status)
+        (let ((response (current-buffer)))
+          (unwind-protect
+              (condition-case err
+                  (if (and after-refresh diff-haven-session--current)
+                      (message "PR refresh skipped: another review is already open")
+                    (if-let ((failure (plist-get status :error)))
+                        (message "PR review: fetching %s/%s#%d failed: %S" owner repo number failure)
+                      (let ((text (mr-x/pr--response-body))
+                            (name (format "*forgejo-diff: %s/%s#%d*" owner repo number)))
+                        ;; It also switches the selected window to the diff;
+                        ;; only the review frames should appear.
+                        (save-window-excursion
+                          (forgejo-view--show-diff-buffer name text host owner repo number))
+                        (let ((session (with-current-buffer name
+                                         (if after-refresh (mr-x/pr-review-session t)
+                                           (mr-x/pr-review-session)))))
+                          (when after-refresh (funcall after-refresh session))))))
+                (error (message "PR review: %s" (error-message-string err))))
+            (when (buffer-live-p response) (kill-buffer response)))))
+      nil t))))
 
 (defun mr-x/pr-review-open (url)
   "Start a review session for the Forgejo PR at URL, skipping the PR views.
@@ -453,23 +467,35 @@ while it does, the action tries again on its own."
       (select-frame-set-input-focus (or (diff-haven-session--other-frame session) (make-frame))))
     (mr-x/review-pr--attempt command pane session mr-x/review-pr-action-retries here)))
 
-(defun mr-x/review-pr--attempt (command pane session retries &optional here)
-  "Run COMMAND in PANE for SESSION; on a loading PR view, retry RETRIES times.
-HERE keeps the windows as they were once COMMAND returns."
-  (when (buffer-live-p pane)
+(defvar mr-x/pr-action-retry-delay 0.7
+  "Seconds a PR action waits before trying again while its PR view loads.")
+
+(defun mr-x/pr-run-retrying (buffer command retries &optional after here)
+  "Run COMMAND in BUFFER; while its Forgejo PR view loads, retry RETRIES times.
+A Forgejo PR view loads asynchronously and the PR commands signal \"PR
+details are loading\" until it has.  AFTER, when non-nil, is called with
+no arguments once COMMAND has run.  HERE keeps the windows as they were
+once COMMAND returns."
+  (when (buffer-live-p buffer)
     (condition-case err
         (progn
           (if here
-              (save-window-excursion (with-current-buffer pane (funcall command)))
-            (with-current-buffer pane (funcall command)))
-          ;; The action posts later from its compose buffer; `gr' refetches too.
-          (mr-x/pr-readiness-fetch session))
+              (save-window-excursion (with-current-buffer buffer (funcall command)))
+            (with-current-buffer buffer (funcall command)))
+          (when after (funcall after)))
       (user-error
        (let ((loading (string-match-p "\\`PR details are loading" (error-message-string err))))
          (cond ((and loading (> retries 0))
-                (run-at-time 0.7 nil #'mr-x/review-pr--attempt command pane session (1- retries) here))
+                (run-at-time mr-x/pr-action-retry-delay nil
+                             #'mr-x/pr-run-retrying buffer command (1- retries) after here))
                (loading (message "PR details did not load; try %s again" command))
                (t (signal (car err) (cdr err)))))))))
+
+(defun mr-x/review-pr--attempt (command pane session retries &optional here)
+  "Run COMMAND in PANE for SESSION; on a loading PR view, retry RETRIES times.
+HERE keeps the windows as they were once COMMAND returns."
+  ;; The action posts later from its compose buffer; `gr' refetches too.
+  (mr-x/pr-run-retrying pane command retries (lambda () (mr-x/pr-readiness-fetch session)) here))
 
 (defun mr-x/review-pr--draft-session ()
   "The review session of this pane or panel when it holds forge draft comments.

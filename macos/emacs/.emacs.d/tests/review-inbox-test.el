@@ -264,7 +264,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
 
 (ert-deftest review-inbox-actions-retry-while-the-pull-request-loads ()
   (let ((item (review-inbox-test--item 7))
-        (mr-x/review-inbox-retry-delay 0)
+        (mr-x/pr-action-retry-delay 0)
         (tries 0))
     (with-temp-buffer
       (cl-letf (((symbol-function 'mr-x/pr-approve)
@@ -276,6 +276,37 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
           (while (and (< tries 3) (< (float-time) deadline))
             (accept-process-output nil 0.01))))
       (should (= tries 3)))))
+
+(ert-deftest review-inbox-closed-paused-row-uses-its-record ()
+  ;; The package's orphan row for a paused review no longer listed: no
+  ;; :recipe or :body of its own, the recipe only in the saved record.
+  (let* ((mr-x/review-inbox--files-cache (make-hash-table :test #'equal))
+         (recipe (list :kind 'forgejo :host review-inbox-test--host :owner "owner" :repo "tools" :number 7))
+         (item (list :provider 'forgejo :key (diff-haven-changeset-key recipe) :project "tools"
+                     :title "Teach the tool to wait" :number 7 :state 'waiting
+                     :closed t :orphan t
+                     :paused (list :record (list :key (diff-haven-changeset-key recipe) :recipe recipe)
+                                   :place "1 of 2 files viewed")))
+         (asked nil))
+    (review-inbox-test--with-fetches review-inbox-test--ready review-inbox-test--files
+      (cl-letf* ((fetch (symbol-function 'mr-x/pr-readiness-fetch-recipe))
+                 ((symbol-function 'mr-x/pr-readiness-fetch-recipe)
+                  (lambda (r callback) (setq asked r) (funcall fetch r callback))))
+        (let* ((answers (review-inbox-test--details item))
+               (last (car (last answers))))
+          (should (equal asked recipe))
+          (should (= fetches 1))
+          (should (plist-get last :files))
+          (should (plist-get last :checks))
+          (should (equal (plist-get last :description) "Fresh body."))
+          (dolist (answer answers)
+            (should (equal (mapcar #'cadr (plist-get answer :actions)) '("browser"))))
+          (let ((opened nil))
+            (with-temp-buffer
+              (cl-letf (((symbol-function 'forgejo-utils-browse-pull)
+                         (lambda (&rest args) (setq opened args))))
+                (funcall (nth 2 (car (plist-get last :actions))))))
+            (should (equal opened (list review-inbox-test--host "owner" "tools" 7)))))))))
 
 ;;;; Opening
 
@@ -302,12 +333,15 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
 
 (defmacro review-inbox-test--with-github (&rest body)
   "Run BODY with a tracked GitHub repository in a temporary known project.
-`dir' is the project, `repo' and `pr' Forge objects, `other' an untracked project."
+`dir' is the project, `repo' and `pr' Forge objects, `other' an untracked project.
+`forge--pull' is stubbed: `pulls' holds (REPO . CALLBACK) of each pull started."
   (declare (indent 0))
   `(let* ((dir (file-name-as-directory (make-temp-file "inbox-github" t)))
           (other (file-name-as-directory (make-temp-file "inbox-plain" t)))
           (diff-haven-inbox-directories (list dir other))
           (mr-x/review-inbox--github-listed nil)
+          (mr-x/review-inbox--github-pulled nil)
+          (pulls nil)
           (repo (forge-github-repository :id "repo-id" :forge "github.com"
                                          :githost "github.com" :apihost "api.github.com"
                                          :owner "owner" :name "repo"))
@@ -322,7 +356,9 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                    ((symbol-function 'forge-get-pullreq)
                     (lambda (r number) (and (eq r repo) (= number 5) pr)))
                    ((symbol-function 'mr-x/review-inbox--github-open-pullreqs)
-                    (lambda (r) (and (eq r repo) (list pr)))))
+                    (lambda (r) (and (eq r repo) (list pr))))
+                   ((symbol-function 'forge--pull)
+                    (lambda (r &optional callback _since) (push (cons r callback) pulls))))
            ,@body)
        (delete-directory dir t)
        (delete-directory other t))))
@@ -361,6 +397,36 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
         (let ((err (should-error (funcall (plist-get (alist-get 'github diff-haven-providers) :open) item)
                                  :type 'user-error)))
           (should (string-match-p "owner/repo" (error-message-string err))))))))
+
+;; Kept: the pull runs in the background and answers again.
+(ert-deftest review-inbox-github-pulls-in-the-background-and-answers-again ()
+  (review-inbox-test--with-github
+    (let ((answers nil) (deadline (+ (float-time) 2)))
+      (mr-x/review-inbox-github-list (lambda (a) (push a answers)))
+      (while (and (null answers) (< (float-time) deadline))
+        (accept-process-output nil 0.01))
+      (should (= (length answers) 1))
+      (should (= (length pulls) 1))
+      (should (eq (car (car pulls)) repo))
+      ;; The pull finishes: a second answer, from the database.
+      (funcall (cdr (car pulls)) repo)
+      (should (= (length answers) 2))
+      (should (equal (plist-get (car (car answers)) :key)
+                     (plist-get (car (cadr answers)) :key)))
+      ;; Listing again within the interval answers but does not pull.
+      (should (equal (review-inbox-test--github-answer) (car answers)))
+      (should (= (length pulls) 1))
+      ;; Past the interval it pulls again; a pull that signals is only a message.
+      (let ((mr-x/review-inbox-github-refresh-interval 0)
+            (messages nil))
+        (cl-letf (((symbol-function 'forge--pull) (lambda (&rest _) (error "Offline")))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+          (should (review-inbox-test--github-answer))
+          (let ((deadline (+ (float-time) 1)))
+            (while (and (null messages) (< (float-time) deadline))
+              (accept-process-output nil 0.01))))
+        (should (seq-find (lambda (m) (string-match-p "pulling owner/repo failed" m)) messages))))))
 
 ;;;; Loading
 

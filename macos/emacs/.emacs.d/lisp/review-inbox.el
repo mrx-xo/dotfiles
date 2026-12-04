@@ -33,16 +33,19 @@
 (defvar mr-x/review-pr-action-retries)
 (declare-function forgejo-api-get "forgejo-api")
 (declare-function forgejo-api-get-all "forgejo-api")
-(declare-function forgejo-token "forgejo")
 (declare-function forgejo-utils-browse-pull "forgejo-utils")
 (declare-function forge-get-repository "forge-repo")
 (declare-function forge-github-repository-p "forge-github")
 (declare-function forge--list-topics "forge-topic")
 (declare-function forge--topics-spec "forge-topic")
 (declare-function forge--rest "forge-client")
+(declare-function forge--pull "forge-commands")
 (declare-function forge-browse-topic "forge-commands")
 (declare-function eieio-oref "eieio-core")
 (declare-function mr-x/pr-context "pr-workflow")
+(declare-function mr-x/pr-run-retrying "pr-workflow")
+(declare-function mr-x/pr--forgejo-diff-request "pr-workflow")
+(declare-function mr-x/pr--response-body "pr-workflow")
 (declare-function mr-x/pr--recipe-context "pr-workflow")
 (declare-function mr-x/pr--github-review-changeset "pr-workflow")
 (declare-function mr-x/pr-readiness-fetch-recipe "pr-workflow")
@@ -113,31 +116,21 @@ With a handoff block, the description is BODY without the hidden route."
 
 ;;;; Actions
 
-(defvar mr-x/review-inbox-retry-delay 0.7
-  "Seconds an inbox action waits before trying again while its PR view loads.")
-
-(defun mr-x/review-inbox--act (buffer recipe command retries)
-  "Run COMMAND in BUFFER on the pull request RECIPE names.
-While the PR view it opens is loading, try again RETRIES more times."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq-local mr-x/pr-recipe recipe)
-      (condition-case err
-          (funcall command)
-        (user-error
-         (let ((loading (string-prefix-p "PR details are loading" (error-message-string err))))
-           (cond ((and loading (> retries 0))
-                  (run-at-time mr-x/review-inbox-retry-delay nil
-                               #'mr-x/review-inbox--act buffer recipe command (1- retries)))
-                 (loading (message "PR details did not load; try %s again" command))
-                 (t (signal (car err) (cdr err))))))))))
+(defun mr-x/review-inbox--recipe (item)
+  "ITEM's recipe: its own, or that of the paused review it stands for.
+A paused review its provider no longer lists is an orphan row whose recipe
+is only in its saved record."
+  (or (plist-get item :recipe)
+      (plist-get (plist-get (plist-get item :paused) :record) :recipe)))
 
 (defun mr-x/review-inbox--command (item command)
-  "An interactive command running COMMAND on ITEM's pull request."
+  "An interactive command running COMMAND on ITEM's pull request.
+While the PR view it opens is loading, it tries again on its own."
   (lambda ()
     (interactive)
-    (mr-x/review-inbox--act (current-buffer) (plist-get item :recipe) command
-                            (or (bound-and-true-p mr-x/review-pr-action-retries) 8))))
+    (setq-local mr-x/pr-recipe (mr-x/review-inbox--recipe item))
+    (mr-x/pr-run-retrying (current-buffer) command
+                          (or (bound-and-true-p mr-x/review-pr-action-retries) 8))))
 
 (defun mr-x/review-inbox-browse ()
   "Open the pull request this buffer acts on in the browser."
@@ -151,14 +144,16 @@ While the PR view it opens is loading, try again RETRIES more times."
       ('github (forge-browse-topic (plist-get c :pullreq))))))
 
 (defun mr-x/review-inbox--actions (item)
-  "The page actions of ITEM's pull request, as (KEY LABEL COMMAND)."
+  "The page actions of ITEM's pull request, as (KEY LABEL COMMAND).
+A closed pull request, or one no longer listed, only opens in the browser."
   (mapcar (pcase-lambda (`(,key ,label ,command))
             (list key label (mr-x/review-inbox--command item command)))
-          '(("a" "approve" mr-x/pr-approve)
-            ("m" "merge" mr-x/pr-merge)
-            ("c" "comment" mr-x/pr-comment)
-            ("x" "request changes" mr-x/pr-request-changes)
-            ("o" "browser" mr-x/review-inbox-browse))))
+          (append (unless (or (plist-get item :closed) (plist-get item :orphan))
+                    '(("a" "approve" mr-x/pr-approve)
+                      ("m" "merge" mr-x/pr-merge)
+                      ("c" "comment" mr-x/pr-comment)
+                      ("x" "request changes" mr-x/pr-request-changes)))
+                  '(("o" "browser" mr-x/review-inbox-browse)))))
 
 ;;;; Details
 
@@ -167,7 +162,7 @@ While the PR view it opens is loading, try again RETRIES more times."
 
 (defun mr-x/review-inbox--fetch-files (item callback)
   "Fetch ITEM's file list; call CALLBACK with its entries, or nil on failure."
-  (let ((recipe (plist-get item :recipe))
+  (let ((recipe (mr-x/review-inbox--recipe item))
         (done (lambda (rows) (funcall callback (and rows (mapcar #'mr-x/review-inbox--file rows))))))
     (pcase (plist-get recipe :kind)
       ('forgejo
@@ -217,7 +212,7 @@ carries the whole plist so far.  A part that fails adds nothing."
                     (list :actions (mr-x/review-inbox--actions item))))
       (ignore-errors
         (mr-x/pr-readiness-fetch-recipe
-         (plist-get item :recipe)
+         (mr-x/review-inbox--recipe item)
          (lambda (ready pr)
            (cond ((null ready) (when pr (emit (mr-x/review-inbox--pr-details pr))))
                  ((plist-get ready :error) nil)
@@ -319,22 +314,15 @@ Its host must be in `forgejo-hosts' and have answered completely."
 (defun mr-x/review-inbox--forgejo-patch-files (host owner repo number)
   "The files of the patch of pull request NUMBER of OWNER/REPO on HOST.
 Fetched while the caller waits: opening a review needs them."
-  (unless (fboundp 'forgejo-token) (require 'forgejo))
-  (let* ((url-request-method "GET")
-         (url-request-extra-headers
-          `(("Authorization" . ,(encode-coding-string (concat "token " (forgejo-token host)) 'ascii))))
-         (buffer (url-retrieve-synchronously
-                  (format "%s/api/v1/repos/%s/%s/pulls/%d.diff" (mr-x/review-inbox--host host)
-                          owner repo number)
-                  t nil 30)))
+  (let ((buffer (mr-x/pr--forgejo-diff-request
+                 host owner repo number
+                 (lambda (url) (url-retrieve-synchronously url t nil 30)))))
     (unless buffer (user-error "Could not fetch the diff of %s/%s#%d" owner repo number))
     (unwind-protect
         (with-current-buffer buffer
           (unless (eql (bound-and-true-p url-http-response-status) 200)
             (user-error "Could not fetch the diff of %s/%s#%d" owner repo number))
-          (goto-char (point-min))
-          (re-search-forward "\r?\n\r?\n" nil t)
-          (let ((text (decode-coding-string (buffer-substring-no-properties (point) (point-max)) 'utf-8)))
+          (let ((text (decode-coding-string (mr-x/pr--response-body) 'utf-8)))
             (with-temp-buffer
               (insert text)
               (diff-haven-changeset-forgejo-patch-files))))
@@ -351,7 +339,7 @@ before reading files from it; without one, it reads them from the host."
 
 (defun mr-x/review-inbox-forgejo-open (item)
   "The changeset of ITEM, a Forgejo pull request.  Needs no local clone."
-  (let* ((recipe (plist-get item :recipe))
+  (let* ((recipe (mr-x/review-inbox--recipe item))
          (host (plist-get recipe :host)) (owner (plist-get recipe :owner))
          (repo (plist-get recipe :repo)) (number (plist-get recipe :number))
          (files (mr-x/review-inbox--forgejo-patch-files host owner repo number))
@@ -383,10 +371,17 @@ before reading files from it; without one, it reads them from the host."
           :recipe recipe
           :body (and (stringp body) body))))
 
-(defun mr-x/review-inbox--github-items ()
-  "The open pull requests of the tracked GitHub repositories among known projects.
-Records the repositories listed in `mr-x/review-inbox--github-listed'."
-  (let ((items nil) (listed nil))
+(defvar mr-x/review-inbox-github-refresh-interval 600
+  "Seconds between background pulls of one GitHub repository by the inbox.")
+
+(defvar mr-x/review-inbox--github-pulled nil
+  "Alist of ((OWNER . NAME) . TIME): when the inbox last started pulling each.")
+
+(defun mr-x/review-inbox--github-read ()
+  "The GitHub items in Forge's database, and the repositories read, as a cons.
+Reads the open pull requests of the tracked GitHub repositories among the
+known projects.  Records the repositories in `mr-x/review-inbox--github-listed'."
+  (let ((items nil) (listed nil) (repos nil))
     (dolist (dir (mr-x/review-inbox--directories))
       (when-let* ((repo (with-temp-buffer
                           (setq default-directory dir)
@@ -395,21 +390,48 @@ Records the repositories listed in `mr-x/review-inbox--github-listed'."
                   (id (cons (mr-x/review-inbox--slot repo 'owner) (mr-x/review-inbox--slot repo 'name)))
                   (_ (not (member id listed))))
         (push id listed)
+        (push repo repos)
         (dolist (pullreq (mr-x/review-inbox--github-open-pullreqs repo))
           (push (mr-x/review-inbox--github-item dir repo pullreq) items))))
     (setq mr-x/review-inbox--github-listed listed)
-    (nreverse items)))
+    (cons (nreverse items) (nreverse repos))))
+
+(defun mr-x/review-inbox--github-answer (callback)
+  "Call CALLBACK with the GitHub items in Forge's database.
+Return the repositories read."
+  (pcase-let ((`(,answer . ,repos)
+               (condition-case err
+                   (if (require 'forge nil t)
+                       (mr-x/review-inbox--github-read)
+                     (list (list :error "Forge is not installed")))
+                 (error (list (list :error (error-message-string err)))))))
+    (funcall callback answer)
+    repos))
+
+(defun mr-x/review-inbox--github-pull (repo callback)
+  "Pull REPO with Forge in the background, then answer CALLBACK again.
+At most once per `mr-x/review-inbox-github-refresh-interval' seconds per
+repository.  A failure is only a message."
+  (let* ((owner (mr-x/review-inbox--slot repo 'owner))
+         (name (mr-x/review-inbox--slot repo 'name))
+         (id (cons owner name))
+         (last (alist-get id mr-x/review-inbox--github-pulled nil nil #'equal)))
+    (unless (and last (< (- (float-time) last) mr-x/review-inbox-github-refresh-interval))
+      (setf (alist-get id mr-x/review-inbox--github-pulled nil nil #'equal) (float-time))
+      (condition-case err
+          ;; Forge calls this only when the pull succeeded.
+          (forge--pull repo (lambda (&rest _) (mr-x/review-inbox--github-answer callback)))
+        (error (message "Review inbox: pulling %s/%s failed: %s"
+                        owner name (error-message-string err)))))))
 
 (defun mr-x/review-inbox-github-list (callback)
-  "Call CALLBACK with the GitHub items, read from Forge's database after a timer."
+  "Call CALLBACK with the GitHub items, read from Forge's database after a timer.
+Then pull each listed repository in the background and answer again as
+each pull finishes."
   (run-at-time 0 nil
                (lambda ()
-                 (funcall callback
-                          (condition-case err
-                              (if (require 'forge nil t)
-                                  (mr-x/review-inbox--github-items)
-                                (list :error "Forge is not installed"))
-                            (error (list :error (error-message-string err))))))))
+                 (dolist (repo (mr-x/review-inbox--github-answer callback))
+                   (mr-x/review-inbox--github-pull repo callback)))))
 
 (defun mr-x/review-inbox--github-covers (recipe)
   "Non-nil when RECIPE is a GitHub pull request of a repository just listed.
@@ -421,7 +443,7 @@ That is, of a repository the latest GitHub answer listed from."
 
 (defun mr-x/review-inbox-github-open (item)
   "The changeset of ITEM, a GitHub pull request.  Needs its local clone."
-  (let* ((recipe (plist-get item :recipe))
+  (let* ((recipe (mr-x/review-inbox--recipe item))
          (context (or (mr-x/pr--recipe-context recipe)
                       (user-error "Forge does not know %s/%s#%d"
                                   (plist-get recipe :owner) (plist-get recipe :name)
