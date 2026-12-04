@@ -3142,7 +3142,54 @@ The page and its keys are covered by review-inbox-test.el."
     (should (commandp #'diff-haven-inbox))
     (should (eq (lookup-key leader-map (kbd "g r")) #'mr-x/review))
     (should (eq (lookup-key leader-map (kbd "g R")) #'mr-x/pr-list))
-    (should (eq (lookup-key leader-map (kbd "g w")) #'diff-haven-session-resume))))
+    (should (eq (lookup-key leader-map (kbd "g w")) #'diff-haven-session-resume))
+    ;; SPC i loads the package's own file, not the PR workflow.
+    (let ((definition (symbol-function 'diff-haven-inbox)))
+      (if (autoloadp definition)
+          (should (equal (cadr definition) "diff-haven-inbox"))
+        (should (string-match-p "/diff-haven-inbox\\.elc?\\'" (symbol-file 'diff-haven-inbox 'defun)))))))
+
+(defvar diff-haven-inbox-page-function)
+(defvar diff-haven-inbox-directories)
+(defvar diff-haven-providers)
+(declare-function mr-x/review-inbox-bootstrap "init")
+(declare-function mr-x/review-inbox-page "review-inbox")
+(declare-function mr-x/review-inbox-known-projects "review-inbox")
+(declare-function diff-haven-inbox-page-plain "diff-haven-inbox")
+
+;; Beside the leader-key case: that one checks what SPC i is bound to and
+;; where it loads from; this one what loading it sets up, with and without
+;; the forge libraries.
+(ert-deftest config-test-review-inbox-bootstrap ()
+  "Loading the inbox loads its forge providers, or says once why it cannot."
+  (should (fboundp 'mr-x/review-inbox-bootstrap))
+  ;; Loaded for real first, which runs the bootstrap once.
+  (require 'diff-haven-inbox)
+  (let ((require-function (symbol-function 'require)))
+    ;; Forge or forgejo missing: the inbox still loads, and one message says why.
+    (let ((said nil))
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &rest args)
+                   (if (eq feature 'pr-workflow)
+                       (signal 'file-missing '("Cannot open load file" "No such file or directory" "forge"))
+                     (apply require-function feature args))))
+                ((symbol-function 'message)
+                 (lambda (format &rest args) (push (apply #'format-message format args) said))))
+        (mr-x/review-inbox-bootstrap))
+      (should (= (length said) 1))
+      (should (string-match-p "unavailable" (car said)))
+      (should (string-match-p "forge" (car said))))
+    ;; With them: the providers, the page and the known projects are set.
+    (let ((diff-haven-inbox-page-function #'diff-haven-inbox-page-plain)
+          (diff-haven-inbox-directories nil))
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &rest args)
+                   (if (eq feature 'pr-workflow) feature (apply require-function feature args)))))
+        (mr-x/review-inbox-bootstrap))
+      (should (eq diff-haven-inbox-page-function #'mr-x/review-inbox-page))
+      (should (eq diff-haven-inbox-directories #'mr-x/review-inbox-known-projects))
+      (should (alist-get 'forgejo diff-haven-providers))
+      (should (alist-get 'github diff-haven-providers)))))
 
 (defconst config-test--viewer-languages
   '(("a.py" "import json\nx = data.get(1).row\n" "get" "row")
