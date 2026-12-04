@@ -512,6 +512,25 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should (equal (nth keys lines)
                    "RET review   a approve   m merge   c comment   x request changes   o browser   g refresh   q back"))))
 
+(ert-deftest review-inbox-inline-keeps-code-and-angle-brackets ()
+  ;; Handoffs are about code: generics, globs, dunder names and comparisons
+  ;; stay as written; only markup that pairs up, or a known tag, goes.
+  (pcase-dolist (`(,markdown . ,text)
+                 '(("Returns `Result<T, E>` now" . "Returns Result<T, E> now")
+                   ("Globs `*.el` and `*.org` match" . "Globs *.el and *.org match")
+                   ("keep `**kwargs` and `__init__` here" . "keep **kwargs and __init__ here")
+                   ("see <https://example.test/x>" . "see https://example.test/x")
+                   ("when n<limit and m>0" . "when n<limit and m>0")
+                   ("a lone * star, a snake_case_name and 2 * 3 * 4" . "a lone * star, a snake_case_name and 2 * 3 * 4")
+                   ("a **bold** and *soft* word, a [link](https://example.test/y)"
+                    . "a bold and soft word, a link")
+                   ("<details><summary>More</summary>" . "More")))
+    (should (equal (substring-no-properties (mr-x/review-inbox--inline markdown)) text)))
+  ;; A code span keeps its code face.
+  (let ((text (mr-x/review-inbox--inline "keep `**kwargs` here")))
+    (should (memq 'font-lock-variable-use-face
+                  (ensure-list (get-text-property (string-search "**" text) 'face text))))))
+
 (ert-deftest review-inbox-page-looks-right-at-every-stage ()
   (let ((item (review-inbox-test--pr-item)))
     ;; Before the provider answers.

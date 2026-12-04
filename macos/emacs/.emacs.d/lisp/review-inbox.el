@@ -479,21 +479,57 @@ For `diff-haven-inbox-directories', read each time the inbox asks."
     (add-face-text-property 0 (length text) face t text)
     text))
 
+(defconst mr-x/review-inbox--html-tags
+  '("details" "summary" "br" "p" "sub" "sup" "b" "i" "em" "strong" "code" "kbd" "div" "span")
+  "HTML tags removed from the page's text.  Any other <...> stays as written.")
+
+(defun mr-x/review-inbox--unwrap (text marker)
+  "TEXT with emphasis MARKER removed where it pairs up around non-space text.
+The opening marker must not follow, and the closing one not precede, a
+letter, digit or marker character, so snake_case and 2 * 3 * 4 stay."
+  (let* ((m (regexp-quote marker))
+         (char (substring marker 0 1))
+         (regexp (concat m "\\([^ \t" char "]\\|[^ \t" char "].*?[^ \t" char "]\\)" m))
+         (outside (lambda (pos)
+                    (or (< pos 0) (>= pos (length text))
+                        (not (string-match-p (concat "[[:alnum:]" (regexp-quote char) "]")
+                                             (string (aref text pos)))))))
+         (start 0) (out nil))
+    (while (string-match regexp text start)
+      (let ((from (match-beginning 0)) (to (match-end 0)) (inner (match-string 1 text)))
+        (if (and (funcall outside (1- from)) (funcall outside to))
+            (progn (push (substring text start from) out)
+                   (push inner out)
+                   (setq start to))
+          (push (substring text start (1+ from)) out)
+          (setq start (1+ from)))))
+    (push (substring text start) out)
+    (apply #'concat (nreverse out))))
+
+(defun mr-x/review-inbox--prose (text)
+  "TEXT, markdown outside any code span, as plain text.
+Known HTML tags and comments go, an autolink shows its URL, a link its
+text, and emphasis markers that pair up are removed."
+  (let* ((case-fold-search t)
+         (s (replace-regexp-in-string "<!--.*?-->" "" text))
+         (s (replace-regexp-in-string "<\\(\\(?:https?\\|mailto\\):[^ \t<>]+\\)>" "\\1" s))
+         (s (replace-regexp-in-string
+             (concat "</?" (regexp-opt mr-x/review-inbox--html-tags) "\\(?:[ \t][^>]*\\)?/?>") "" s))
+         (s (replace-regexp-in-string "!?\\[\\([^]]*\\)\\](\\([^) \t]*\\))" "\\1" s)))
+    (dolist (marker '("**" "__" "*" "_") s)
+      (setq s (mr-x/review-inbox--unwrap s marker)))))
+
 (defun mr-x/review-inbox--inline (line)
   "LINE of markdown as text: no emphasis markers, links as their text.
-Code spans keep their text, colored."
-  (let* ((s (replace-regexp-in-string "</?[A-Za-z][^>]*>" "" line))
-         (s (replace-regexp-in-string "!?\\[\\([^]]*\\)\\](\\([^)]*\\))" "\\1" s))
-         (s (replace-regexp-in-string "\\*\\*\\(.+?\\)\\*\\*" "\\1" s))
-         (s (replace-regexp-in-string "__\\(.+?\\)__" "\\1" s))
-         (s (replace-regexp-in-string "\\(^\\|[^*[:alnum:]]\\)\\*\\([^* ][^*]*?\\)\\*" "\\1\\2" s))
-         (start 0) (out nil))
-    (while (string-match "`+\\([^`]+?\\)`+" s start)
-      (push (substring s start (match-beginning 0)) out)
-      (push (mr-x/review-inbox--face (match-string 1 s) 'font-lock-variable-use-face) out)
+A code span keeps its text exactly, colored, without its backticks; the
+markup rules apply only between code spans."
+  (let ((start 0) (out nil))
+    (while (string-match "\\(`+\\)\\(.+?\\)\\1" line start)
+      (push (mr-x/review-inbox--prose (substring line start (match-beginning 0))) out)
+      (push (mr-x/review-inbox--face (match-string 2 line) 'font-lock-variable-use-face) out)
       (setq start (match-end 0)))
-    (push (substring s start) out)
-    (replace-regexp-in-string "`" "" (apply #'concat (nreverse out)))))
+    (push (mr-x/review-inbox--prose (substring line start)) out)
+    (apply #'concat (nreverse out))))
 
 (defun mr-x/review-inbox--marker (text evidence)
   "The marker of the list item TEXT and TEXT without what the marker says.
