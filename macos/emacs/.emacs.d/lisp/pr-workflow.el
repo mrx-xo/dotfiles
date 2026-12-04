@@ -718,17 +718,16 @@ Nothing happens for a review of a git range."
     (when (eq session diff-haven-session--current)
       (diff-haven-panel--show-bar session))))
 
-(defun mr-x/pr-readiness--fetch-forgejo (session recipe)
-  "Fetch Forgejo readiness for SESSION from RECIPE."
+(defun mr-x/pr-readiness--fetch-forgejo-recipe (recipe callback)
+  "Fetch Forgejo readiness for RECIPE and call CALLBACK with it."
   (let* ((host (plist-get recipe :host))
          (owner (plist-get recipe :owner)) (repo (plist-get recipe :repo))
          (base (format "repos/%s/%s/pulls/%d" owner repo (plist-get recipe :number)))
-         (fail (lambda (err) (mr-x/pr-readiness--fail session (plist-get err :message)))))
-    (puthash session 'loading mr-x/pr-readiness--table)
+         (fail (lambda (err)
+                 (funcall callback (list :error (format "%s" (plist-get err :message))) nil))))
     (forgejo-api-get
      host base nil
      (lambda (pr _headers)
-       (mr-x/pr-handoff--collect session pr)
        (forgejo-api-get
         host (concat base "/reviews") nil
         (lambda (reviews _headers)
@@ -737,27 +736,25 @@ Nothing happens for a review of a git range."
                         (alist-get 'sha (alist-get 'head pr)))
            nil
            (lambda (status _headers)
-             (mr-x/pr-readiness--store session (mr-x/pr-readiness--parse-forgejo pr reviews status)))
+             (funcall callback (mr-x/pr-readiness--parse-forgejo pr reviews status) pr))
            :error-callback fail))
         :error-callback fail))
      :error-callback fail)))
 
-(defun mr-x/pr-readiness--fetch-github (session recipe)
-  "Fetch GitHub readiness for SESSION from RECIPE, through Forge."
-  (let* ((context (with-temp-buffer
-                    (setq-local diff-haven-pane--session session)
-                    (mr-x/pr--session-context)))
-         (repo (plist-get context :repository))
+(defun mr-x/pr-readiness--fetch-github-recipe (recipe callback)
+  "Fetch GitHub readiness for RECIPE, through Forge, and call CALLBACK with it."
+  (let* ((repo (let ((default-directory (plist-get recipe :directory)))
+                 (forge-get-repository :tracked?)))
          (number (plist-get recipe :number))
-         (fail (lambda (err &rest _) (mr-x/pr-readiness--fail session err))))
+         (fail (lambda (err &rest _)
+                 (funcall callback
+                          (list :error (if (stringp err) err (format "%S" err))) nil))))
     (if (not repo)
-        (mr-x/pr-readiness--fail session "no Forge repository for this clone")
-      (puthash session 'loading mr-x/pr-readiness--table)
+        (funcall callback (list :error "no Forge repository for this clone") nil)
       (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d" number) nil
         :errorback fail
         :callback
         (lambda (pr &rest _)
-          (mr-x/pr-handoff--collect session pr)
           (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d/reviews" number) nil
             :errorback fail
             :callback
@@ -771,9 +768,38 @@ Nothing happens for a review of a git range."
                       :errorback fail
                       :callback
                       (lambda (check-runs &rest _)
-                        (mr-x/pr-readiness--store
-                         session
-                         (mr-x/pr-readiness--parse-github pr reviews status check-runs))))))))))))))
+                        (funcall callback
+                                 (mr-x/pr-readiness--parse-github pr reviews status check-runs)
+                                 pr))))))))))))))
+
+(defun mr-x/pr-readiness-fetch-recipe (recipe callback)
+  "Fetch merge readiness for the pull request RECIPE names; needs no session.
+Call CALLBACK with (READY PR): READY is the readiness plist, or (:error MESSAGE),
+and PR is the raw pull request alist (nil on error), whose `body' holds the
+author handoff.  A RECIPE of any other kind reports an error the same way."
+  (pcase (plist-get recipe :kind)
+    ('forgejo (mr-x/pr-readiness--fetch-forgejo-recipe recipe callback))
+    ('github (mr-x/pr-readiness--fetch-github-recipe recipe callback))
+    (kind (funcall callback (list :error (format "no readiness for a %s review" kind)) nil))))
+
+(defun mr-x/pr-readiness--fetch-session (session recipe)
+  "Fetch readiness for SESSION from RECIPE, then store it and collect the handoff."
+  (puthash session 'loading mr-x/pr-readiness--table)
+  (mr-x/pr-readiness-fetch-recipe
+   recipe
+   (lambda (ready pr)
+     (if (plist-get ready :error)
+         (mr-x/pr-readiness--fail session (plist-get ready :error))
+       (mr-x/pr-handoff--collect session pr)
+       (mr-x/pr-readiness--store session ready)))))
+
+(defun mr-x/pr-readiness--fetch-forgejo (session recipe)
+  "Fetch Forgejo readiness for SESSION from RECIPE."
+  (mr-x/pr-readiness--fetch-session session recipe))
+
+(defun mr-x/pr-readiness--fetch-github (session recipe)
+  "Fetch GitHub readiness for SESSION from RECIPE, through Forge."
+  (mr-x/pr-readiness--fetch-session session recipe))
 
 (defun mr-x/pr-readiness--on-display (session)
   "Fetch readiness the first time SESSION's panes show."

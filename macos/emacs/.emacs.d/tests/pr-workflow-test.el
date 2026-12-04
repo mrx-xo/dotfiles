@@ -607,6 +607,43 @@
                   :null '((state . "") (statuses . :null)))
                  '(:state merged :mergeable t :checks nil :approvals 0 :changes-requested nil))))
 
+(ert-deftest pr-readiness-fetch-recipe-needs-no-session ()
+  (let* ((recipe '(:kind forgejo :host "example.test" :owner "owner" :repo "repo" :number 7))
+         (pr '((state . "open") (merged . :json-false) (mergeable . t) (body . "handoff")
+               (head . ((sha . "abc")))))
+         (reviews '(((user . ((login . "ann"))) (state . "APPROVED"))))
+         (status '((state . "success") (statuses . (((state . "success"))))))
+         (paths nil) (got nil))
+    ;; Answers the three requests from literals; no session exists anywhere.
+    (cl-letf (((symbol-function 'forgejo-api-get)
+               (lambda (host path _query callback &rest _)
+                 (push (cons host path) paths)
+                 (funcall callback
+                          (cond ((string-suffix-p "/reviews" path) reviews)
+                                ((string-suffix-p "/status" path) status)
+                                (t pr))
+                          nil))))
+      (mr-x/pr-readiness-fetch-recipe recipe (lambda (ready raw) (setq got (list ready raw)))))
+    (should (equal (nreverse paths)
+                   '(("example.test" . "repos/owner/repo/pulls/7")
+                     ("example.test" . "repos/owner/repo/pulls/7/reviews")
+                     ("example.test" . "repos/owner/repo/commits/abc/status"))))
+    (should (equal got (list (mr-x/pr-readiness--parse-forgejo pr reviews status) pr))))
+  ;; A failed request gives (:error MESSAGE) and no pull request.
+  (let ((got 'unset))
+    (cl-letf (((symbol-function 'forgejo-api-get)
+               (lambda (_host _path _query _callback &rest args)
+                 (funcall (plist-get args :error-callback) '(:message "boom")))))
+      (mr-x/pr-readiness-fetch-recipe '(:kind forgejo :host "example.test" :owner "owner"
+                                        :repo "repo" :number 7)
+                                      (lambda (ready raw) (setq got (list ready raw)))))
+    (should (equal got '((:error "boom") nil))))
+  ;; An unsupported kind reports through the callback instead of signalling.
+  (let ((got 'unset))
+    (mr-x/pr-readiness-fetch-recipe '(:kind git-range) (lambda (ready raw) (setq got (list ready raw))))
+    (should (eq (caar got) :error))
+    (should (null (cadr got)))))
+
 (ert-deftest pr-readiness-parses-github ()
   (let ((ready (mr-x/pr-readiness--parse-github
                 '((state . "open") (merged . :json-false) (draft . :json-false) (mergeable . t)
