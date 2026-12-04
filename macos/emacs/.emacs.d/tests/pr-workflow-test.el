@@ -280,6 +280,16 @@
         (when (get-buffer "*forgejo-diff: team/project#7*")
           (kill-buffer "*forgejo-diff: team/project#7*"))))))
 
+;; The review-open case above passes a host without a slash; a host from
+;; `forgejo-hosts' may end in one.
+(ert-deftest pr-workflow-forgejo-diff-request-trims-the-host ()
+  (dolist (host '("https://forge.example" "https://forge.example/"))
+    (let (token-host)
+      (cl-letf (((symbol-function 'forgejo-token) (lambda (h) (setq token-host h) "tok")))
+        (should (equal (mr-x/pr--forgejo-diff-request host "team" "project" 7 #'identity)
+                       "https://forge.example/api/v1/repos/team/project/pulls/7.diff"))
+        (should (equal token-host "https://forge.example"))))))
+
 (ert-deftest pr-workflow-review-open-rejects-non-pr-url ()
   (should-error (mr-x/pr-review-open "https://forge.example/team/project") :type 'user-error))
 

@@ -4,8 +4,9 @@
 ;; Two providers for Diff Haven's review inbox, registered at load:
 ;;
 ;; - `forgejo': the open pull requests of every repository of each host in
-;;   `forgejo-hosts', one search request per host, through the forgejo
-;;   package's own API function and credentials.
+;;   `forgejo-hosts', one paged search per host, through the forgejo
+;;   package's own API function and credentials; each host's rows appear
+;;   as they arrive.
 ;; - `github': the open pull requests of the GitHub repositories Forge
 ;;   tracks among `diff-haven-inbox-directories', read from Forge's database.
 ;;
@@ -33,8 +34,8 @@
 (defvar forgejo-hosts)
 (defvar mr-x/pr-recipe)
 (defvar mr-x/review-pr-action-retries)
-(declare-function forgejo-api-get "forgejo-api")
 (declare-function forgejo-api-get-all "forgejo-api")
+(declare-function forgejo-api-get-paged "forgejo-api")
 (declare-function forgejo-utils-browse-pull "forgejo-utils")
 (declare-function forge-get-repository "forge-repo")
 (declare-function forge-github-repository-p "forge-github")
@@ -303,49 +304,70 @@ Nil while that search is still paging.")
           :body (and (stringp (alist-get 'body row)) (alist-get 'body row))
           :discussion-count (mr-x/review-inbox--number (alist-get 'comments row)))))
 
-(defun mr-x/review-inbox--complete-p (rows headers)
-  "Non-nil when ROWS, with HEADERS, are every open pull request of the host."
+(defun mr-x/review-inbox--complete-p (rows last-page headers)
+  "Non-nil when ROWS, every page so far, are every open pull request of the host.
+LAST-PAGE is how many rows the last page had; HEADERS are its headers,
+from a search that ended without error.  With a total count, ROWS must
+reach it; without one, the last page must be short of the limit."
   (let ((total (plist-get headers :total-count)))
-    (and (< (length rows) mr-x/review-inbox-forgejo-limit)
-         (or (not (numberp total)) (<= total (length rows))))))
+    (and (not (plist-get headers :partial))
+         (if (numberp total)
+             (>= (length rows) total)
+           (< last-page mr-x/review-inbox-forgejo-limit)))))
 
 (defun mr-x/review-inbox-forgejo-list (callback)
-  "Call CALLBACK once with the open pull requests of every Forgejo host.
-A host whose request fails gives one item carrying :error instead."
-  (unless (fboundp 'forgejo-api-get) (require 'forgejo-api nil t))
+  "Call CALLBACK with the open pull requests of every Forgejo host, as they arrive.
+Each host's search is paged with `forgejo-api-get-paged'.  After every
+page, and when each host's search ends, CALLBACK gets every item so far,
+of all hosts, so a slow or failing host never hides another's rows.  A
+host whose search fails gives one item carrying :error, beside the rows
+of the pages it did list.  A host covers its pull requests, see
+`mr-x/review-inbox--forgejo-covers', only once all its pages arrived
+without error."
+  (unless (fboundp 'forgejo-api-get-paged) (require 'forgejo-api nil t))
   (let* ((hosts (mr-x/review-inbox--forgejo-hosts))
-         (answers (make-vector (length hosts) nil))
-         (left (length hosts)))
+         (answers (make-vector (length hosts) nil)))
     (if (null hosts)
         (funcall callback nil)
       (cl-loop
        for host in hosts
        for i from 0
-       do (let ((i i) (host host) (answered nil))
-            (cl-flet ((done (items complete)
-                        (unless answered
-                          (setq answered t)
+       do (let ((i i) (host host) (rows nil) (last-page 0) (ended nil))
+            (cl-labels ((complete (value)
                           (setf (alist-get (mr-x/review-inbox--host host)
                                            mr-x/review-inbox--forgejo-complete nil nil #'equal)
-                                complete)
-                          (aset answers i items)
-                          (when (zerop (cl-decf left))
-                            (funcall callback (apply #'append (append answers nil))))))
-                      (failed (text)
-                        (list (list :provider 'forgejo :error (format "%s: %s" host text)))))
+                                value))
+                        (publish (&optional failure)
+                          (aset answers i
+                                (append (mapcar (lambda (row) (mr-x/review-inbox--forgejo-item host row)) rows)
+                                        (and failure
+                                             (list (list :provider 'forgejo
+                                                         :error (format "%s: %s" host failure))))))
+                          (funcall callback (apply #'append (append answers nil))))
+                        (page (data _headers _number)
+                          (unless ended
+                            (setq rows (append rows data) last-page (length data))
+                            (publish)))
+                        (done (_all headers)
+                          (unless ended
+                            (setq ended t)
+                            (let* ((error-info (plist-get headers :error))
+                                   (text (and (plist-get headers :partial)
+                                              (or (and (stringp (plist-get error-info :message))
+                                                       (plist-get error-info :message))
+                                                  (format "%S" error-info)))))
+                              (complete (and (not text) (mr-x/review-inbox--complete-p rows last-page headers)))
+                              (publish (and text (if rows (format "listing stopped after %d: %s"
+                                                                  (length rows) text)
+                                                   text)))))))
+              (complete nil)
               (condition-case err
-                  (forgejo-api-get
+                  (forgejo-api-get-paged
                    host "repos/issues/search"
                    `(("type" . "pulls") ("state" . "open")
                      ("limit" . ,(number-to-string mr-x/review-inbox-forgejo-limit)))
-                   (lambda (rows headers)
-                     (done (mapcar (lambda (row) (mr-x/review-inbox--forgejo-item host row)) rows)
-                           (mr-x/review-inbox--complete-p rows headers)))
-                   :error-callback
-                   (lambda (error)
-                     (let ((text (plist-get error :message)))
-                       (done (failed (if (stringp text) text (format "%S" error))) nil))))
-                (error (done (failed (error-message-string err)) nil)))))))))
+                   #'page #'done)
+                (error (done nil (list :partial t :error (list :message (error-message-string err))))))))))))
 
 (defun mr-x/review-inbox--forgejo-covers (recipe)
   "Non-nil when the latest Forgejo answer would have listed RECIPE if open.
@@ -397,6 +419,11 @@ before reading files from it; without one, it reads them from the host."
 (defvar mr-x/review-inbox--github-listed nil
   "(OWNER . NAME) of the repositories the latest GitHub answer listed.")
 
+(defvar mr-x/review-inbox--github-fresh nil
+  "(OWNER . NAME) of the repositories a background pull completed for.
+Only these, in this Emacs session, can show a paused review closed:
+Forge's database alone may simply be out of date.")
+
 (defun mr-x/review-inbox--github-open-pullreqs (repo)
   "The open pull requests of the Forge repository REPO, from Forge's database."
   (forge--list-topics (forge--topics-spec :type 'pullreq :active nil :state 'open :limit nil) repo))
@@ -425,8 +452,10 @@ before reading files from it; without one, it reads them from the host."
 
 (defun mr-x/review-inbox--github-read ()
   "The GitHub items in Forge's database, and the repositories read, as a cons.
-Reads the open pull requests of the tracked GitHub repositories among the
-known projects.  Records the repositories in `mr-x/review-inbox--github-listed'."
+The repositories are (REPO . DIRECTORY), DIRECTORY the known project
+whose clone it is.  Reads the open pull requests of the tracked GitHub
+repositories among the known projects.  Records the repositories in
+`mr-x/review-inbox--github-listed'."
   (let ((items nil) (listed nil) (repos nil))
     (dolist (dir (mr-x/review-inbox--directories))
       (when-let* ((repo (with-temp-buffer
@@ -436,7 +465,7 @@ known projects.  Records the repositories in `mr-x/review-inbox--github-listed'.
                   (id (cons (mr-x/review-inbox--slot repo 'owner) (mr-x/review-inbox--slot repo 'name)))
                   (_ (not (member id listed))))
         (push id listed)
-        (push repo repos)
+        (push (cons repo dir) repos)
         (dolist (pullreq (mr-x/review-inbox--github-open-pullreqs repo))
           (push (mr-x/review-inbox--github-item dir repo pullreq) items))))
     (setq mr-x/review-inbox--github-listed listed)
@@ -444,7 +473,7 @@ known projects.  Records the repositories in `mr-x/review-inbox--github-listed'.
 
 (defun mr-x/review-inbox--github-answer (callback)
   "Call CALLBACK with the GitHub items in Forge's database.
-Return the repositories read."
+Return the repositories read, as (REPO . DIRECTORY)."
   (pcase-let ((`(,answer . ,repos)
                (condition-case err
                    (if (require 'forge nil t)
@@ -454,10 +483,16 @@ Return the repositories read."
     (funcall callback answer)
     repos))
 
-(defun mr-x/review-inbox--github-pull (repo callback)
+(defun mr-x/review-inbox--github-pull (repo directory callback)
   "Pull REPO with Forge in the background, then answer CALLBACK again.
-At most once per `mr-x/review-inbox-github-refresh-interval' seconds per
-repository.  A failure is only a message."
+The pull runs with DIRECTORY, REPO's clone, as `default-directory'.  At
+most once per `mr-x/review-inbox-github-refresh-interval' seconds per
+repository.  A completed pull marks REPO fresh, see
+`mr-x/review-inbox--github-fresh'; a failure is only a message.
+
+Forge asks whether to update the remote when the repository moved on
+GitHub, and offers no way to pull without that question; it is left to
+Forge."
   (let* ((owner (mr-x/review-inbox--slot repo 'owner))
          (name (mr-x/review-inbox--slot repo 'name))
          (id (cons owner name))
@@ -465,8 +500,11 @@ repository.  A failure is only a message."
     (unless (and last (< (- (float-time) last) mr-x/review-inbox-github-refresh-interval))
       (setf (alist-get id mr-x/review-inbox--github-pulled nil nil #'equal) (float-time))
       (condition-case err
-          ;; Forge calls this only when the pull succeeded.
-          (forge--pull repo (lambda (&rest _) (mr-x/review-inbox--github-answer callback)))
+          (let ((default-directory (file-name-as-directory directory)))
+            ;; Forge calls this only when the pull succeeded.
+            (forge--pull repo (lambda (&rest _)
+                                (cl-pushnew id mr-x/review-inbox--github-fresh :test #'equal)
+                                (mr-x/review-inbox--github-answer callback))))
         (error (message "Review inbox: pulling %s/%s failed: %s"
                         owner name (error-message-string err)))))))
 
@@ -476,16 +514,19 @@ Then pull each listed repository in the background and answer again as
 each pull finishes."
   (run-at-time 0 nil
                (lambda ()
-                 (dolist (repo (mr-x/review-inbox--github-answer callback))
-                   (mr-x/review-inbox--github-pull repo callback)))))
+                 (pcase-dolist (`(,repo . ,directory) (mr-x/review-inbox--github-answer callback))
+                   (mr-x/review-inbox--github-pull repo directory callback)))))
 
 (defun mr-x/review-inbox--github-covers (recipe)
   "Non-nil when RECIPE is a GitHub pull request of a repository just listed.
-That is, of a repository the latest GitHub answer listed from."
-  (and (eq (plist-get recipe :kind) 'github)
-       (member (cons (plist-get recipe :owner) (plist-get recipe :name))
-               mr-x/review-inbox--github-listed)
-       t))
+That is, of a repository the latest GitHub answer listed from, whose
+background pull completed in this session: an answer from Forge's
+database alone never shows a review closed."
+  (let ((id (cons (plist-get recipe :owner) (plist-get recipe :name))))
+    (and (eq (plist-get recipe :kind) 'github)
+         (member id mr-x/review-inbox--github-listed)
+         (member id mr-x/review-inbox--github-fresh)
+         t)))
 
 (defun mr-x/review-inbox-github-open (item)
   "The changeset of ITEM, a GitHub pull request.  Needs its local clone."

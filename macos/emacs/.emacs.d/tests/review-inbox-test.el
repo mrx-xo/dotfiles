@@ -35,16 +35,50 @@
          (mr-x/review-inbox--forgejo-complete nil))
      ,@body))
 
-(defun review-inbox-test--search-stub (answers &optional record)
-  "A `forgejo-api-get' answering the search per host from ANSWERS.
-ANSWERS maps a host to (ROWS . HEADERS), or to (:error MESSAGE).
-RECORD, when given, is called with (HOST ENDPOINT PARAMS) of each call."
+(defvar review-inbox-test--held nil
+  "Search calls kept by `review-inbox-test--search-stub'.
+Each is (HOST PAGE CALLBACK ERRORBACK).")
+
+(defun review-inbox-test--search-stub (pages &optional record)
+  "A `forgejo-api-get' answering the search by host and page from PAGES.
+PAGES maps a host to its pages, in order; a page is (ROWS . HEADERS),
+\(:error MESSAGE), or `later', which keeps the call in
+`review-inbox-test--held' to be answered by `review-inbox-test--release'.
+RECORD, when given, is called with (HOST ENDPOINT PARAMS) of each call.
+The real `forgejo-api-get-paged' drives it, page by page."
   (lambda (host endpoint params callback &rest args)
     (when record (funcall record (list host endpoint params)))
-    (let ((answer (cdr (assoc host answers))))
-      (if (eq (car answer) :error)
-          (funcall (plist-get args :error-callback) (list :message (cadr answer)))
-        (funcall callback (car answer) (cdr answer))))))
+    (let* ((number (string-to-number (or (cdr (assoc "page" params)) "1")))
+           (answer (nth (1- number) (cdr (assoc host pages)))))
+      (cond ((eq answer 'later)
+             (setq review-inbox-test--held
+                   (append review-inbox-test--held
+                           (list (list host number callback (plist-get args :error-callback))))))
+            ((eq (car answer) :error)
+             (funcall (plist-get args :error-callback) (list :message (cadr answer))))
+            (t (funcall callback (car answer) (cdr answer)))))))
+
+(defun review-inbox-test--release (host page answer)
+  "Answer the held search call of HOST's PAGE with ANSWER, as in the stub."
+  (let ((call (seq-find (lambda (c) (and (equal (car c) host) (= (nth 1 c) page))) review-inbox-test--held)))
+    (setq review-inbox-test--held (delq call review-inbox-test--held))
+    (if (eq (car answer) :error)
+        (funcall (nth 3 call) (list :message (cadr answer)))
+      (funcall (nth 2 call) (car answer) (cdr answer)))))
+
+(defun review-inbox-test--numbered (from to)
+  "Search rows for pull requests FROM to TO of owner/repo, made from the fixture."
+  (let ((row (car (review-inbox-test--rows))))
+    (cl-loop for n from from to to
+             collect (cons (cons 'number n) (assq-delete-all 'number (copy-sequence row))))))
+
+(defun review-inbox-test--numbers (answer)
+  "The numbers of the pull request items in ANSWER, without error items."
+  (mapcar (lambda (i) (plist-get i :number)) (seq-remove (lambda (i) (plist-get i :error)) answer)))
+
+(defun review-inbox-test--recipe (host)
+  "A Forgejo recipe on HOST."
+  (list :kind 'forgejo :host host :owner "owner" :repo "repo" :number 99))
 
 ;;;; Forgejo items
 
@@ -65,23 +99,43 @@ RECORD, when given, is called with (HOST ENDPOINT PARAMS) of each call."
       (should (equal (plist-get item :updated)
                      (parse-iso8601-time-string (alist-get 'updated_at row)))))))
 
-(ert-deftest review-inbox-forgejo-list-asks-each-host-once-and-keeps-a-failure-to-its-host ()
+(ert-deftest review-inbox-forgejo-list-publishes-each-host-as-it-arrives ()
+  ;; A slow host never hides a fast one: the first answer already has the
+  ;; fast host's rows; the slow host's come in a later answer.
   (review-inbox-test--with-hosts (list review-inbox-test--host review-inbox-test--other)
-    (let* ((calls nil) (answers nil)
+    (let* ((calls nil) (answers nil) (review-inbox-test--held nil)
            (rows (review-inbox-test--rows)))
       (cl-letf (((symbol-function 'forgejo-api-get)
                  (review-inbox-test--search-stub
-                  `((,review-inbox-test--host . (,rows :total-count 2))
-                    (,review-inbox-test--other . (:error "HTTP 500 Internal Server Error")))
+                  `((,review-inbox-test--host later)
+                    (,review-inbox-test--other (,(review-inbox-test--numbered 31 32) :total-count 2)))
                   (lambda (call) (push call calls)))))
-        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers))))
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers)))
+        (should answers)
+        (should (equal (review-inbox-test--numbers (car answers)) '(31 32)))
+        (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))
+        (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--other)))
+        (review-inbox-test--release review-inbox-test--host 1 (cons rows '(:total-count 2)))
+        (should (equal (sort (review-inbox-test--numbers (car answers)) #'<)
+                       (sort (append (mapcar (lambda (r) (alist-get 'number r)) rows) '(31 32)) #'<)))
+        (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host))))
       (should (= (length calls) 2))
       (dolist (call calls)
         (should (equal (nth 1 call) "repos/issues/search"))
         (should (equal (cdr (assoc "type" (nth 2 call))) "pulls"))
         (should (equal (cdr (assoc "state" (nth 2 call))) "open"))
-        (should (equal (cdr (assoc "limit" (nth 2 call))) "50")))
-      (should (= (length answers) 1))
+        (should (equal (cdr (assoc "limit" (nth 2 call))) "50"))
+        (should (equal (cdr (assoc "page" (nth 2 call))) "1"))))))
+
+(ert-deftest review-inbox-forgejo-list-keeps-a-failure-to-its-host ()
+  (review-inbox-test--with-hosts (list review-inbox-test--host review-inbox-test--other)
+    (let* ((answers nil)
+           (rows (review-inbox-test--rows)))
+      (cl-letf (((symbol-function 'forgejo-api-get)
+                 (review-inbox-test--search-stub
+                  `((,review-inbox-test--host (,rows :total-count 2))
+                    (,review-inbox-test--other (:error "HTTP 500 Internal Server Error"))))))
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers))))
       (let* ((answer (car answers))
              (errors (seq-filter (lambda (i) (plist-get i :error)) answer))
              (items (seq-remove (lambda (i) (plist-get i :error)) answer)))
@@ -89,12 +143,41 @@ RECORD, when given, is called with (HOST ENDPOINT PARAMS) of each call."
         (should (equal (mapcar (lambda (i) (plist-get i :project)) items) '("repo" "tools")))
         (should (= (length errors) 1))
         (should (string-match-p "HTTP 500" (plist-get (car errors) :error)))
+        (should (string-match-p (regexp-quote review-inbox-test--other) (plist-get (car errors) :error)))
         (should (eq (plist-get (car errors) :provider) 'forgejo)))
       ;; Only the host that answered completely covers its pull requests.
-      (should (mr-x/review-inbox--forgejo-covers
-               (list :kind 'forgejo :host review-inbox-test--host :owner "owner" :repo "repo" :number 99)))
-      (should-not (mr-x/review-inbox--forgejo-covers
-                   (list :kind 'forgejo :host review-inbox-test--other :owner "owner" :repo "repo" :number 99))))))
+      (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))
+      (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--other))))))
+
+(ert-deftest review-inbox-forgejo-list-reads-every-page ()
+  (review-inbox-test--with-hosts (list review-inbox-test--host)
+    (let ((answers nil) (review-inbox-test--held nil)
+          (total '(:total-count 120)))
+      (cl-letf (((symbol-function 'forgejo-api-get)
+                 (review-inbox-test--search-stub `((,review-inbox-test--host later later later)))))
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers)))
+        ;; Three pages: rows add up, and the host covers only after the last.
+        (review-inbox-test--release review-inbox-test--host 1 (cons (review-inbox-test--numbered 1 50) total))
+        (should (equal (review-inbox-test--numbers (car answers)) (number-sequence 1 50)))
+        (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))
+        (review-inbox-test--release review-inbox-test--host 2 (cons (review-inbox-test--numbered 51 100) total))
+        (should (equal (review-inbox-test--numbers (car answers)) (number-sequence 1 100)))
+        (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))
+        (review-inbox-test--release review-inbox-test--host 3 (cons (review-inbox-test--numbered 101 120) total))
+        (should (equal (review-inbox-test--numbers (car answers)) (number-sequence 1 120)))
+        (should-not (seq-some (lambda (i) (plist-get i :error)) (car answers)))
+        (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))))
+    ;; A failure on page two keeps page one's rows, says so, and covers nothing.
+    (let ((answers nil))
+      (cl-letf (((symbol-function 'forgejo-api-get)
+                 (review-inbox-test--search-stub
+                  `((,review-inbox-test--host (,(review-inbox-test--numbered 1 50) :total-count 120)
+                                              (:error "HTTP 502 Bad Gateway"))))))
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers))))
+      (should (equal (review-inbox-test--numbers (car answers)) (number-sequence 1 50)))
+      (should (string-match-p "HTTP 502" (plist-get (seq-find (lambda (i) (plist-get i :error)) (car answers))
+                                                    :error)))
+      (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host))))))
 
 (ert-deftest review-inbox-forgejo-covers-only-complete-answers-of-known-hosts ()
   (review-inbox-test--with-hosts (list review-inbox-test--host review-inbox-test--other)
@@ -103,16 +186,17 @@ RECORD, when given, is called with (HOST ENDPOINT PARAMS) of each call."
            (recipe (lambda (host) (list :kind 'forgejo :host host :owner "owner" :repo "repo" :number 99))))
       (cl-letf (((symbol-function 'forgejo-api-get)
                  (review-inbox-test--search-stub
-                  `((,review-inbox-test--host . (,full :total-count 50))
-                    (,review-inbox-test--other . ((,row) :total-count 12))))))
+                  `((,review-inbox-test--host (,full :total-count nil))
+                    (,review-inbox-test--other ((,row) :total-count 12))))))
         (mr-x/review-inbox-forgejo-list #'ignore))
-      ;; A full page, or a larger total, may hide open pull requests.
+      ;; A full last page without a total, or fewer rows than the total,
+      ;; may hide open pull requests.
       (should-not (mr-x/review-inbox--forgejo-covers (funcall recipe review-inbox-test--host)))
       (should-not (mr-x/review-inbox--forgejo-covers (funcall recipe review-inbox-test--other)))
       (cl-letf (((symbol-function 'forgejo-api-get)
                  (review-inbox-test--search-stub
-                  `((,review-inbox-test--host . ((,row) :total-count nil))
-                    (,review-inbox-test--other . ((,row) :total-count 1))))))
+                  `((,review-inbox-test--host ((,row) :total-count nil))
+                    (,review-inbox-test--other ((,row) :total-count 1))))))
         (mr-x/review-inbox-forgejo-list #'ignore))
       (should (mr-x/review-inbox--forgejo-covers (funcall recipe review-inbox-test--host)))
       (should (mr-x/review-inbox--forgejo-covers (funcall recipe (concat review-inbox-test--other "/"))))
@@ -421,14 +505,17 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
 (defmacro review-inbox-test--with-github (&rest body)
   "Run BODY with a tracked GitHub repository in a temporary known project.
 `dir' is the project, `repo' and `pr' Forge objects, `other' an untracked project.
-`forge--pull' is stubbed: `pulls' holds (REPO . CALLBACK) of each pull started."
+`forge--pull' is stubbed: `pulls' holds (REPO . CALLBACK) of each pull started,
+`pulled-in' the `default-directory' of each."
   (declare (indent 0))
   `(let* ((dir (file-name-as-directory (make-temp-file "inbox-github" t)))
           (other (file-name-as-directory (make-temp-file "inbox-plain" t)))
           (diff-haven-inbox-directories (list dir other))
           (mr-x/review-inbox--github-listed nil)
           (mr-x/review-inbox--github-pulled nil)
+          (mr-x/review-inbox--github-fresh nil)
           (pulls nil)
+          (pulled-in nil)
           (repo (forge-github-repository :id "repo-id" :forge "github.com"
                                          :githost "github.com" :apihost "api.github.com"
                                          :owner "owner" :name "repo"))
@@ -445,7 +532,9 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                    ((symbol-function 'mr-x/review-inbox--github-open-pullreqs)
                     (lambda (r) (and (eq r repo) (list pr))))
                    ((symbol-function 'forge--pull)
-                    (lambda (r &optional callback _since) (push (cons r callback) pulls))))
+                    (lambda (r &optional callback _since)
+                      (push (cons r callback) pulls)
+                      (push default-directory pulled-in))))
            ,@body)
        (delete-directory dir t)
        (delete-directory other t))))
@@ -470,6 +559,11 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
         (should (equal (plist-get item :title) "Count the widgets"))
         (should (eq (plist-get item :state) 'waiting))
         (should (equal (plist-get item :updated) (parse-iso8601-time-string "2026-12-02T12:00:00Z")))))
+    ;; Read from the database only: nothing is known closed yet.
+    (should-not (mr-x/review-inbox--github-covers
+                 (list :kind 'github :directory dir :owner "owner" :name "repo" :number 9)))
+    ;; After the background pull of the repository completes, it covers.
+    (funcall (cdr (car pulls)) repo)
     (should (mr-x/review-inbox--github-covers
              (list :kind 'github :directory dir :owner "owner" :name "repo" :number 9)))
     (should-not (mr-x/review-inbox--github-covers
@@ -495,6 +589,8 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
       (should (= (length answers) 1))
       (should (= (length pulls) 1))
       (should (eq (car (car pulls)) repo))
+      ;; The pull runs in the repository's own clone.
+      (should (equal pulled-in (list dir)))
       ;; The pull finishes: a second answer, from the database.
       (funcall (cdr (car pulls)) repo)
       (should (= (length answers) 2))

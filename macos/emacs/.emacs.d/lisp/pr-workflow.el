@@ -396,11 +396,12 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
   "Call FN with the URL of the patch of Forgejo PR NUMBER of OWNER/REPO on HOST.
 Inside FN, `url-request-method' and `url-request-extra-headers' carry the
 request and HOST's token, so a `url-retrieve' there sends them; the token
-goes nowhere else.  Return FN's value."
-  (let ((url-request-method "GET")
-        (url-request-extra-headers
-         `(("Authorization" . ,(encode-coding-string
-                                (concat "token " (forgejo-token host)) 'ascii)))))
+goes nowhere else.  A trailing slash on HOST is dropped.  Return FN's value."
+  (let* ((host (string-trim-right host "/+"))
+         (url-request-method "GET")
+         (url-request-extra-headers
+          `(("Authorization" . ,(encode-coding-string
+                                 (concat "token " (forgejo-token host)) 'ascii)))))
     (funcall fn (format "%s/api/v1/repos/%s/%s/pulls/%d.diff" host owner repo number))))
 
 (defun mr-x/pr--response-body ()
