@@ -4,11 +4,13 @@
 ;; Hammerspoon invokes this command; yabai exempts its title from tiling.
 
 (require 'bookmark)
+(require 'disp-table)
 (require 'seq)
 (require 'subr-x)
 
 ;; Marginalia otherwise derives the implementation name "Bmkp-Dired".
 (put 'bmkp-jump-dired 'bookmark-handler-type "Dired")
+(put 'mr-x/bookmark-command-handler 'bookmark-handler-type "Command")
 
 (defvar vertico-count)
 (defvar vertico-resize)
@@ -127,6 +129,11 @@ Return `opened', `ran' (a command bookmark ran without raising Emacs) or
                  `((left . (+ ,(+ x (max 0 (/ (- width (frame-pixel-width popup)) 2)))))
                    (top . (+ ,(+ y (max 0 (/ (- height (frame-pixel-height popup)) 3))))))))
               (make-frame-visible popup)
+              ;; Without fringes a cut-off row ends in "$"; show a blank.
+              (let ((table (or (copy-sequence standard-display-table)
+                               (make-display-table))))
+                (set-display-table-slot table 'truncation (make-glyph-code ?\s))
+                (set-window-display-table (frame-selected-window popup) table))
               (select-frame-set-input-focus popup)
               (setq choice
                     (completing-read

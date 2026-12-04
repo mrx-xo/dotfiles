@@ -2954,88 +2954,9 @@ buffer 'raised keeps popper from re-adopting it."
       :ensure t
       :config
       (load-theme 'doom-gruvbox)
-      ;; Match VSCode gruvbox JSX/TSX highlighting
-      ;; Reference: https://github.com/jdinhify/vscode-theme-gruvbox
-      ;; Colors: aqua2=#8ec07c, blue2=#83a598, yellow2=#fabd2f, fg2=#d5c4a1, fg4=#a89984
-      (custom-set-faces
-       ;; JSX tags should be aqua like VSCode (entity.name.tag -> aqua2)
-       '(typescript-ts-jsx-tag-face ((t (:foreground "#8ec07c"))))
-       ;; JSX attributes (type, placeholder, onChange) should be yellow (yellow2)
-       '(typescript-ts-jsx-attribute-face ((t (:foreground "#fabd2f"))))
-       ;; Functions aqua in VSCode gruvbox (entity.name.function -> yellow2, but called -> aqua2)
-       '(font-lock-function-name-face ((t (:foreground "#8ec07c"))))
-       '(font-lock-function-call-face ((t (:foreground "#8ec07c"))))
-       ;; Properties/members (e.target.value) should be blue (blue2)
-       '(font-lock-property-use-face ((t (:foreground "#83a598"))))
-       '(font-lock-property-name-face ((t (:foreground "#83a598"))))
-       ;; Variable references (isActive, count, etc.) should be blue (variable -> blue2)
-       '(font-lock-variable-use-face ((t (:foreground "#83a598"))))
-       ;; Operators (=, =>, etc.) should be aqua (keyword.operator -> aqua2)
-       '(font-lock-operator-face ((t (:foreground "#8ec07c"))))
-       ;; Brackets/braces {} should be lighter (brace -> fg2)
-       '(font-lock-bracket-face ((t (:foreground "#d5c4a1"))))
-       ;; General punctuation (fg4)
-       '(font-lock-punctuation-face ((t (:foreground "#a89984"))))
-       '(font-lock-delimiter-face ((t (:foreground "#a89984"))))
-       ;; JSX tag delimiters <, >, </,  /> should be blue (punctuation.definition.tag -> blue2)
-       '(jsx-tag-delimiter-face ((t (:foreground "#83a598"))))))
-
-    ;; Define custom face for JSX tag delimiters
-    (defface jsx-tag-delimiter-face
-      '((t (:foreground "#83a598")))
-      "Face for JSX tag delimiters like < > /> </"
-      :group 'font-lock-faces)
-
-    ;; Enable extra tree-sitter font-lock features for TSX/TS (like VSCode)
-    (defun mr-x/tsx-ts-mode-setup ()
-      "Enable additional font-lock features for tsx-ts-mode."
-      ;; Enable extra font-lock features (function, bracket, delimiter, operator)
-      (treesit-font-lock-recompute-features '(function bracket delimiter operator) nil)
-      ;; Add custom tree-sitter rules
-      (let ((lang (if (eq major-mode 'tsx-ts-mode) 'tsx 'typescript)))
-        (setq treesit-font-lock-settings
-          (append treesit-font-lock-settings
-            (treesit-font-lock-rules
-              ;; Member access properties (e.target.value)
-              :language lang
-              :feature 'property
-              :override t
-              '((member_expression
-                 property: (property_identifier) @font-lock-property-use-face))
-              ;; Variable references should be blue (like VSCode gruvbox)
-              :language lang
-              :feature 'variable-reference
-              :override nil
-              '((identifier) @font-lock-variable-use-face))
-            ;; JSX tag delimiters - only for tsx
-            (when (eq lang 'tsx)
-              (treesit-font-lock-rules
-                :language 'tsx
-                :feature 'jsx-delimiter
-                :override t
-                '(;; Opening tag: <div>
-                  (jsx_opening_element "<" @jsx-tag-delimiter-face)
-                  (jsx_opening_element ">" @jsx-tag-delimiter-face)
-                  ;; Closing tag: </div>
-                  (jsx_closing_element "</" @jsx-tag-delimiter-face)
-                  (jsx_closing_element ">" @jsx-tag-delimiter-face)
-                  ;; Self-closing: <Input />
-                  (jsx_self_closing_element "<" @jsx-tag-delimiter-face)
-                  (jsx_self_closing_element "/>" @jsx-tag-delimiter-face)))))))
-      ;; Add custom features to feature list level 3
-      (unless (memq 'variable-reference (nth 2 treesit-font-lock-feature-list))
-        (setf (nth 2 treesit-font-lock-feature-list)
-              (cons 'variable-reference (nth 2 treesit-font-lock-feature-list))))
-      (treesit-font-lock-recompute-features '(variable-reference) nil)
-      ;; Enable jsx-delimiter feature (tsx only)
-      (when (eq major-mode 'tsx-ts-mode)
-        (unless (memq 'jsx-delimiter (nth 2 treesit-font-lock-feature-list))
-          (setf (nth 2 treesit-font-lock-feature-list)
-                (cons 'jsx-delimiter (nth 2 treesit-font-lock-feature-list))))
-        (treesit-font-lock-recompute-features '(jsx-delimiter) nil))
-      (font-lock-flush))
-    (add-hook 'tsx-ts-mode-hook #'mr-x/tsx-ts-mode-setup)
-    (add-hook 'typescript-ts-mode-hook #'mr-x/tsx-ts-mode-setup)
+      ;; What each code color means, for every view: lisp/mr-x-code-colors.el
+      (require 'mr-x-code-colors)
+      (mr-x-code-colors-enable))
 
     (use-package doom-modeline
       :ensure t
@@ -6812,18 +6733,42 @@ from the old one. The change is persisted with `bookmark-save'."
 
 (require 'mr-x-bookmark-popup)
 
-(defun mr-x/hammerspoon-call (lua)
-  "Run LUA in Hammerspoon without blocking; report a failure in the echo area."
-  (let ((buffer (generate-new-buffer " *hs-call*")))
+(defun mr-x/run-quietly (label &rest command)
+  "Run COMMAND without blocking; report a failure as LABEL in the echo area."
+  (let ((buffer (generate-new-buffer (format " *%s*" label)))
+        ;; The selected buffer may be remote; these commands are for this Mac.
+        (default-directory (expand-file-name "~/")))
     (make-process
-     :name "hs-call" :buffer buffer :noquery t
-     :command (list "/opt/homebrew/bin/hs" "-t" "5" "-c" lua)
+     :name label :buffer buffer :noquery t
+     :connection-type 'pipe
+     :command command
      :sentinel (lambda (proc _event)
                  (unless (process-live-p proc)
                    (unless (zerop (process-exit-status proc))
-                     (message "Hammerspoon call failed: %s"
+                     (message "%s failed: %s" label
                               (string-trim (with-current-buffer buffer (buffer-string)))))
                    (kill-buffer buffer))))))
+
+(defun mr-x/hammerspoon-call (lua)
+  "Run LUA in Hammerspoon without blocking; report a failure in the echo area."
+  (mr-x/run-quietly "Hammerspoon call" "/opt/homebrew/bin/hs" "-t" "5" "-c" lua))
+
+(defun mr-x/restart-yabai ()
+  "Restart yabai (same as alt+shift+R in skhdrc)."
+  (interactive)
+  (mr-x/run-quietly "Restart yabai" "/opt/homebrew/bin/yabai" "--restart-service"))
+
+(defun mr-x/restart-skhd ()
+  "Restart skhd."
+  (interactive)
+  (mr-x/run-quietly "Restart skhd" "/opt/homebrew/bin/skhd" "--restart-service"))
+
+(defun mr-x/reset-monitors ()
+  "Point every monitor back at POLLUX (same as ctrl+alt+0 in skhdrc)."
+  (interactive)
+  (mr-x/run-quietly "Reset monitors"
+                    (expand-file-name "~/.dotfiles/macos/scripts/monitor-mode.sh")
+                    "reset"))
 
 (defun mr-x/keymap-overlay-toggle ()
   "Show or hide the floating keymap overlay."
@@ -6845,15 +6790,22 @@ from the old one. The change is persisted with `bookmark-save'."
   (interactive)
   (mr-x/hammerspoon-call "keymapWidget.toggleRememberPosition()"))
 
-(with-eval-after-load 'bookmark
+;; Not at bookmark load: that is before no-littering points at the real
+;; file, and a non-empty list then keeps that file from ever loading.
+(defun mr-x/bookmark-define-launchers ()
+  "Add the command bookmarks to the saved ones."
   (dolist (entry '(("Keymap overlay: show or hide" . mr-x/keymap-overlay-toggle)
                    ("Keymap overlay: drag on or off" . mr-x/keymap-overlay-toggle-drag)
                    ("Keymap overlay: recenter" . mr-x/keymap-overlay-recenter)
                    ("Keymap overlay: remember spot on or off"
-                    . mr-x/keymap-overlay-toggle-remember)))
+                    . mr-x/keymap-overlay-toggle-remember)
+                   ("Restart yabai" . mr-x/restart-yabai)
+                   ("Restart skhd" . mr-x/restart-skhd)
+                   ("Reset monitors" . mr-x/reset-monitors)))
     (mr-x/bookmark-define-command (car entry) (cdr entry)))
   (mr-x/bookmark-define-command "Keymap explorer: open"
                                 'mr-x/keymap-explorer-open t))
+(add-hook 'elpaca-after-init-hook #'mr-x/bookmark-define-launchers)
 
 
 (use-package lispyville

@@ -275,6 +275,13 @@ directory.  Press RET there to run."
                              ("json" . "json-ts")
                              ("dockerfile" . "dockerfile-ts")
                              ("kotlin" . "kotlin-ts")
+                             ("kt" . "kotlin-ts")
+                             ("python" . "python-ts")
+                             ("py" . "python-ts")
+                             ("jsx" . "js-ts")
+                             ("c" . "c-ts")
+                             ("css" . "css-ts")
+                             ("java" . "java-ts")
                              ("lua" . "lua-ts")
                              ;; no bash-mode exists, so ```bash blocks
                              ;; render plain without an alias
