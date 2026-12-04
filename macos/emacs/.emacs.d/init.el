@@ -6745,7 +6745,7 @@ from the old one. The change is persisted with `bookmark-save'."
      :sentinel (lambda (proc _event)
                  (unless (process-live-p proc)
                    (unless (zerop (process-exit-status proc))
-                     (message "Hammerspoon call failed: %s"
+                     (message "%s failed: %s" label
                               (string-trim (with-current-buffer buffer (buffer-string)))))
                    (kill-buffer buffer))))))
 
@@ -6790,7 +6790,10 @@ from the old one. The change is persisted with `bookmark-save'."
   (interactive)
   (mr-x/hammerspoon-call "keymapWidget.toggleRememberPosition()"))
 
-(with-eval-after-load 'bookmark
+;; Not at bookmark load: that is before no-littering points at the real
+;; file, and a non-empty list then keeps that file from ever loading.
+(defun mr-x/bookmark-define-launchers ()
+  "Add the command bookmarks to the saved ones."
   (dolist (entry '(("Keymap overlay: show or hide" . mr-x/keymap-overlay-toggle)
                    ("Keymap overlay: drag on or off" . mr-x/keymap-overlay-toggle-drag)
                    ("Keymap overlay: recenter" . mr-x/keymap-overlay-recenter)
@@ -6802,6 +6805,7 @@ from the old one. The change is persisted with `bookmark-save'."
     (mr-x/bookmark-define-command (car entry) (cdr entry)))
   (mr-x/bookmark-define-command "Keymap explorer: open"
                                 'mr-x/keymap-explorer-open t))
+(add-hook 'elpaca-after-init-hook #'mr-x/bookmark-define-launchers)
 
 
 (use-package lispyville
