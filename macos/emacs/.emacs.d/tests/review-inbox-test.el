@@ -428,6 +428,212 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
               (accept-process-output nil 0.01))))
         (should (seq-find (lambda (m) (string-match-p "pulling owner/repo failed" m)) messages))))))
 
+;;;; The page
+
+(defconst review-inbox-test--handoff-body
+  (concat "Adds the wait.\n\n<details><summary>Review handoff</summary>\n\n"
+          "## Intent\nWait for the lock instead of failing. Before: a **second** run failed at once.\n\n"
+          "## Decisions\n- Poll every `100ms`, not a file watch: simpler\n"
+          "- Give up after [ten seconds](https://example.test/doc)\n\n"
+          "## Evidence\n- Tested: `make test`, 42 tests pass\n- Not verified: a network share\n\n"
+          "<!-- review-handoff v1 head=1234567890abcdef\n"
+          "{\"steps\":[{\"path\":\"tool.el\",\"side\":\"new\",\"line_start\":3,\"line_end\":3,\"title\":\"The wait\",\"body\":\"Why.\"},"
+          "{\"path\":\"tool.el\",\"side\":\"new\",\"line_start\":9,\"line_end\":9,\"title\":\"Give up\",\"body\":\"Why.\"}]}\n"
+          "-->\n</details>\n")
+  "A pull request body with a handoff, the way agent-pr writes it.")
+
+(defun review-inbox-test--pr-item ()
+  "A waiting Forgejo pull request item of invented names."
+  (let ((recipe (list :kind 'forgejo :host review-inbox-test--host :owner "owner" :repo "tools" :number 7)))
+    (list :provider 'forgejo :key (diff-haven-changeset-key recipe) :project "tools"
+          :title "Teach the tool to wait" :number 7 :state 'waiting :recipe recipe
+          :updated (time-subtract (current-time) 7200) :added 12 :removed 3)))
+
+(defun review-inbox-test--local-item ()
+  "A local range item, as the package's git provider lists it."
+  (list :provider 'git :key "git-range:/tmp/tools:main..abc1234" :project "tools"
+        :title "Teach the tool to wait" :range "main..abc1234" :state 'local))
+
+(defun review-inbox-test--page-details (&rest more)
+  "Details of the handoff pull request, all parts arrived, with MORE in front."
+  (let ((item (review-inbox-test--pr-item)))
+    (append more
+            (mr-x/review-inbox--body-details review-inbox-test--handoff-body)
+            (list :discussion-count 2 :branches "feature → main"
+                  :checks (mr-x/pr-readiness--text review-inbox-test--ready)
+                  :readiness review-inbox-test--ready
+                  :files '((:path "tool.el" :status modified :added 10 :removed 2)
+                           (:path "tool-test.el" :status added :added 2 :removed 1))
+                  :actions (mr-x/review-inbox--actions item)))))
+
+(defun review-inbox-test--page (item details)
+  "The text of ITEM's page drawn with DETAILS."
+  (with-temp-buffer
+    (mr-x/review-inbox-page item details)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun review-inbox-test--lines (text)
+  "TEXT's lines, trimmed."
+  (mapcar #'string-trim (split-string text "\n")))
+
+(defun review-inbox-test--keys-line (text)
+  "The keys line of the page TEXT: the one offering RET."
+  (seq-find (lambda (line) (string-prefix-p "RET " line)) (review-inbox-test--lines text)))
+
+(defun review-inbox-test--no-markdown (text)
+  "Assert that TEXT carries no markdown or HTML markers."
+  (dolist (line (review-inbox-test--lines text))
+    (should-not (string-prefix-p "#" line)))
+  (dolist (marker '("**" "`" "<details" "<summary" "<!--" "-->" "](" "review-handoff"))
+    (should-not (string-search marker text))))
+
+(ert-deftest review-inbox-page-handoff-first ()
+  (let* ((text (review-inbox-test--page (review-inbox-test--pr-item) (review-inbox-test--page-details)))
+         (lines (review-inbox-test--lines text))
+         (order (mapcar (lambda (heading) (cl-position heading lines :test #'equal))
+                        '("Intent" "Decisions" "Evidence" "Files")))
+         (walk (cl-position-if (lambda (l) (string-prefix-p "Walkthrough: 2 steps" l)) lines))
+         (keys (cl-position-if (lambda (l) (string-prefix-p "RET " l)) lines)))
+    (should (cl-every #'integerp order))
+    (should (equal order (sort (copy-sequence order) #'<)))
+    (should (and walk keys (< (car (last order)) walk keys)))
+    (should (string-search "Discussion: 2 comments" (nth walk lines)))
+    ;; The handoff reads as text.
+    (should (string-search "Wait for the lock instead of failing" text))
+    (should (member "› Poll every 100ms, not a file watch: simpler" lines))
+    (should (member "› Give up after ten seconds" lines))
+    (should (member "✓ make test, 42 tests pass" lines))
+    (should (member "✗ a network share" lines))
+    (should (seq-find (lambda (l) (string-match-p "^M +tool\\.el +\\+10 −2$" l)) lines))
+    (should (seq-find (lambda (l) (string-match-p "^A +tool-test\\.el +\\+2 −1$" l)) lines))
+    ;; The description is the raw body: not shown beside a handoff.
+    (should-not (string-search "Adds the wait" text))
+    (review-inbox-test--no-markdown text)
+    (should (equal (nth keys lines)
+                   "RET review   a approve   m merge   c comment   x request changes   o browser   g refresh   q back"))))
+
+(ert-deftest review-inbox-page-looks-right-at-every-stage ()
+  (let ((item (review-inbox-test--pr-item)))
+    ;; Before the provider answers.
+    (let ((text (review-inbox-test--page item nil)))
+      (should (string-search "tools #7" (car (split-string text "\n"))))
+      (should (string-search "Loading" text))
+      (should (review-inbox-test--keys-line text)))
+    ;; The first answer: the listed row, no checks or files yet.
+    (let* ((text (review-inbox-test--page
+                  item (append (mr-x/review-inbox--body-details review-inbox-test--handoff-body)
+                               (list :actions (mr-x/review-inbox--actions item)))))
+           (lines (review-inbox-test--lines text)))
+      (should (member "Intent" lines))
+      (should-not (member "Files" lines))
+      (should-not (string-search "Loading" text))
+      (should-not (string-search "mergeable" text))
+      (should (member "Walkthrough: 2 steps" lines))
+      (review-inbox-test--no-markdown text))))
+
+(ert-deftest review-inbox-page-without-handoff-shows-the-description ()
+  (let* ((item (review-inbox-test--pr-item))
+         (text (review-inbox-test--page
+                item (list :description "Reads the **widget** list.\n\n## Why\n- one\n- `two`"
+                           :files '((:path "tool.el" :status modified :added 1 :removed 0))
+                           :actions (mr-x/review-inbox--actions item))))
+         (lines (review-inbox-test--lines text))
+         (description (cl-position "Description" lines :test #'equal)))
+    (should-not (member "Intent" lines))
+    (should (and description (< description (cl-position "Files" lines :test #'equal))))
+    (should (member "Reads the widget list." lines))
+    (should (member "Why" lines))
+    (should (member "› two" lines))
+    (should-not (seq-find (lambda (l) (string-prefix-p "Walkthrough" l)) lines))
+    (review-inbox-test--no-markdown text)))
+
+(ert-deftest review-inbox-page-keys-follow-the-item ()
+  ;; A paused pull request: its place, and RET resumes.
+  (let* ((item (append (list :paused (list :record nil :place "step 4 of 9"))
+                       (review-inbox-test--pr-item)))
+         (text (review-inbox-test--page item (review-inbox-test--page-details))))
+    (should (string-search "paused, step 4 of 9" text))
+    (should (string-prefix-p "RET resume   a approve" (review-inbox-test--keys-line text))))
+  ;; A local range: no pull request actions.
+  (let* ((item (review-inbox-test--local-item))
+         (text (review-inbox-test--page
+                item (list :description "Teach the tool to wait"
+                           :files '((:path "tool.el" :status modified :added 1 :removed 0))
+                           :handoff nil)))
+         (keys (review-inbox-test--keys-line text)))
+    (should (string-search "main..abc1234" (car (split-string text "\n"))))
+    (should (equal keys "RET review   g refresh   q back"))
+    (should-not (string-search "approve" text))
+    (should-not (string-search "merge" text))))
+
+(ert-deftest review-inbox-page-first-line-has-the-readiness ()
+  (let* ((item (review-inbox-test--pr-item))
+         (ready-text (mr-x/pr-readiness--text review-inbox-test--ready))
+         (first (car (split-string (review-inbox-test--page item (review-inbox-test--page-details)) "\n"))))
+    (should (string-match-p "^tools #7  Teach the tool to wait +" first))
+    (should (string-suffix-p ready-text first)))
+  ;; A readiness plist alone is turned into the same text.
+  (let* ((item (review-inbox-test--pr-item))
+         (first (car (split-string (review-inbox-test--page
+                                    item (list :readiness review-inbox-test--ready :actions nil))
+                                   "\n"))))
+    (should (string-suffix-p (mr-x/pr-readiness--text review-inbox-test--ready) first))))
+
+(ert-deftest review-inbox-known-projects-from-projectile ()
+  (cl-letf (((symbol-function 'projectile-known-projects) nil))
+    (should-not (mr-x/review-inbox-known-projects)))
+  (cl-letf (((symbol-function 'projectile-known-projects) (lambda () '("~/a/" "~/b/"))))
+    (should (equal (mr-x/review-inbox-known-projects) '("~/a/" "~/b/")))))
+
+;;;; Page keys under Evil
+
+(defmacro review-inbox-test--with-page (item details &rest body)
+  "Run BODY in ITEM's page, in Evil normal state, its provider answering DETAILS."
+  (declare (indent 2))
+  `(let ((diff-haven-providers (list (list (plist-get ,item :provider)
+                                           :details (lambda (_item callback) (funcall callback ,details)))))
+         (diff-haven-inbox-page-function #'mr-x/review-inbox-page)
+         (diff-haven-inbox--details-cache (make-hash-table :test #'equal)))
+     (require 'evil)
+     (mr-x/review-inbox-evil-keys)
+     (let ((buffer (diff-haven-inbox--page ,item)))
+       (unwind-protect
+           (with-current-buffer buffer
+             (evil-local-mode 1)
+             (evil-normal-state)
+             ,@body)
+         (kill-buffer buffer)))))
+
+(ert-deftest review-inbox-page-keys-under-evil ()
+  (let ((item (review-inbox-test--local-item)))
+    (review-inbox-test--with-page item (list :description "Teach the tool to wait" :files nil)
+      (pcase-dolist (`(,key . ,command)
+                     '(("RET" . diff-haven-inbox-page-open) ("q" . diff-haven-inbox-page-back)
+                       ("g" . diff-haven-inbox-page-refresh) ("a" . mr-x/review-inbox-page-approve)
+                       ("m" . mr-x/review-inbox-page-merge) ("c" . mr-x/review-inbox-page-comment)
+                       ("x" . mr-x/review-inbox-page-request-changes)
+                       ("o" . mr-x/review-inbox-page-browse)))
+        (should (eq (key-binding (kbd key)) command)))
+      ;; An action the item does not offer says so and changes nothing.
+      (let ((text (buffer-string)) (said nil))
+        (cl-letf (((symbol-function 'message)
+                   (lambda (format &rest args) (setq said (apply #'format-message format args)))))
+          (call-interactively (key-binding (kbd "a"))))
+        (should (string-match-p "approve" said))
+        (should (string-match-p "local" said))
+        (should (equal (buffer-string) text))
+        (should (evil-normal-state-p)))))
+  ;; An action the item offers runs its command.
+  (let* ((item (review-inbox-test--pr-item))
+         (ran nil)
+         (details (list :actions (list (list "a" "approve" (lambda () (interactive) (setq ran 'approve)))
+                                       (list "o" "browser" (lambda () (interactive) (setq ran 'browser)))))))
+    (review-inbox-test--with-page item details
+      (call-interactively (key-binding (kbd "a")))
+      (should (eq ran 'approve))
+      (call-interactively (key-binding (kbd "o")))
+      (should (eq ran 'browser)))))
+
 ;;;; Loading
 
 (ert-deftest review-inbox-loads-without-forge-forgejo-or-agent-shell ()

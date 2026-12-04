@@ -451,6 +451,347 @@ That is, of a repository the latest GitHub answer listed from."
     (let ((default-directory (plist-get recipe :directory)))
       (mr-x/pr--github-review-changeset context))))
 
+;;;; Known projects
+
+(declare-function projectile-known-projects "projectile")
+
+(defun mr-x/review-inbox-known-projects ()
+  "Projectile's known projects, or nil when projectile is not loaded.
+For `diff-haven-inbox-directories', read each time the inbox asks."
+  (and (fboundp 'projectile-known-projects) (projectile-known-projects)))
+
+;;;; The page
+;;
+;; `mr-x/review-inbox-page' draws an item's page for
+;; `diff-haven-inbox-page-function': what the author meant, decided and
+;; proved, then the files, then the keys.  It only inserts text; the
+;; package fetches the details, redraws on each part and binds the keys.
+
+(defconst mr-x/review-inbox--handoff-order '("Intent" "Decisions" "Evidence")
+  "The handoff's sections, shown first and in this order.")
+
+(defconst mr-x/review-inbox--fill-column 78
+  "Where the page's paragraphs wrap.")
+
+(defun mr-x/review-inbox--face (text face)
+  "TEXT with FACE, added under the faces TEXT already has."
+  (let ((text (copy-sequence text)))
+    (add-face-text-property 0 (length text) face t text)
+    text))
+
+(defun mr-x/review-inbox--inline (line)
+  "LINE of markdown as text: no emphasis markers, links as their text.
+Code spans keep their text, colored."
+  (let* ((s (replace-regexp-in-string "</?[A-Za-z][^>]*>" "" line))
+         (s (replace-regexp-in-string "!?\\[\\([^]]*\\)\\](\\([^)]*\\))" "\\1" s))
+         (s (replace-regexp-in-string "\\*\\*\\(.+?\\)\\*\\*" "\\1" s))
+         (s (replace-regexp-in-string "__\\(.+?\\)__" "\\1" s))
+         (s (replace-regexp-in-string "\\(^\\|[^*[:alnum:]]\\)\\*\\([^* ][^*]*?\\)\\*" "\\1\\2" s))
+         (start 0) (out nil))
+    (while (string-match "`+\\([^`]+?\\)`+" s start)
+      (push (substring s start (match-beginning 0)) out)
+      (push (mr-x/review-inbox--face (match-string 1 s) 'font-lock-variable-use-face) out)
+      (setq start (match-end 0)))
+    (push (substring s start) out)
+    (replace-regexp-in-string "`" "" (apply #'concat (nreverse out)))))
+
+(defun mr-x/review-inbox--marker (text evidence)
+  "The marker of the list item TEXT and TEXT without what the marker says.
+In the EVIDENCE section, \"Tested:\" becomes a check and \"Not verified:\"
+a cross."
+  (let ((case-fold-search t))
+    (cond ((and evidence (string-match "\\`\\(?:tested\\|verified\\)[ \t]*:[ \t]*" text))
+           (cons (mr-x/review-inbox--face "✓" 'font-lock-function-name-face) (substring text (match-end 0))))
+          ((and evidence (string-match "\\`\\(?:not verified\\|not tested\\|untested\\|unverified\\)[ \t]*:[ \t]*" text))
+           (cons (mr-x/review-inbox--face "✗" 'font-lock-property-use-face) (substring text (match-end 0))))
+          ((string-match "\\`\\[ \\][ \t]+" text)
+           (cons (mr-x/review-inbox--face "○" 'font-lock-punctuation-face) (substring text (match-end 0))))
+          ((string-match "\\`\\[[xX]\\][ \t]+" text)
+           (cons (mr-x/review-inbox--face "✓" 'font-lock-function-name-face) (substring text (match-end 0))))
+          (t (cons (mr-x/review-inbox--face "›" 'font-lock-punctuation-face) text)))))
+
+(defun mr-x/review-inbox--insert-filled (text first rest)
+  "Insert TEXT after the prefix FIRST, wrapped with continuation prefix REST."
+  (let ((start (point)))
+    (insert first text)
+    (let ((fill-column mr-x/review-inbox--fill-column)
+          (fill-prefix rest)
+          (adaptive-fill-mode nil))
+      (fill-region-as-paragraph start (point)))
+    (unless (bolp) (insert "\n"))))
+
+(defun mr-x/review-inbox--insert-markdown (text &optional evidence)
+  "Insert the markdown TEXT as indented, wrapped text with no markers.
+EVIDENCE marks tested and unverified list items; see
+`mr-x/review-inbox--marker'."
+  (let* ((text (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" text))
+         (text (replace-regexp-in-string "<summary>\\(?:.\\|\n\\)*?</summary>" "" text))
+         (paragraph nil) (fence nil) (blank nil) (started nil))
+    (cl-flet* ((separate ()
+                 (when (and blank started) (insert "\n"))
+                 (setq blank nil started t))
+               (flush ()
+                 (when paragraph
+                   (separate)
+                   (mr-x/review-inbox--insert-filled
+                    (mr-x/review-inbox--inline (string-join (nreverse paragraph) " ")) "  " "  ")
+                   (setq paragraph nil))))
+      (dolist (line (split-string text "\n"))
+        (cond
+         ((string-match-p "\\`[ \t]*\\(```\\|~~~\\)" line)
+          (flush) (unless fence (separate)) (setq fence (not fence)))
+         (fence (insert "    " (mr-x/review-inbox--face line 'font-lock-variable-use-face) "\n"))
+         ((string-match-p "\\`[ \t]*\\'" line) (flush) (setq blank t))
+         ((string-match-p "\\`[ \t]*\\([-*_][ \t]*\\)\\{3,\\}\\'" line) (flush) (setq blank t))
+         ((string-match "\\`[ \t]*#\\{1,6\\}[ \t]+\\(.*?\\)[ \t#]*\\'" line)
+          (flush) (when started (setq blank t)) (separate)
+          (insert "  " (mr-x/review-inbox--face (mr-x/review-inbox--inline (match-string 1 line)) 'bold) "\n"))
+         ((string-match "\\`\\([ \t]*\\)[-*+][ \t]+\\(.*\\)\\'" line)
+          (flush) (separate)
+          (let* ((indent (make-string (+ 2 (* 2 (/ (length (match-string 1 line)) 2))) ?\s))
+                 (marked (mr-x/review-inbox--marker (mr-x/review-inbox--inline (match-string 2 line)) evidence)))
+            (mr-x/review-inbox--insert-filled (cdr marked) (concat indent (car marked) " ") (concat indent "  "))))
+         ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
+          (flush) (separate)
+          (let ((indent (make-string (+ 2 (* 2 (/ (length (match-string 1 line)) 2))) ?\s))
+                (number (match-string 2 line)))
+            (mr-x/review-inbox--insert-filled
+             (mr-x/review-inbox--inline (match-string 3 line)) (concat indent number " ")
+             (concat indent (make-string (1+ (length number)) ?\s)))))
+         (t (push (string-trim (replace-regexp-in-string "\\`[ \t]*>[ \t]?" "" line)) paragraph))))
+      (flush))))
+
+(defun mr-x/review-inbox--sections (text)
+  "The markdown TEXT as an alist of (HEADING . BODY), in order.
+Text before the first heading has the heading nil."
+  (let ((sections nil) (heading nil) (lines nil) (fence nil))
+    (cl-flet ((close ()
+                (let ((body (string-join (nreverse lines) "\n")))
+                  (unless (and (null heading) (string-blank-p body))
+                    (push (cons heading body) sections)))))
+      (dolist (line (split-string text "\n"))
+        (when (string-match-p "\\`[ \t]*\\(```\\|~~~\\)" line) (setq fence (not fence)))
+        (if (and (not fence) (string-match "\\`#\\{1,6\\}[ \t]+\\(.*?\\)[ \t#]*\\'" line))
+            (progn (close)
+                   (setq heading (string-trim (match-string 1 line)) lines nil))
+          (push line lines)))
+      (close))
+    (nreverse sections)))
+
+(defun mr-x/review-inbox--ordered (sections)
+  "SECTIONS with the handoff's own sections first, in their order.
+The rest follow as they came; text before any heading is called Notes."
+  (let ((known (delq nil (mapcar (lambda (name) (assoc-string name sections t))
+                                 mr-x/review-inbox--handoff-order))))
+    (append known
+            (mapcar (lambda (s) (if (car s) s (cons "Notes" (cdr s))))
+                    (seq-remove (lambda (s) (memq s known)) sections)))))
+
+(defun mr-x/review-inbox--heading (text)
+  "Insert the section heading TEXT."
+  (insert (mr-x/review-inbox--face (mr-x/review-inbox--inline text) '(bold font-lock-variable-name-face)) "\n"))
+
+(defun mr-x/review-inbox--handoff (details)
+  "The readable handoff in DETAILS: one that parsed, or nil."
+  (let ((handoff (plist-get details :handoff)))
+    (and (consp handoff) (not (plist-get handoff :error)) handoff)))
+
+(defun mr-x/review-inbox--readiness (details)
+  "The readiness text of DETAILS, from `mr-x/pr-readiness--text', or nil."
+  (let ((checks (plist-get details :checks))
+        (ready (plist-get details :readiness)))
+    (cond ((stringp checks) checks)
+          ((not (fboundp 'mr-x/pr-readiness--text)) nil)
+          ((consp ready) (ignore-errors (mr-x/pr-readiness--text ready)))
+          ((and (consp checks) (keywordp (car checks)))
+           (ignore-errors (mr-x/pr-readiness--text checks))))))
+
+(defun mr-x/review-inbox--insert-title (item details)
+  "Insert ITEM's first line: project, number or range, title, readiness."
+  (let ((start (point))
+        (readiness (mr-x/review-inbox--readiness details)))
+    (insert (string-join
+             (delq nil (list (and (plist-get item :project)
+                                  (mr-x/review-inbox--face (plist-get item :project) 'font-lock-variable-name-face))
+                             (and (diff-haven-inbox--id item)
+                                  (mr-x/review-inbox--face (diff-haven-inbox--id item) 'font-lock-property-use-face))))
+             " ")
+            "  "
+            (mr-x/review-inbox--face (or (plist-get item :title) "") '(bold font-lock-variable-use-face)))
+    (when readiness
+      (insert (make-string (max 3 (- 64 (- (point) start))) ?\s) readiness))
+    (insert "\n")))
+
+(defun mr-x/review-inbox--state (item)
+  "ITEM's state for the second line: paused with its place, closed; or nil."
+  (let ((place (plist-get (plist-get item :paused) :place)))
+    (string-join (delq nil (list (and (plist-get item :paused)
+                                      (if place (format "paused, %s" place) "paused"))
+                                 (and (plist-get item :closed) "closed")))
+                 ", ")))
+
+(defun mr-x/review-inbox--insert-meta (item details)
+  "Insert ITEM's second line: branches, age, line counts, files, state."
+  (let* ((files (plist-get details :files))
+         (age (diff-haven-inbox--age (plist-get item :updated)))
+         (state (mr-x/review-inbox--state item))
+         (parts (delq nil (list (or (plist-get details :branches) (plist-get item :branches))
+                                (and age (concat age " ago"))
+                                (diff-haven-inbox--counts (or (plist-get details :added) (plist-get item :added))
+                                                          (or (plist-get details :removed) (plist-get item :removed)))
+                                (and files (format "%d file%s" (length files) (if (cdr files) "s" "")))
+                                (and (not (string-empty-p state)) state)))))
+    (when parts
+      (insert (mr-x/review-inbox--face (string-join parts " · ") 'font-lock-punctuation-face) "\n"))))
+
+(defun mr-x/review-inbox--status-letter (status)
+  "The one-letter mark of a file STATUS symbol."
+  (pcase status
+    ('added "A") ((or 'removed 'deleted) "D") ('renamed "R") ('copied "C")
+    ((or 'modified 'changed 'nil) "M")
+    (_ (upcase (substring (format "%s" status) 0 1)))))
+
+(defun mr-x/review-inbox--insert-files (files)
+  "Insert the Files section for FILES, when there are any."
+  (when files
+    (let ((width (min 60 (apply #'max (mapcar (lambda (f) (length (or (plist-get f :path) ""))) files)))))
+      (mr-x/review-inbox--heading "Files")
+      (dolist (file files)
+        (let ((added (or (plist-get file :added) 0))
+              (removed (or (plist-get file :removed) 0)))
+          (insert "  " (mr-x/review-inbox--face (mr-x/review-inbox--status-letter (plist-get file :status))
+                                                'font-lock-function-name-face)
+                  " " (string-pad (or (plist-get file :path) "") width)
+                  "  " (mr-x/review-inbox--face (format "+%d" added) 'font-lock-function-name-face)
+                  " " (mr-x/review-inbox--face (format "−%d" removed) 'font-lock-property-use-face)
+                  "\n")))
+      (insert "\n"))))
+
+(defun mr-x/review-inbox--insert-story (details)
+  "Insert what the author says: the handoff's sections, else the description."
+  (let* ((handoff (mr-x/review-inbox--handoff details))
+         (text (plist-get handoff :text)))
+    (if (and handoff (stringp text) (not (string-blank-p text)))
+        (dolist (section (mr-x/review-inbox--ordered (mr-x/review-inbox--sections text)))
+          (mr-x/review-inbox--heading (car section))
+          (mr-x/review-inbox--insert-markdown (cdr section) (string-equal-ignore-case (car section) "Evidence"))
+          (insert "\n"))
+      (when-let* ((broken (plist-get (plist-get details :handoff) :error)))
+        (insert (mr-x/review-inbox--face (format "The handoff could not be read: %s" broken) 'shadow) "\n\n"))
+      (let ((description (plist-get details :description)))
+        (mr-x/review-inbox--heading "Description")
+        (if (and (stringp description) (not (string-blank-p description)))
+            (mr-x/review-inbox--insert-markdown description)
+          (insert (mr-x/review-inbox--face "  No description." 'shadow) "\n"))
+        (insert "\n")))))
+
+(defun mr-x/review-inbox--insert-counts (details)
+  "Insert the walkthrough and discussion line of DETAILS, when it has either."
+  (let* ((steps (length (plist-get (mr-x/review-inbox--handoff details) :steps)))
+         (comments (plist-get details :discussion-count))
+         (parts (delq nil (list (and (> steps 0)
+                                     (format "Walkthrough: %d step%s" steps (if (= steps 1) "" "s")))
+                                (and (numberp comments)
+                                     (format "Discussion: %d comment%s" comments (if (= comments 1) "" "s")))))))
+    (when parts
+      (insert (string-join parts (mr-x/review-inbox--face "  ·  " 'font-lock-punctuation-face)) "\n\n"))))
+
+(defun mr-x/review-inbox--insert-keys (item details)
+  "Insert the keys line: what ITEM offers, from its state and DETAILS' :actions."
+  (insert (string-join
+           (mapcar (pcase-lambda (`(,key . ,label))
+                     (concat (mr-x/review-inbox--face key '(bold font-lock-function-name-face)) " " label))
+                   (append (list (cons "RET" (if (plist-get item :paused) "resume" "review")))
+                           (mapcar (lambda (action) (cons (car action) (nth 1 action)))
+                                   (plist-get details :actions))
+                           '(("g" . "refresh") ("q" . "back"))))
+           "   ")
+          "\n"))
+
+(defun mr-x/review-inbox-page (item details)
+  "Insert the handoff-first page of ITEM with DETAILS, nil while loading.
+For `diff-haven-inbox-page-function': the title and readiness, then the
+handoff's Intent, Decisions and Evidence (the description when there is
+no handoff), the files, the walkthrough and discussion counts, and the
+keys ITEM offers.  Draws whatever part of DETAILS has arrived."
+  (mr-x/review-inbox--insert-title item details)
+  (mr-x/review-inbox--insert-meta item details)
+  (insert "\n")
+  (cond ((null details) (insert (mr-x/review-inbox--face "  Loading…" 'shadow) "\n\n"))
+        ((plist-get details :error)
+         (insert (mr-x/review-inbox--face (format "  Could not load the details: %s" (plist-get details :error))
+                                          'shadow)
+                 "\n\n"))
+        (t (mr-x/review-inbox--insert-story details)
+           (mr-x/review-inbox--insert-files (plist-get details :files))))
+  (mr-x/review-inbox--insert-counts details)
+  (mr-x/review-inbox--insert-keys item details))
+
+;;;; Page keys
+
+(defconst mr-x/review-inbox-page-action-labels
+  '(("a" . "approve") ("m" . "merge") ("c" . "comment") ("x" . "request changes") ("o" . "browser"))
+  "The action keys of a page and what each does.")
+
+(defun mr-x/review-inbox--no-action (key item details)
+  "Why the page of ITEM, with DETAILS, offers nothing on KEY."
+  (let ((label (or (cdr (assoc key mr-x/review-inbox-page-action-labels)) key)))
+    (cond ((null details) (format "Still loading; %s %s when the page is drawn" key label))
+          ((eq (plist-get item :state) 'local) (format "No %s: this is a local range, not a pull request" label))
+          ((plist-get item :closed) (format "No %s: this pull request is closed" label))
+          ((plist-get item :orphan) (format "No %s: this pull request is no longer listed" label))
+          (t (format "No %s for this item" label)))))
+
+(defun mr-x/review-inbox-page-action (key)
+  "Run the page's action on KEY, or say in the echo area that there is none."
+  (unless (derived-mode-p 'diff-haven-inbox-page-mode)
+    (user-error "Not on a review inbox page"))
+  (if-let* ((action (assoc key (plist-get diff-haven-inbox--details :actions))))
+      (call-interactively (nth 2 action))
+    (message "%s" (mr-x/review-inbox--no-action key diff-haven-inbox--item diff-haven-inbox--details))))
+
+(defun mr-x/review-inbox-page-approve ()
+  "Approve this page's pull request."
+  (interactive)
+  (mr-x/review-inbox-page-action "a"))
+
+(defun mr-x/review-inbox-page-merge ()
+  "Merge this page's pull request."
+  (interactive)
+  (mr-x/review-inbox-page-action "m"))
+
+(defun mr-x/review-inbox-page-comment ()
+  "Comment on this page's pull request."
+  (interactive)
+  (mr-x/review-inbox-page-action "c"))
+
+(defun mr-x/review-inbox-page-request-changes ()
+  "Request changes on this page's pull request."
+  (interactive)
+  (mr-x/review-inbox-page-action "x"))
+
+(defun mr-x/review-inbox-page-browse ()
+  "Open this page's pull request in the browser."
+  (interactive)
+  (mr-x/review-inbox-page-action "o"))
+
+(declare-function evil-define-key* "evil-core")
+
+(defun mr-x/review-inbox-evil-keys ()
+  "Bind the inbox page's keys in Evil normal state.
+Normal state hides the plain keys of the page's own map, so they are
+bound again here; an action key the item does not offer says so instead
+of falling through to an editing command."
+  (evil-define-key* 'normal diff-haven-inbox-page-mode-map
+    (kbd "RET") #'diff-haven-inbox-page-open
+    "q" #'diff-haven-inbox-page-back
+    "g" #'diff-haven-inbox-page-refresh
+    "a" #'mr-x/review-inbox-page-approve
+    "m" #'mr-x/review-inbox-page-merge
+    "c" #'mr-x/review-inbox-page-comment
+    "x" #'mr-x/review-inbox-page-request-changes
+    "o" #'mr-x/review-inbox-page-browse))
+
 ;;;; Registration
 
 (diff-haven-provider-register 'forgejo

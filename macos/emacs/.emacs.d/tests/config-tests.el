@@ -3134,6 +3134,16 @@ are covered by review-keys-test.el."
   (should (eq (global-key-binding (kbd "s-i")) #'mr-x/chat-toggle))
   (should (eq (global-key-binding (kbd "s-I")) #'mr-x/chat-hop)))
 
+(ert-deftest config-test-review-inbox-leader-key ()
+  "SPC i opens the review inbox; the older review keys are unchanged.
+The page and its keys are covered by review-inbox-test.el."
+  (let ((leader-map (config-test--leader-map)))
+    (should (eq (lookup-key leader-map (kbd "i")) #'diff-haven-inbox))
+    (should (commandp #'diff-haven-inbox))
+    (should (eq (lookup-key leader-map (kbd "g r")) #'mr-x/review))
+    (should (eq (lookup-key leader-map (kbd "g R")) #'mr-x/pr-list))
+    (should (eq (lookup-key leader-map (kbd "g w")) #'diff-haven-session-resume))))
+
 (defconst config-test--viewer-languages
   '(("a.py" "import json\nx = data.get(1).row\n" "get" "row")
     ("a.ts" "const x = data.get(1);\n" "const" "get")

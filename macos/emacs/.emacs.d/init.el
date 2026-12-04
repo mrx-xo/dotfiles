@@ -4966,7 +4966,9 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "g r" '(mr-x/review :wk "review (PR here, else a range)")
         "g R" '(mr-x/pr-list :wk "pull requests (C-u pick repo)")
         "g w" '(diff-haven-session-resume :wk "review: back / resume (C-u pick)")
-        "g f" '(magit-fetch :wk "fetch"))
+        "g f" '(magit-fetch :wk "fetch")
+        ;; Everything reviewable: open pull requests, local ranges, paused reviews.
+        "i" '(diff-haven-inbox :wk "review inbox"))
 
       ;; Bind after agent-shell loads
       (with-eval-after-load 'agent-shell
@@ -8268,12 +8270,26 @@ The chat stays open; a hidden one is shown first."
   (use-package pr-workflow
     :ensure nil
     :commands (hydra-pr/body mr-x/review mr-x/pr-list mr-x/pr-diff mr-x/pr-merge
-               mr-x/pr-review-session mr-x/review-git-range diff-haven-session-resume)
+               mr-x/pr-review-session mr-x/review-git-range diff-haven-session-resume
+               diff-haven-inbox)
     :config
     (require 'diff-haven-author-agent)
     (require 'diff-haven-thread-agent)
     ;; Fix requests go to the author with C-c C-r; the glue is above.
-    (require 'diff-haven-fix))
+    (require 'diff-haven-fix)
+    ;; The review inbox (SPC i) lists Forgejo and GitHub pull requests
+    ;; through the providers in lisp/review-inbox.el, registered here so
+    ;; they are in place before the first SPC i.
+    (require 'review-inbox))
+
+  ;; The inbox's page: the author's handoff first, then the files.  The
+  ;; known projects are read each time the inbox asks, so a project added
+  ;; to projectile shows up without reloading anything.
+  (with-eval-after-load 'review-inbox
+    (setq diff-haven-inbox-page-function #'mr-x/review-inbox-page
+          diff-haven-inbox-directories #'mr-x/review-inbox-known-projects)
+    (with-eval-after-load 'evil
+      (mr-x/review-inbox-evil-keys)))
 
 
 
