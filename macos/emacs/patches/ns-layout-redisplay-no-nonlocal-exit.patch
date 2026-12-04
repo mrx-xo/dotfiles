@@ -1,0 +1,47 @@
+--- a/src/nsterm.m	2026-08-17 12:42:57
++++ b/src/nsterm.m	2026-12-03 10:45:58
+@@ -9367,6 +9367,24 @@
+    [NSView layout], because it may trigger another round of layout by
+    changing the frame size and recursive layout calls are banned.  It
+    appears to be safe to call redisplay here.  */
++static Lisp_Object
++ns_redisplay_in_layout (void *ignore)
++{
++  redisplay ();
++  return Qnil;
++}
++
++static Lisp_Object
++ns_redisplay_in_layout_exit (enum nonlocal_exit type, Lisp_Object value)
++{
++  /* Swallow the exit; the next ordinary redisplay finishes the job.
++     Say so in *Messages*, since the code that tried to exit carries on.  */
++  add_to_log ("Redisplay during NS layout: swallowed %s %S",
++              type == NONLOCAL_EXIT_THROW
++              ? build_string ("throw") : build_string ("signal"), value);
++  return Qnil;
++}
++
+ - (void)layoutSublayersOfLayer:(CALayer *)layer
+ {
+   if (!redisplaying_p && FRAME_GARBAGED_P (emacsframe))
+@@ -9380,7 +9398,18 @@
+       waiting_for_input = 0;
+       block_input ();
+ 
+-      redisplay ();
++      /* This runs inside Core Animation's layout pass, which keeps a
++         record on its own stack linked from the thread's transaction.
++         A non-local exit from redisplay (a quit, a throw-on-input, a
++         throw to top-level) would unwind past it with longjmp and
++         leave that record dangling; a later layer geometry change
++         then crashes in CA::Layer::property_did_change.  So nothing
++         may exit non-locally from here.  */
++      specpdl_ref count = SPECPDL_INDEX ();
++      specbind (Qinhibit_quit, Qt);
++      internal_catch_all (ns_redisplay_in_layout, NULL,
++                          ns_redisplay_in_layout_exit);
++      unbind_to (count, Qnil);
+ 
+       unblock_input ();
+       waiting_for_input = owfi;
