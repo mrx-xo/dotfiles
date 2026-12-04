@@ -11,53 +11,80 @@
 (require 'mr-x-crash-restore)
 (require 'mr-x-crash-bundle)
 
-(ert-deftest session-restore-test-missing-file-does-not-use-namesake ()
-  (let ((buffer (generate-new-buffer " *restore-namesake*"))
-        (directory (make-temp-file "restore-missing-" t)))
+;; A window that cannot be rebuilt gets a note, never a same-named buffer.
+(defun session-restore-test--note (leaf pattern)
+  "Replay LEAF; its window must hold a note matching PATTERN and be recorded."
+  (let ((mr-x/--restore-skipped nil) note)
+    (save-window-excursion
+      (mr-x/--restore-window-tree (selected-window) leaf)
+      (setq note (window-buffer)))
     (unwind-protect
-        (save-window-excursion
-          (let ((err (should-error
-                      (mr-x/--restore-window-tree
-                       (selected-window)
-                       (list :type 'leaf :buffer (buffer-name buffer)
-                             :file (expand-file-name "missing.txt" directory))))))
-            (should (string-match-p "missing.txt" (error-message-string err)))))
-      (kill-buffer buffer)
-      (delete-directory directory t))))
+        (with-current-buffer note
+          (should-not (equal (buffer-name) (plist-get leaf :buffer)))
+          (should (derived-mode-p 'special-mode))
+          (should (string-match-p pattern (buffer-string)))
+          (should (= 1 (length mr-x/--restore-skipped)))
+          (should (string-match-p pattern (cdar mr-x/--restore-skipped))))
+      (kill-buffer note))))
 
-(ert-deftest session-restore-test-handler-error-reaches-caller ()
-  (let ((buffer (generate-new-buffer " *restore-agent*")))
-    (unwind-protect
-        (save-window-excursion
-          (cl-letf (((symbol-function 'mr-x/crash-workspace-buffer)
-                     (lambda (&rest _) (error "fixture resume refused"))))
-            (let ((err (should-error
-                        (mr-x/--restore-window-tree
-                         (selected-window)
-                         (list :type 'leaf :buffer (buffer-name buffer)
-                               :restore-spec '(agent-shell :session-id "fixture"))))))
-              (should (string-match-p "fixture resume refused"
-                                      (error-message-string err))))))
-      (kill-buffer buffer))))
+(ert-deftest session-restore-test-missing-file-does-not-use-namesake ()
+  (with-temp-buffer
+    (session-restore-test--note
+     (list :type 'leaf :buffer (buffer-name) :file "/nonexistent-restore/missing.txt")
+     "missing.txt")))
+
+(ert-deftest session-restore-test-handler-error-becomes-note ()
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'mr-x/crash-workspace-buffer)
+               (lambda (&rest _) (error "fixture resume refused"))))
+      (session-restore-test--note
+       (list :type 'leaf :buffer (buffer-name)
+             :restore-spec '(agent-shell :session-id "fixture"))
+       "fixture resume refused"))))
 
 (ert-deftest session-restore-test-unavailable-handler-does-not-use-namesake ()
   (with-temp-buffer
-    (save-window-excursion
-      (cl-letf (((symbol-function 'agent-shell--resolve-preferred-config)
-                 (lambda () nil))
-                ((symbol-function 'agent-shell--start)
-                 (lambda (&rest _) (ert-fail "Must not start without config"))))
-        (should-error
-         (mr-x/--restore-window-tree
-          (selected-window)
-          (list :type 'leaf :buffer (buffer-name)
-                :restore-spec '(agent-shell :session-id "fixture"))))))))
+    (cl-letf (((symbol-function 'agent-shell--start)
+               (lambda (&rest _) (ert-fail "Must not start without config"))))
+      (session-restore-test--note
+       (list :type 'leaf :buffer (buffer-name)
+             :restore-spec '(agent-shell :session-id "fixture"))
+       "Restore handler failed"))))
 
-(ert-deftest session-restore-test-missing-plain-buffer-fails ()
-  (save-window-excursion
-    (should-error
-     (mr-x/--restore-window-tree
-      (selected-window) (list :type 'leaf :buffer (make-temp-name " *absent-restore-"))))))
+(ert-deftest session-restore-test-missing-plain-buffer-becomes-note ()
+  (session-restore-test--note
+   (list :type 'leaf :buffer "*absent-restore*") "no saved file"))
+
+(ert-deftest session-restore-test-quit-still-stops-restore ()
+  (cl-letf (((symbol-function 'find-file-noselect) (lambda (&rest _) (signal 'quit nil))))
+    (should (eq 'quit (condition-case nil
+                          (mr-x/--restore-window-tree
+                           (selected-window)
+                           (list :type 'leaf :buffer "x" :file (locate-library "ert")))
+                        (quit 'quit))))))
+
+(ert-deftest session-restore-test-split-that-does-not-fit-keeps-first-window ()
+  (let ((mr-x/--restore-skipped nil) (existing (generate-new-buffer " *restore-fit*")))
+    (unwind-protect
+        (save-window-excursion
+          (cl-letf (((symbol-function 'split-window) (lambda (&rest _) (error "too small"))))
+            (mr-x/--restore-window-tree
+             (selected-window)
+             (list :type 'split :direction :horizontal :sizes '(40 40)
+                   :children (list (list :type 'leaf :buffer (buffer-name existing))
+                                   (list :type 'leaf :buffer "lost")))))
+          (should (eq existing (window-buffer)))
+          (should (equal "lost" (caar mr-x/--restore-skipped))))
+      (kill-buffer existing))))
+
+(ert-deftest session-restore-test-skipped-report-logs-once-without-popup ()
+  (let ((mr-x/--restore-skipped '(("lost" . "gone"))) logged)
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type text &rest _) (push text logged))))
+      (should (string-match-p "1 window" (mr-x/--restore-skipped-report)))
+      (should (equal "" (mr-x/--restore-skipped-report)))
+      (should (= 1 (length logged)))
+      (should (string-match-p "lost: gone" (car logged))))))
 
 (ert-deftest session-restore-test-real-file-and-dired-and-existing-buffer ()
   (let* ((directory (make-temp-file "restore-success-" t))
@@ -88,7 +115,7 @@
           (kill-buffer buffer)))
       (delete-directory directory t))))
 
-(ert-deftest session-restore-test-bundle-kept-after-missing-file-and-retry-succeeds ()
+(ert-deftest session-restore-test-bundle-completes-despite-missing-file ()
   (let* ((user-emacs-directory (file-name-as-directory (make-temp-file "restore-bundle-" t)))
          (runs (expand-file-name "var/crash-recovery/runs/" user-emacs-directory))
          (file (expand-file-name "missing.txt" user-emacs-directory))
@@ -104,8 +131,7 @@
             (mr-x/crash-capture-save run identity (lambda () session) nil)
             (let* ((id (mr-x/crash-bundle-create store run))
                    (directory (mr-x/crash-bundle-directory store id))
-                   (info (mr-x/--crash-info))
-                   (digest (mr-x/crash-capture--digest (plist-get info :session))))
+                   (info (mr-x/--crash-info)))
               (cl-letf (((symbol-function 'make-frame) (lambda (&rest _) 'fixture-frame))
                         ((symbol-function 'delete-frame) (lambda (frame &rest _) (push frame deleted)))
                         ((symbol-function 'mr-x/--crash-replay-tree)
@@ -113,19 +139,12 @@
                         ((symbol-function 'mr-x/crash-recovery) #'ignore)
                         ((symbol-function 'mr-x/--crash-after-consume) #'ignore))
                 (mr-x/--crash-restore-bundle info)
-                (should (file-directory-p directory))
-                (let ((status (mr-x/crash-bundle-status directory)))
-                  (should (eq 'pending-frames (plist-get status :phase)))
-                  (should (= 1 (plist-get status :attempt)))
-                  (should (string-match-p "missing.txt" (plist-get status :last-error))))
-                (should (equal '(fixture-frame) deleted))
-                (should (equal digest (mr-x/crash-capture--digest (plist-get info :session))))
-                (write-region "Recovered file\n" nil file nil 'silent)
-                (mr-x/--crash-restore-bundle info)
-                (should (file-equal-p file (buffer-file-name (window-buffer))))
+                (should-not deleted)
+                (should (string-match-p "missing.txt"
+                                        (with-current-buffer (window-buffer) (buffer-string))))
+                ;; Nothing is retried: the bundle is done.
                 (should-not (file-exists-p directory))
                 (should-not (mr-x/crash-pending-p))))))
-      (when-let ((buffer (get-file-buffer file))) (kill-buffer buffer))
       (delete-directory user-emacs-directory t))))
 
 (provide 'session-restore-test)
