@@ -29,11 +29,14 @@
    (seq-find (lambda (row) (eql (alist-get 'number row) number)) (review-inbox-test--rows))))
 
 (defmacro review-inbox-test--with-hosts (hosts &rest body)
-  "Run BODY with HOSTS as `forgejo-hosts' and no remembered completeness."
+  "Run BODY with HOSTS as `forgejo-hosts' and no remembered completeness.
+Every host has an invented token, and auth-source is never read."
   (declare (indent 1))
   `(let ((forgejo-hosts (mapcar #'list ,hosts))
          (mr-x/review-inbox--forgejo-complete nil))
-     ,@body))
+     (cl-letf (((symbol-function 'forgejo--hosts-token) (lambda (_host) "invented-token"))
+               ((symbol-function 'forgejo--auth-source-token) #'ignore))
+       ,@body)))
 
 (defvar review-inbox-test--held nil
   "Search calls kept by `review-inbox-test--search-stub'.
@@ -204,6 +207,37 @@ The real `forgejo-api-get-paged' drives it, page by page."
       (should-not (mr-x/review-inbox--forgejo-covers
                    (list :kind 'github :owner "owner" :name "repo" :number 99))))))
 
+;; Closest: review-inbox-forgejo-list-keeps-a-failure-to-its-host, where a
+;; host is asked and fails; a host without a token is never asked at all.
+(ert-deftest review-inbox-forgejo-list-skips-a-host-without-a-token ()
+  (review-inbox-test--with-hosts (list review-inbox-test--host review-inbox-test--other)
+    (let ((calls nil) (answers nil)
+          (forgejo-token nil)
+          (forgejo-token-use-auth-source t)
+          (rows (review-inbox-test--rows)))
+      ;; Complete before its token went: it must not cover anything now.
+      (setf (alist-get review-inbox-test--other mr-x/review-inbox--forgejo-complete nil nil #'equal) t)
+      (cl-letf (((symbol-function 'forgejo--hosts-token)
+                 (lambda (host) (and (equal host review-inbox-test--host) "invented-token")))
+                ((symbol-function 'forgejo--auth-source-token) #'ignore)
+                ((symbol-function 'y-or-n-p) (lambda (prompt) (ert-fail (format "Asked: %s" prompt))))
+                ((symbol-function 'forgejo-api-get)
+                 (review-inbox-test--search-stub
+                  `((,review-inbox-test--host (,rows :total-count 2)))
+                  (lambda (call) (push call calls)))))
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers)))
+        (should (equal (mapcar #'car calls) (list review-inbox-test--host)))
+        (should (= (length (car answers)) 2))
+        (should-not (seq-some (lambda (i) (plist-get i :error)) (car answers)))
+        (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))
+        (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--other)))
+        ;; No host with a token: one empty answer, no request.
+        (setq calls nil answers nil)
+        (cl-letf (((symbol-function 'forgejo--hosts-token) #'ignore))
+          (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer answers))))
+        (should-not calls)
+        (should (equal answers '(nil)))))))
+
 (ert-deftest review-inbox-providers-registered-with-covers ()
   (dolist (name '(forgejo github))
     (let ((provider (alist-get name diff-haven-providers)))
@@ -335,6 +369,45 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
         (review-inbox-test--details item)
         (review-inbox-test--details item)
         (should (= fetches 2))))))
+
+;; Closest: review-inbox-details-failed-parts-are-named, where the file
+;; list request fails; here no request can be made, or it answers empty.
+(ert-deftest review-inbox-files-without-a-pull-request-recipe-fail-at-once ()
+  (let ((mr-x/review-inbox--files-cache (make-hash-table :test #'equal)))
+    (dolist (item (list (list :provider 'forgejo :key "k1" :title "No recipe")
+                        (list :provider 'forgejo :key "k2" :title "Local"
+                              :recipe '(:kind git-range :directory "/tmp/x/" :range "main...dev"))))
+      (let ((got 'none))
+        (mr-x/review-inbox--fetch-files item (lambda (files) (setq got files)))
+        (should (eq got 'failed)))
+      (cl-letf (((symbol-function 'mr-x/pr-readiness-fetch-recipe) #'ignore))
+        (let ((last (car (last (review-inbox-test--details item)))))
+          (should (equal (plist-get last :pending) '(checks)))
+          (should (equal (plist-get last :failed) '(files)))
+          (let ((text (review-inbox-test--page item last)))
+            (should (string-search "files unavailable" text))))))))
+
+(ert-deftest review-inbox-files-empty-list-is-no-files-changed ()
+  (let ((mr-x/review-inbox--files-cache (make-hash-table :test #'equal))
+        (item (review-inbox-test--item 3))
+        (fetches 0))
+    (cl-letf (((symbol-function 'mr-x/pr-readiness-fetch-recipe)
+               (lambda (_recipe callback) (funcall callback review-inbox-test--ready nil)))
+              ((symbol-function 'forgejo-api-get-all)
+               (lambda (_host _endpoint _params callback)
+                 (cl-incf fetches)
+                 (funcall callback nil '(:total-count 0)))))
+      (let* ((last (car (last (review-inbox-test--details item))))
+             (text (review-inbox-test--page item last)))
+        (should (plist-member last :files))
+        (should-not (plist-get last :files))
+        (should-not (plist-member last :failed))
+        (should (string-search "no files changed" text))
+        (should-not (string-search "files unavailable" text))
+        (should-not (string-search "Loading" text)))
+      ;; An empty list is an answer, kept like any other.
+      (review-inbox-test--details item)
+      (should (= fetches 1)))))
 
 ;;;; Actions
 
@@ -813,6 +886,26 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should-not (string-search "approve" text))
     (should-not (string-search "merge" text))))
 
+;; Closest: review-inbox-page-keys-follow-the-item; a finished review and
+;; the saved-review keys are a separate state of the page.
+(ert-deftest review-inbox-page-reviewed-and-saved-review-keys ()
+  (let* ((finished (append (list :finished (list :record nil)) (review-inbox-test--pr-item)))
+         (text (review-inbox-test--page finished (review-inbox-test--page-details)))
+         (keys (review-inbox-test--keys-line text)))
+    (should (string-search "reviewed" text))
+    (should-not (string-search "paused" text))
+    (should (string-prefix-p "RET reopen" keys))
+    (should (string-search "F finish   D delete saved review   g refresh   q back" keys)))
+  (let* ((paused (append (list :paused (list :record nil :place "step 4 of 9")) (review-inbox-test--pr-item)))
+         (keys (review-inbox-test--keys-line
+                (review-inbox-test--page paused (review-inbox-test--page-details)))))
+    (should (string-search "F finish" keys))
+    (should (string-search "D delete saved review" keys)))
+  ;; Nothing saved: no such keys.
+  (let ((keys (review-inbox-test--keys-line
+               (review-inbox-test--page (review-inbox-test--pr-item) (review-inbox-test--page-details)))))
+    (should-not (string-search "finish" keys))))
+
 (ert-deftest review-inbox-page-first-line-has-the-readiness ()
   (let* ((item (review-inbox-test--pr-item))
          (ready-text (mr-x/pr-readiness--text review-inbox-test--ready))
@@ -859,7 +952,8 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                        ("g" . diff-haven-inbox-page-refresh) ("a" . mr-x/review-inbox-page-approve)
                        ("m" . mr-x/review-inbox-page-merge) ("c" . mr-x/review-inbox-page-comment)
                        ("x" . mr-x/review-inbox-page-request-changes)
-                       ("o" . mr-x/review-inbox-page-browse)))
+                       ("o" . mr-x/review-inbox-page-browse)
+                       ("F" . diff-haven-inbox-page-finish) ("D" . diff-haven-inbox-page-delete)))
         (should (eq (key-binding (kbd key)) command)))
       ;; An action the item does not offer says so and changes nothing.
       (let ((text (buffer-string)) (said nil))

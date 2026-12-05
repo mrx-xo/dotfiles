@@ -3237,6 +3237,7 @@ The page and its keys are covered by review-inbox-test.el."
 
 (defvar diff-haven-inbox-page-function)
 (defvar diff-haven-inbox-directories)
+(defvar diff-haven-inbox-finish-closed)
 (defvar diff-haven-providers)
 (declare-function mr-x/review-inbox-bootstrap "init")
 (declare-function mr-x/review-inbox-page "review-inbox")
@@ -3274,6 +3275,7 @@ The page and its keys are covered by review-inbox-test.el."
         (mr-x/review-inbox-bootstrap))
       (should (eq diff-haven-inbox-page-function #'mr-x/review-inbox-page))
       (should (eq diff-haven-inbox-directories #'mr-x/review-inbox-known-projects))
+      (should (eq diff-haven-inbox-finish-closed t))
       (should (alist-get 'forgejo diff-haven-providers))
       (should (alist-get 'github diff-haven-providers)))))
 

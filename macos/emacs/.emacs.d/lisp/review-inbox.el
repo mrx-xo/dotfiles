@@ -6,7 +6,7 @@
 ;; - `forgejo': the open pull requests of every repository of each host in
 ;;   `forgejo-hosts', one paged search per host, through the forgejo
 ;;   package's own API function and credentials; each host's rows appear
-;;   as they arrive.
+;;   as they arrive.  A host with no stored token is not asked at all.
 ;; - `github': the open pull requests of the GitHub repositories Forge
 ;;   tracks among `diff-haven-inbox-directories', read from Forge's database.
 ;;
@@ -35,6 +35,8 @@
 (defvar mr-x/pr-recipe)
 (defvar mr-x/review-pr-action-retries)
 (declare-function forgejo-api-get-all "forgejo-api")
+(declare-function forgejo--hosts-token "forgejo")
+(declare-function forgejo--auth-source-token "forgejo")
 (declare-function forgejo-api-get-paged "forgejo-api")
 (declare-function forgejo-utils-browse-pull "forgejo-utils")
 (declare-function forge-get-repository "forge-repo")
@@ -120,11 +122,12 @@ With a handoff block, the description is BODY without the hidden route."
 ;;;; Actions
 
 (defun mr-x/review-inbox--recipe (item)
-  "ITEM's recipe: its own, or that of the paused review it stands for.
-A paused review its provider no longer lists is an orphan row whose recipe
-is only in its saved record."
+  "ITEM's recipe: its own, or that of the saved review it stands for.
+A saved review, paused or finished, its provider no longer lists is an
+orphan row whose recipe is only in its saved record."
   (or (plist-get item :recipe)
-      (plist-get (plist-get (plist-get item :paused) :record) :recipe)))
+      (plist-get (plist-get (or (plist-get item :paused) (plist-get item :finished)) :record)
+                 :recipe)))
 
 (defun mr-x/review-inbox-page-recipe (&optional buffer)
   "The recipe of the item the inbox page BUFFER shows now, or nil.
@@ -182,9 +185,12 @@ A closed pull request, or one no longer listed, only opens in the browser."
   "File lists of pull requests by (KEY . UPDATED) of their item.")
 
 (defun mr-x/review-inbox--fetch-files (item callback)
-  "Fetch ITEM's file list; call CALLBACK with its entries, or nil on failure."
-  (let ((recipe (mr-x/review-inbox--recipe item))
-        (done (lambda (rows) (funcall callback (and rows (mapcar #'mr-x/review-inbox--file rows))))))
+  "Fetch ITEM's file list; call CALLBACK with its entries, or `failed'.
+An empty list is an answer: the pull request changes no file.  A recipe
+that is missing or of another kind fails at once."
+  (let* ((recipe (mr-x/review-inbox--recipe item))
+         (done (lambda (rows) (funcall callback (mapcar #'mr-x/review-inbox--file rows))))
+         (fail (lambda () (funcall callback 'failed))))
     (pcase (plist-get recipe :kind)
       ('forgejo
        (forgejo-api-get-all
@@ -192,27 +198,30 @@ A closed pull request, or one no longer listed, only opens in the browser."
         (format "repos/%s/%s/pulls/%d/files" (plist-get recipe :owner) (plist-get recipe :repo)
                 (plist-get recipe :number))
         '(("limit" . "50"))
-        (lambda (rows headers) (funcall done (and (not (plist-get headers :partial)) rows)))))
+        (lambda (rows headers) (if (plist-get headers :partial) (funcall fail) (funcall done rows)))))
       ('github
        (let ((repo (with-temp-buffer
                      (setq default-directory (plist-get recipe :directory))
                      (forge-get-repository :tracked? nil 'notatpt))))
          (if (not repo)
-             (funcall done nil)
+             (funcall fail)
            (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d/files" (plist-get recipe :number))
              '((per_page . 100))
              :unpaginate t
              :callback (lambda (rows &rest _) (funcall done rows))
-             :errorback (lambda (&rest _) (funcall done nil)))))))))
+             :errorback (lambda (&rest _) (funcall fail))))))
+      (_ (funcall fail)))))
 
 (defun mr-x/review-inbox--files (item callback)
-  "Call CALLBACK with ITEM's file list, from the cache or fetched; nil on failure."
-  (let ((key (cons (plist-get item :key) (plist-get item :updated))))
-    (if-let* ((files (gethash key mr-x/review-inbox--files-cache)))
+  "Call CALLBACK with ITEM's file list, from the cache or fetched, or `failed'.
+A list, empty ones included, is cached; a failure is asked again."
+  (let* ((key (cons (plist-get item :key) (plist-get item :updated)))
+         (files (gethash key mr-x/review-inbox--files-cache 'none)))
+    (if (listp files)
         (funcall callback files)
       (mr-x/review-inbox--fetch-files
        item (lambda (files)
-              (when files (puthash key files mr-x/review-inbox--files-cache))
+              (when (listp files) (puthash key files mr-x/review-inbox--files-cache))
               (funcall callback files))))))
 
 (defconst mr-x/review-inbox--parts '(checks files)
@@ -263,7 +272,7 @@ part that fails is answered at once and listed in :failed."
         (error (finish 'checks nil t)))
       (condition-case nil
           (mr-x/review-inbox--files item (lambda (files)
-                                           (if files
+                                           (if (listp files)
                                                (finish 'files (list :files files))
                                              (finish 'files nil t))))
         (error (finish 'files nil t))))))
@@ -285,6 +294,22 @@ Nil while that search is still paging.")
   "The URLs of the hosts in `forgejo-hosts'."
   (mapcar (lambda (entry) (if (consp entry) (car entry) entry))
           (bound-and-true-p forgejo-hosts)))
+
+(defun mr-x/review-inbox--forgejo-token-p (host)
+  "Non-nil unless HOST is known to have no stored token.
+Looks where `forgejo-token' looks, without its offer to make one: never
+prompts, and the token itself is neither kept nor shown.  While the
+forgejo package is not loaded nothing is known, and the host is asked."
+  (if (not (fboundp 'forgejo--hosts-token))
+      t
+    (condition-case nil
+        (and (or (forgejo--hosts-token host)
+                 (and (bound-and-true-p forgejo-token-use-auth-source)
+                      (fboundp 'forgejo--auth-source-token)
+                      (forgejo--auth-source-token host))
+                 (bound-and-true-p forgejo-token))
+             t)
+      (error nil))))
 
 (defun mr-x/review-inbox--forgejo-item (host row)
   "The inbox item for the search ROW, an open pull request on HOST."
@@ -323,9 +348,17 @@ of all hosts, so a slow or failing host never hides another's rows.  A
 host whose search fails gives one item carrying :error, beside the rows
 of the pages it did list.  A host covers its pull requests, see
 `mr-x/review-inbox--forgejo-covers', only once all its pages arrived
-without error."
+without error.  A host with no stored token is skipped: no request, no
+error item, and it covers nothing."
   (unless (fboundp 'forgejo-api-get-paged) (require 'forgejo-api nil t))
-  (let* ((hosts (mr-x/review-inbox--forgejo-hosts))
+  (let* ((hosts (seq-filter
+                 (lambda (host)
+                   (or (mr-x/review-inbox--forgejo-token-p host)
+                       (progn (setf (alist-get (mr-x/review-inbox--host host)
+                                               mr-x/review-inbox--forgejo-complete nil nil #'equal)
+                                    nil)
+                              nil)))
+                 (mr-x/review-inbox--forgejo-hosts)))
          (answers (make-vector (length hosts) nil)))
     (if (null hosts)
         (funcall callback nil)
@@ -762,10 +795,11 @@ The rest follow as they came; text before any heading is called Notes."
     (insert "\n")))
 
 (defun mr-x/review-inbox--state (item)
-  "ITEM's state for the second line: paused with its place, closed; or nil."
+  "ITEM's state for the second line: paused with its place, reviewed, closed."
   (let ((place (plist-get (plist-get item :paused) :place)))
-    (string-join (delq nil (list (and (plist-get item :paused)
-                                      (if place (format "paused, %s" place) "paused"))
+    (string-join (delq nil (list (cond ((plist-get item :paused)
+                                        (if place (format "paused, %s" place) "paused"))
+                                       ((plist-get item :finished) "reviewed"))
                                  (and (plist-get item :closed) "closed")))
                  ", ")))
 
@@ -835,14 +869,29 @@ The rest follow as they came; text before any heading is called Notes."
     (when parts
       (insert (string-join parts (mr-x/review-inbox--face "  ·  " 'font-lock-punctuation-face)) "\n\n"))))
 
+(defconst mr-x/review-inbox--saved-keys
+  '(("F" diff-haven-inbox-page-finish "finish")
+    ("D" diff-haven-inbox-page-delete "delete saved review"))
+  "Page keys for an item with a saved review, when the package offers them.")
+
+(defun mr-x/review-inbox--saved-keys (item)
+  "The (KEY . LABEL) of the saved-review keys ITEM's page offers."
+  (when (or (plist-get item :paused) (plist-get item :finished))
+    (delq nil (mapcar (pcase-lambda (`(,key ,command ,label))
+                        (and (fboundp command) (cons key label)))
+                      mr-x/review-inbox--saved-keys))))
+
 (defun mr-x/review-inbox--insert-keys (item details)
   "Insert the keys line: what ITEM offers, from its state and DETAILS' :actions."
   (insert (string-join
            (mapcar (pcase-lambda (`(,key . ,label))
                      (concat (mr-x/review-inbox--face key '(bold font-lock-function-name-face)) " " label))
-                   (append (list (cons "RET" (if (plist-get item :paused) "resume" "review")))
+                   (append (list (cons "RET" (cond ((plist-get item :paused) "resume")
+                                                   ((plist-get item :finished) "reopen")
+                                                   (t "review"))))
                            (mapcar (lambda (action) (cons (car action) (nth 1 action)))
                                    (plist-get details :actions))
+                           (mr-x/review-inbox--saved-keys item)
                            '(("g" . "refresh") ("q" . "back"))))
            "   ")
           "\n"))
@@ -865,8 +914,11 @@ unavailable\" for :failed ones."
                  "\n\n"))
         (t (mr-x/review-inbox--insert-story details)
            (mr-x/review-inbox--insert-files (plist-get details :files))
-           (when (and (not (plist-get details :files)) (memq 'files (plist-get details :failed)))
-             (insert (mr-x/review-inbox--face "  files unavailable" 'shadow) "\n\n"))
+           (cond ((plist-get details :files))
+                 ((memq 'files (plist-get details :failed))
+                  (insert (mr-x/review-inbox--face "  files unavailable" 'shadow) "\n\n"))
+                 ((plist-member details :files)
+                  (insert (mr-x/review-inbox--face "  no files changed" 'shadow) "\n\n")))
            (when (plist-get details :pending)
              (insert (mr-x/review-inbox--face "  Loading…" 'shadow) "\n\n"))))
   (mr-x/review-inbox--insert-counts details)
@@ -935,7 +987,10 @@ of falling through to an editing command."
     "m" #'mr-x/review-inbox-page-merge
     "c" #'mr-x/review-inbox-page-comment
     "x" #'mr-x/review-inbox-page-request-changes
-    "o" #'mr-x/review-inbox-page-browse))
+    "o" #'mr-x/review-inbox-page-browse)
+  (pcase-dolist (`(,key ,command ,_label) mr-x/review-inbox--saved-keys)
+    (when (fboundp command)
+      (evil-define-key* 'normal diff-haven-inbox-page-mode-map key command))))
 
 ;;;; Registration
 
