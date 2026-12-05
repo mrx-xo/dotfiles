@@ -5022,7 +5022,9 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "g r" '(mr-x/review :wk "review (PR here, else a range)")
         "g R" '(mr-x/pr-list :wk "pull requests (C-u pick repo)")
         "g w" '(diff-haven-session-resume :wk "review: back / resume (C-u pick)")
-        "g f" '(magit-fetch :wk "fetch"))
+        "g f" '(magit-fetch :wk "fetch")
+        ;; Everything reviewable: open pull requests, local ranges, paused reviews.
+        "i" '(diff-haven-inbox :wk "review inbox"))
 
       ;; Bind after agent-shell loads
       (with-eval-after-load 'agent-shell
@@ -8353,7 +8355,37 @@ The chat stays open; a hidden one is shown first."
     (require 'diff-haven-author-agent)
     (require 'diff-haven-thread-agent)
     ;; Fix requests go to the author with C-c C-r; the glue is above.
-    (require 'diff-haven-fix))
+    (require 'diff-haven-fix)
+    ;; The review inbox's forge providers come in through the inbox's own
+    ;; setup below, so they are in place whichever of the two loads first.
+    (require 'diff-haven-inbox))
+
+  ;; The review inbox (SPC i) is the package's own command: local branches
+  ;; and paused reviews need neither Forge nor forgejo.  Once it loads, the
+  ;; PR workflow brings the Forgejo and GitHub providers
+  ;; (lisp/review-inbox.el); without Forge or forgejo the inbox still opens,
+  ;; and one message says why those rows are missing.
+  (defun mr-x/review-inbox-bootstrap ()
+    "Load the inbox's forge providers and set its page and known projects.
+The page: the author's handoff first, then the files.  The known projects
+are read each time the inbox asks, so a project added to projectile shows
+up without reloading anything."
+    (condition-case err
+        (progn
+          (require 'pr-workflow)
+          (require 'review-inbox)
+          (setq diff-haven-inbox-page-function #'mr-x/review-inbox-page
+                diff-haven-inbox-directories #'mr-x/review-inbox-known-projects)
+          (with-eval-after-load 'evil
+            (mr-x/review-inbox-evil-keys)))
+      (error
+       (message "Review inbox: Forgejo and GitHub pull requests are unavailable (%s); local branches and paused reviews still list"
+                (error-message-string err)))))
+
+  (use-package diff-haven-inbox
+    :ensure nil
+    :commands (diff-haven-inbox)
+    :config (mr-x/review-inbox-bootstrap))
 
 
 

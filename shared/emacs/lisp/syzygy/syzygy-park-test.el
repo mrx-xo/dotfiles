@@ -531,7 +531,7 @@ The assertion is truename-based, so `/private/var' (the macOS case) needs no
 (ert-deftest syzygy-park-review-origin-maps-region-to-source-lines ()
   (skip-unless (featurep 'diff-haven-session-test))
   (save-window-excursion
-    (let ((s (diff-haven-session-start (diff-haven-session-test--source diff-haven-session-test--spec))))
+    (let ((s (diff-haven-session-start (diff-haven-session-test--changeset diff-haven-session-test--spec))))
       (unwind-protect
           (with-current-buffer (diff-haven-session-new-buffer s)
             (goto-char (point-min)) (forward-line 1)
@@ -547,11 +547,11 @@ The assertion is truename-based, so `/private/var' (the macOS case) needs no
   (save-window-excursion
     (let ((transient-mark-mode t)
           (s (diff-haven-session-start
-              (diff-haven-session-test--source
+              (diff-haven-session-test--changeset
                '(("new.txt" renamed "a\nb\n" "a\nB\nextra\n"))))))
       (unwind-protect
           (progn
-            (setf (diff-haven-source-origin (diff-haven-session-source s))
+            (setf (diff-haven-changeset-origin (diff-haven-session-changeset s))
                   (lambda (file start end)
                     (list :label (format "%s:%d-%d"
                                          (plist-get file :origin-path) start end))))

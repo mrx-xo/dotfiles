@@ -15,7 +15,7 @@
 (require 'forgejo-review)
 (require 'forgejo-merge)
 (require 'forgejo-review-ediff)
-(require 'diff-haven-source)
+(require 'diff-haven-changeset)
 (require 'diff-haven-session)
 (require 'diff-haven-panel)
 (require 'diff-haven-store)
@@ -43,36 +43,55 @@
 
 (defvar diff-haven-pane--session)
 (defvar diff-haven-panel--session)
-(declare-function diff-haven-session-source "diff-haven-session")
-(declare-function diff-haven-source-recipe "diff-haven-source")
+(declare-function diff-haven-session-changeset "diff-haven-session")
+(declare-function diff-haven-changeset-recipe "diff-haven-changeset")
 (declare-function diff-haven-session--other-frame "diff-haven-session")
+
+(defvar-local mr-x/pr-recipe nil
+  "Recipe of the pull request the PR commands act on in this buffer, or nil.
+Bound around a PR command run for one pull request outside a review
+session.  It comes before anything else the buffer shows, except a review
+inbox page's own item, which `mr-x/review-inbox-page-recipe' gives.")
+
+(declare-function mr-x/review-inbox-page-recipe "review-inbox" (&optional buffer))
 
 (defun mr-x/pr--session-context ()
   "The PR context of the review session this pane or panel shows.
 Nil outside a review, and for a review of a git range, which has no PR."
   (when-let* ((session (or (bound-and-true-p diff-haven-pane--session)
                            (bound-and-true-p diff-haven-panel--session)))
-              (recipe (diff-haven-source-recipe (diff-haven-session-source session))))
-    (pcase (plist-get recipe :kind)
-      ('forgejo
-       (list :backend 'forgejo :host (plist-get recipe :host)
-             :owner (plist-get recipe :owner) :name (plist-get recipe :repo)
-             :number (plist-get recipe :number)))
-      ('github
-       (let* ((default-directory (plist-get recipe :directory))
-              (repo (forge-get-repository :tracked?))
-              (pr (and repo (forge-get-pullreq repo (plist-get recipe :number)))))
-         (when (and repo pr)
-           (list :backend 'github :repository repo :pullreq pr
-                 :host (concat "https://" (oref repo githost))
-                 :owner (oref repo owner) :name (oref repo name)
-                 :number (plist-get recipe :number))))))))
+              (recipe (diff-haven-changeset-recipe (diff-haven-session-changeset session))))
+    (mr-x/pr--recipe-context recipe)))
+
+(defun mr-x/pr--recipe-context (recipe)
+  "The PR context of RECIPE, a forgejo or github review recipe, or nil.
+A GitHub recipe needs its clone tracked by Forge, with the PR in Forge's
+database."
+  (pcase (plist-get recipe :kind)
+    ('forgejo
+     (list :backend 'forgejo :host (plist-get recipe :host)
+           :owner (plist-get recipe :owner) :name (plist-get recipe :repo)
+           :number (plist-get recipe :number)))
+    ('github
+     (let* ((default-directory (plist-get recipe :directory))
+            (repo (forge-get-repository :tracked?))
+            (pr (and repo (forge-get-pullreq repo (plist-get recipe :number)))))
+       (when (and repo pr)
+         (list :backend 'github :repository repo :pullreq pr
+               :host (concat "https://" (oref repo githost))
+               :owner (oref repo owner) :name (oref repo name)
+               :number (plist-get recipe :number)))))))
 
 (defun mr-x/pr-context (&optional require-pr)
   "Resolve the current repository and, when available, pull request.
 REQUIRE-PR means to reject contexts without a specific PR.
-A review pane or panel answers with the PR its session reviews."
-  (let* ((session (mr-x/pr--session-context))
+A review inbox page answers with the PR it shows now, a buffer with
+`mr-x/pr-recipe' with that PR, and a review pane or panel with the PR
+its session reviews."
+  (let* ((recipe (or (and (fboundp 'mr-x/review-inbox-page-recipe) (mr-x/review-inbox-page-recipe))
+                     mr-x/pr-recipe))
+         (session (or (and recipe (mr-x/pr--recipe-context recipe))
+                      (mr-x/pr--session-context)))
          (fj (and (not session) (bound-and-true-p forgejo-repo--host)
                   (or (derived-mode-p 'forgejo-pull-list-mode 'forgejo-pull-view-mode)
                       (and (derived-mode-p 'diff-mode)
@@ -271,12 +290,15 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
          (path (format "/repos/:owner/:repo/pulls/%d" number))
          (origin (current-buffer))
          (valid (lambda ()
-                  (and (buffer-live-p origin)
-                       (with-current-buffer origin
-                         (let ((current (ignore-errors (mr-x/pr-context t))))
-                           (cl-every (lambda (key) (equal (plist-get context key)
-                                                         (plist-get current key)))
-                                     '(:backend :host :owner :name :number))))))))
+                  (or (and (buffer-live-p origin)
+                           (with-current-buffer origin
+                             (let ((current (ignore-errors (mr-x/pr-context t))))
+                               (cl-every (lambda (key) (equal (plist-get context key)
+                                                             (plist-get current key)))
+                                         '(:backend :host :owner :name :number)))))
+                      (progn (message "Merge of %s/%s#%d stopped: its buffer no longer shows it"
+                                      (plist-get context :owner) (plist-get context :name) number)
+                             nil)))))
     (forge--rest repo "GET" "/repos/:owner/:repo" nil
       :callback
       (lambda (settings &rest _)
@@ -340,71 +362,86 @@ From a diff, return to the PR detail so the diff can be reopened afterward."
   (or (mr-x/forgejo-ediff-available-p)
       (and (mr-x/pr--github-review-context) t)))
 
-(defun mr-x/pr--github-review-source (c)
-  "A review source for GitHub PR context C, read from its local clone."
+(defun mr-x/pr--github-review-changeset (c)
+  "A review changeset for GitHub PR context C, read from its local clone."
   (let* ((repo (plist-get c :repository))
          (pr (plist-get c :pullreq))
          (dir (or (forge-get-worktree repo)
                   (user-error "Review needs a local clone of %s/%s"
                               (plist-get c :owner) (plist-get c :name)))))
-    (diff-haven-source-github-pr dir (plist-get c :owner) (plist-get c :name) (plist-get c :number)
-                             :title (oref pr title)
-                             :base-ref (oref pr base-ref) :head-ref (oref pr head-ref)
-                             :base-rev (oref pr base-rev) :head-rev (oref pr head-rev))))
+    (diff-haven-changeset-github-pr dir (plist-get c :owner) (plist-get c :name) (plist-get c :number)
+                                :title (oref pr title)
+                                :base-ref (oref pr base-ref) :head-ref (oref pr head-ref)
+                                :base-rev (oref pr base-rev) :head-rev (oref pr head-rev))))
 
 (defun mr-x/pr-review-session (&optional fresh)
   "Review this PR one file at a time: an open Forgejo PR diff, or a GitHub PR."
   (interactive)
-  (let ((source
+  (let ((changeset
          (cond
           ((mr-x/forgejo-ediff-available-p)
-           (diff-haven-source-forgejo-pr forgejo-repo--host forgejo-repo--owner forgejo-repo--name
-                                     forgejo-diff--pr-number (diff-haven-source-forgejo-patch-files)))
+           (diff-haven-changeset-forgejo-pr forgejo-repo--host forgejo-repo--owner forgejo-repo--name
+                                        forgejo-diff--pr-number (diff-haven-changeset-forgejo-patch-files)))
           ((mr-x/pr--github-review-context)
-           (mr-x/pr--github-review-source (mr-x/pr--github-review-context)))
+           (mr-x/pr--github-review-changeset (mr-x/pr--github-review-context)))
           (t (user-error "Open a Forgejo PR diff (SPC , d) or a GitHub PR first")))))
     ;; A review quit with a walkthrough comes back as it was left.
     (if fresh
-        (let ((session (diff-haven-session-start source)))
+        (let ((session (diff-haven-session-start changeset)))
           (diff-haven-panel-open session)
           session)
-      (diff-haven-store-open source))))
+      (diff-haven-store-open changeset))))
+
+(defun mr-x/pr--forgejo-diff-request (host owner repo number fn)
+  "Call FN with the URL of the patch of Forgejo PR NUMBER of OWNER/REPO on HOST.
+Inside FN, `url-request-method' and `url-request-extra-headers' carry the
+request and HOST's token, so a `url-retrieve' there sends them; the token
+goes nowhere else.  A trailing slash on HOST is dropped.  Return FN's value."
+  (let* ((host (string-trim-right host "/+"))
+         (url-request-method "GET")
+         (url-request-extra-headers
+          `(("Authorization" . ,(encode-coding-string
+                                 (concat "token " (forgejo-token host)) 'ascii)))))
+    (funcall fn (format "%s/api/v1/repos/%s/%s/pulls/%d.diff" host owner repo number))))
+
+(defun mr-x/pr--response-body ()
+  "The body of the HTTP response in the current buffer, after its headers."
+  (goto-char (point-min))
+  (re-search-forward "\r?\n\r?\n" nil t)
+  (buffer-substring-no-properties (point) (point-max)))
 
 (defun mr-x/pr--review-forgejo (host owner repo number &optional after-refresh)
   "Fetch Forgejo PR NUMBER of OWNER/REPO on HOST, then review it.
 Needs no PR buffer: this is the route from a PR list row or details.
-With AFTER-REFRESH, open fresh source content and call it with the new session."
-  (let ((url-request-method "GET")
-        (url-request-extra-headers
-         `(("Authorization" . ,(encode-coding-string
-                                (concat "token " (forgejo-token host)) 'ascii)))))
-    ;; Same request and diff buffer as `forgejo-pull-view-diff', so the
-    ;; session sees exactly what the raw PR diff would have shown.
-    (url-retrieve
-     (format "%s/api/v1/repos/%s/%s/pulls/%d.diff" host owner repo number)
-     (lambda (status)
-       (let ((response (current-buffer)))
-         (unwind-protect
-             (condition-case err
-                 (if (and after-refresh diff-haven-session--current)
-                     (message "PR refresh skipped: another review is already open")
-                   (if-let ((failure (plist-get status :error)))
-                     (message "PR review: fetching %s/%s#%d failed: %S" owner repo number failure)
-                   (goto-char (point-min))
-                   (re-search-forward "\r?\n\r?\n" nil t)
-                   (let ((text (buffer-substring-no-properties (point) (point-max)))
-                         (name (format "*forgejo-diff: %s/%s#%d*" owner repo number)))
-                     ;; It also switches the selected window to the diff;
-                     ;; only the review frames should appear.
-                     (save-window-excursion
-                       (forgejo-view--show-diff-buffer name text host owner repo number))
-                     (let ((session (with-current-buffer name
-                                      (if after-refresh (mr-x/pr-review-session t)
-                                        (mr-x/pr-review-session)))))
-                       (when after-refresh (funcall after-refresh session))))))
-               (error (message "PR review: %s" (error-message-string err))))
-           (when (buffer-live-p response) (kill-buffer response)))))
-     nil t)))
+With AFTER-REFRESH, open fresh changeset content and call it with the new session."
+  ;; Same request and diff buffer as `forgejo-pull-view-diff', so the
+  ;; session sees exactly what the raw PR diff would have shown.
+  (mr-x/pr--forgejo-diff-request
+   host owner repo number
+   (lambda (url)
+     (url-retrieve
+      url
+      (lambda (status)
+        (let ((response (current-buffer)))
+          (unwind-protect
+              (condition-case err
+                  (if (and after-refresh diff-haven-session--current)
+                      (message "PR refresh skipped: another review is already open")
+                    (if-let ((failure (plist-get status :error)))
+                        (message "PR review: fetching %s/%s#%d failed: %S" owner repo number failure)
+                      (let ((text (mr-x/pr--response-body))
+                            (name (format "*forgejo-diff: %s/%s#%d*" owner repo number)))
+                        ;; It also switches the selected window to the diff;
+                        ;; only the review frames should appear.
+                        (save-window-excursion
+                          (forgejo-view--show-diff-buffer name text host owner repo number))
+                        (let ((session (with-current-buffer name
+                                         (if after-refresh (mr-x/pr-review-session t)
+                                           (mr-x/pr-review-session)))))
+                          (when after-refresh (funcall after-refresh session))))))
+                (error (message "PR review: %s" (error-message-string err))))
+            (when (buffer-live-p response) (kill-buffer response)))))
+      nil t))))
 
 (defun mr-x/pr-review-open (url)
   "Start a review session for the Forgejo PR at URL, skipping the PR views.
@@ -440,23 +477,37 @@ while it does, the action tries again on its own."
       (select-frame-set-input-focus (or (diff-haven-session--other-frame session) (make-frame))))
     (mr-x/review-pr--attempt command pane session mr-x/review-pr-action-retries here)))
 
-(defun mr-x/review-pr--attempt (command pane session retries &optional here)
-  "Run COMMAND in PANE for SESSION; on a loading PR view, retry RETRIES times.
-HERE keeps the windows as they were once COMMAND returns."
-  (when (buffer-live-p pane)
+(defvar mr-x/pr-action-retry-delay 0.7
+  "Seconds a PR action waits before trying again while its PR view loads.")
+
+(defun mr-x/pr-run-retrying (buffer command retries &optional after here)
+  "Run COMMAND in BUFFER; while its Forgejo PR view loads, retry RETRIES times.
+A Forgejo PR view loads asynchronously and the PR commands signal \"PR
+details are loading\" until it has.  AFTER, when non-nil, is called with
+no arguments once COMMAND has run.  HERE keeps the windows as they were
+once COMMAND returns."
+  (if (not (buffer-live-p buffer))
+      (message "PR action not run: its buffer was closed")
     (condition-case err
         (progn
           (if here
-              (save-window-excursion (with-current-buffer pane (funcall command)))
-            (with-current-buffer pane (funcall command)))
-          ;; The action posts later from its compose buffer; `gr' refetches too.
-          (mr-x/pr-readiness-fetch session))
+              (save-window-excursion (with-current-buffer buffer (funcall command)))
+            (with-current-buffer buffer (funcall command)))
+          (when after (funcall after)))
       (user-error
        (let ((loading (string-match-p "\\`PR details are loading" (error-message-string err))))
          (cond ((and loading (> retries 0))
-                (run-at-time 0.7 nil #'mr-x/review-pr--attempt command pane session (1- retries) here))
-               (loading (message "PR details did not load; try %s again" command))
+                (run-at-time mr-x/pr-action-retry-delay nil
+                             #'mr-x/pr-run-retrying buffer command (1- retries) after here))
+               (loading (message "PR details did not load; try %s again"
+                                 (if (symbolp command) command "the action")))
                (t (signal (car err) (cdr err)))))))))
+
+(defun mr-x/review-pr--attempt (command pane session retries &optional here)
+  "Run COMMAND in PANE for SESSION; on a loading PR view, retry RETRIES times.
+HERE keeps the windows as they were once COMMAND returns."
+  ;; The action posts later from its compose buffer; `gr' refetches too.
+  (mr-x/pr-run-retrying pane command retries (lambda () (mr-x/pr-readiness-fetch session)) here))
 
 (defun mr-x/review-pr--draft-session ()
   "The review session of this pane or panel when it holds forge draft comments.
@@ -542,7 +593,7 @@ general comment in the main frame."
 
 (defun mr-x/pr-submit-review (session verdict summary drafts success failure)
   "Post a review of SESSION's PR.  For `diff-haven-comment-submit-function'."
-  (let* ((recipe (diff-haven-source-recipe (diff-haven-session-source session)))
+  (let* ((recipe (diff-haven-changeset-recipe (diff-haven-session-changeset session)))
          (number (plist-get recipe :number))
          (posted (lambda (&rest _)
                    (funcall success)
@@ -694,7 +745,7 @@ For `diff-haven-panel-bar-functions'."
   "Fetch merge readiness for SESSION's PR and show it in the top bar.
 Nothing happens for a review of a git range."
   (let* ((session (or session diff-haven-session--current))
-         (recipe (and session (diff-haven-source-recipe (diff-haven-session-source session)))))
+         (recipe (and session (diff-haven-changeset-recipe (diff-haven-session-changeset session)))))
     (pcase (plist-get recipe :kind)
       ('forgejo (mr-x/pr-readiness--fetch-forgejo session recipe))
       ('github (mr-x/pr-readiness--fetch-github session recipe)))))
@@ -718,17 +769,22 @@ Nothing happens for a review of a git range."
     (when (eq session diff-haven-session--current)
       (diff-haven-panel--show-bar session))))
 
-(defun mr-x/pr-readiness--fetch-forgejo (session recipe)
-  "Fetch Forgejo readiness for SESSION from RECIPE."
+(defun mr-x/pr-readiness--fetch-forgejo-recipe (recipe callback)
+  "Fetch Forgejo readiness for RECIPE and call CALLBACK with it."
   (let* ((host (plist-get recipe :host))
          (owner (plist-get recipe :owner)) (repo (plist-get recipe :repo))
          (base (format "repos/%s/%s/pulls/%d" owner repo (plist-get recipe :number)))
-         (fail (lambda (err) (mr-x/pr-readiness--fail session (plist-get err :message)))))
-    (puthash session 'loading mr-x/pr-readiness--table)
+         (pr nil)
+         (fail (lambda (err)
+                 (let ((message (plist-get err :message)))
+                   (funcall callback
+                            (list :error (if (stringp message) message (format "%S" message)))
+                            pr)))))
     (forgejo-api-get
      host base nil
-     (lambda (pr _headers)
-       (mr-x/pr-handoff--collect session pr)
+     (lambda (pr-alist _headers)
+       (setq pr pr-alist)
+       (funcall callback nil pr)
        (forgejo-api-get
         host (concat base "/reviews") nil
         (lambda (reviews _headers)
@@ -737,27 +793,28 @@ Nothing happens for a review of a git range."
                         (alist-get 'sha (alist-get 'head pr)))
            nil
            (lambda (status _headers)
-             (mr-x/pr-readiness--store session (mr-x/pr-readiness--parse-forgejo pr reviews status)))
+             (funcall callback (mr-x/pr-readiness--parse-forgejo pr reviews status) pr))
            :error-callback fail))
         :error-callback fail))
      :error-callback fail)))
 
-(defun mr-x/pr-readiness--fetch-github (session recipe)
-  "Fetch GitHub readiness for SESSION from RECIPE, through Forge."
-  (let* ((context (with-temp-buffer
-                    (setq-local diff-haven-pane--session session)
-                    (mr-x/pr--session-context)))
-         (repo (plist-get context :repository))
+(defun mr-x/pr-readiness--fetch-github-recipe (recipe callback)
+  "Fetch GitHub readiness for RECIPE, through Forge, and call CALLBACK with it."
+  (let* ((repo (let ((default-directory (plist-get recipe :directory)))
+                 (forge-get-repository :tracked?)))
          (number (plist-get recipe :number))
-         (fail (lambda (err &rest _) (mr-x/pr-readiness--fail session err))))
+         (pr nil)
+         (fail (lambda (err &rest _)
+                 (funcall callback
+                          (list :error (if (stringp err) err (format "%S" err))) pr))))
     (if (not repo)
-        (mr-x/pr-readiness--fail session "no Forge repository for this clone")
-      (puthash session 'loading mr-x/pr-readiness--table)
+        (funcall callback (list :error "no Forge repository for this clone") nil)
       (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d" number) nil
         :errorback fail
         :callback
-        (lambda (pr &rest _)
-          (mr-x/pr-handoff--collect session pr)
+        (lambda (pr-alist &rest _)
+          (setq pr pr-alist)
+          (funcall callback nil pr)
           (forge--rest repo "GET" (format "/repos/:owner/:repo/pulls/%d/reviews" number) nil
             :errorback fail
             :callback
@@ -771,9 +828,42 @@ Nothing happens for a review of a git range."
                       :errorback fail
                       :callback
                       (lambda (check-runs &rest _)
-                        (mr-x/pr-readiness--store
-                         session
-                         (mr-x/pr-readiness--parse-github pr reviews status check-runs))))))))))))))
+                        (funcall callback
+                                 (mr-x/pr-readiness--parse-github pr reviews status check-runs)
+                                 pr)))))))))))))
+
+(defun mr-x/pr-readiness-fetch-recipe (recipe callback)
+  "Fetch merge readiness for the pull request RECIPE names; needs no session.
+As soon as the pull request itself arrives, call (funcall CALLBACK nil PR):
+READY nil means still loading, PR is the raw alist (its `body' holds the author
+handoff).  Then call CALLBACK exactly once more with the final READY: the
+parsed readiness plist, or (:error MESSAGE).  PR is the alist whenever it was
+fetched (also when the reviews, status or check-runs request fails), and nil
+only when the pull request request itself failed or the kind is unsupported;
+in those cases there is no early call, just the one final call."
+  (pcase (plist-get recipe :kind)
+    ('forgejo (mr-x/pr-readiness--fetch-forgejo-recipe recipe callback))
+    ('github (mr-x/pr-readiness--fetch-github-recipe recipe callback))
+    (kind (funcall callback (list :error (format "no readiness for a %s review" kind)) nil))))
+
+(defun mr-x/pr-readiness--fetch-session (session recipe)
+  "Fetch readiness for SESSION from RECIPE.
+Collect the handoff when the pull request arrives, store readiness at the end."
+  (puthash session 'loading mr-x/pr-readiness--table)
+  (mr-x/pr-readiness-fetch-recipe
+   recipe
+   (lambda (ready pr)
+     (cond ((null ready) (mr-x/pr-handoff--collect session pr))
+           ((plist-get ready :error) (mr-x/pr-readiness--fail session (plist-get ready :error)))
+           (t (mr-x/pr-readiness--store session ready))))))
+
+(defun mr-x/pr-readiness--fetch-forgejo (session recipe)
+  "Fetch Forgejo readiness for SESSION from RECIPE."
+  (mr-x/pr-readiness--fetch-session session recipe))
+
+(defun mr-x/pr-readiness--fetch-github (session recipe)
+  "Fetch GitHub readiness for SESSION from RECIPE, through Forge."
+  (mr-x/pr-readiness--fetch-session session recipe))
 
 (defun mr-x/pr-readiness--on-display (session)
   "Fetch readiness the first time SESSION's panes show."
@@ -825,8 +915,8 @@ Empty input means the working tree against HEAD; \"--staged\" the index."
   (interactive)
   (let* ((root (or (magit-toplevel) (user-error "Not inside a git repository")))
          (range (or range (mr-x/review--read-git-range)))
-         (source (diff-haven-source-git-range root (unless (string-empty-p range) range))))
-    (diff-haven-store-open source)))
+         (changeset (diff-haven-changeset-git-range root (unless (string-empty-p range) range))))
+    (diff-haven-store-open changeset)))
 
 (defun mr-x/review ()
   "Review the PR in this buffer, or else pick a git range to review.
