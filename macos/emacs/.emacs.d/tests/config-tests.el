@@ -3235,6 +3235,36 @@ The page and its keys are covered by review-inbox-test.el."
           (should (equal (cadr definition) "diff-haven-inbox"))
         (should (string-match-p "/diff-haven-inbox\\.elc?\\'" (symbol-file 'diff-haven-inbox 'defun)))))))
 
+(defvar diff-haven-session-targets)
+(defvar diff-haven-panel-targets)
+
+(ert-deftest config-test-review-frames-target-named-monitors ()
+  "The review frames ask the monitor script for their displays, by name.
+The diff frame goes ROMULUS then REMUS, the files frame LUPA; a script that
+fails gives nil, so the frame stays where it opened."
+  (should (functionp diff-haven-session-targets))
+  (should (functionp diff-haven-panel-targets))
+  (let ((calls nil))
+    (cl-letf (((symbol-function 'process-lines)
+               (lambda (program &rest args)
+                 (push (cons program args) calls)
+                 (mapcar (lambda (name) (concat "UUID-" name)) (cdr args)))))
+      (should (equal (funcall diff-haven-session-targets)
+                     '("UUID-romulus" "UUID-remus")))
+      (should (equal (funcall diff-haven-panel-targets) '("UUID-lupa")))
+      ;; One run of the script per call, each naming the read-only subcommand.
+      (should (= (length calls) 2))
+      (dolist (call calls)
+        (should (string-suffix-p "monitor-mode.sh" (car call)))
+        (should (equal (cadr call) "uuid")))))
+  ;; A script that is missing or fails, or prints nothing, never signals.
+  (dolist (failure (list (lambda (&rest _) (signal 'file-missing '("Searching for program" "No such file or directory" "monitor-mode.sh")))
+                         (lambda (&rest _) (error "monitor-mode.sh exited 1"))
+                         (lambda (&rest _) nil)))
+    (cl-letf (((symbol-function 'process-lines) failure))
+      (should-not (funcall diff-haven-session-targets))
+      (should-not (funcall diff-haven-panel-targets)))))
+
 (defvar diff-haven-inbox-page-function)
 (defvar diff-haven-inbox-directories)
 (defvar diff-haven-inbox-finish-closed)

@@ -8453,6 +8453,23 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
        'diff-haven
        (format "%s is missing: reviews, the PR commands and Quick Ask will not work until it is cloned"
                (abbreviate-file-name dir)))))
+  ;; The review's two frames open on named monitors.  The package knows
+  ;; display UUIDs only; the names live here, and the monitor script turns
+  ;; them into the UUIDs macOS currently uses (LUPA's changes per dock port).
+  ;; Set before the package loads: `defcustom' keeps a value already set.
+  ;; Never signals: no script or no answer gives nil, and the frame stays
+  ;; where it opened.
+  (defun mr-x/review-monitor-targets (&rest names)
+    "Display UUIDs for the monitors NAMES, in order, from monitor-mode.sh; nil on any failure."
+    (condition-case nil
+        (apply #'process-lines
+               (expand-file-name "~/.dotfiles/macos/scripts/monitor-mode.sh")
+               "uuid" names)
+      (error nil)))
+  (defvar diff-haven-session-targets)
+  (defvar diff-haven-panel-targets)
+  (setq diff-haven-session-targets (lambda () (mr-x/review-monitor-targets "romulus" "remus"))
+        diff-haven-panel-targets (lambda () (mr-x/review-monitor-targets "lupa")))
   ;; Names from before the 2026-12 rename that an older agent-pr still uses
   ;; live in lisp/review-author-agent.el.  Remove with that file.
   (with-eval-after-load 'diff-haven-author-agent

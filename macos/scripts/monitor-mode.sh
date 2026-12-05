@@ -962,7 +962,7 @@ if [ "${1:-}" = fire ] && [ -n "${2:-}" ]; then
 fi
 
 case "${1:-}" in
-  status|check|displays|json|arm|armed|disarm|"") ;;
+  status|check|displays|json|arm|armed|disarm|uuid|"") ;;
   *)
     acquire_lock || exit 1
     touch "$BUSY"
@@ -978,7 +978,7 @@ esac
 # The built-in is dark only under solo: anything else that switches a
 # display brings it back before it moves the Dell POLLUX is living on.
 case "${1:-}" in
-  status|check|json|movie|blackout|arm|armed|disarm|displays|flip|"") ;;
+  status|check|json|movie|blackout|arm|armed|disarm|displays|flip|uuid|"") ;;
   solo) [ "${2:-}" != off ] || tiber_on ;;
   *) tiber_on ;;
 esac
@@ -1054,6 +1054,12 @@ case "${1:-}" in
       echo "Movie blackout request failed; see $movie_log" >&2
       exit 1
     fi
+    ;;
+  uuid)  # read-only: one display UUID per NAME, in order, for other tools
+    shift
+    [ "$#" -gt 0 ] || { echo "usage: $(basename "$0") uuid romulus|remus|lupa|tiber..." >&2; exit 1; }
+    for name in "$@"; do uuid_for "$name" > /dev/null || exit 1; done
+    for name in "$@"; do uuid_for "$name"; done
     ;;
   blackout)
     blackout_cmd "${2:-}" || exit 1
