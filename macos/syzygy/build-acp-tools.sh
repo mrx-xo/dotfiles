@@ -131,7 +131,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 3c7b824 (hub forwards a remote chat's /api/fork, probe included, to the owning machine; Fork enabled on remote chats; forwardToMachine keeps the caller's query)
 # + local 99adf70 (fleet step 3: every machine-scoped route forwards to the owning machine through fleetRoute; projects, history and search merge across machines with fleet=1; Emacs replies travel through a temp file; the phone names the machine on every action, New chat follows the project's machine, History opens and resumes on the entry's machine)
 # + local 5f22baf (a Windows transcript path under the home folder is allowed whatever its drive-letter case: History lists on a Windows node)
-ACP_MOBILE_COMMIT="5f22baf455d4ad55acdc315413a1d6121a004e05"
+# + local 6d35c17 (Orrery title cycles Projects, Sessions, Machines; selection persists on reload)
+ACP_MOBILE_COMMIT="6d35c17929178d1b38dc3a667157f222146a5c5b"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).
