@@ -112,7 +112,8 @@
 		    org-superstar package-lint popper projectile
 		    toc-org visual-fill-column))
  '(project-dashboard-org-task-files
-   '(("~/channel5" "~/roaming/notes/channel-5.org")
+   '(("~/src/occult" "~/roaming/notes/occult.org")
+     ("~/channel5" "~/roaming/notes/channel-5.org")
      ("~/.dotfiles" "~/roaming/notes/dotfiles.org")
      ("~/roaming/projects/agent-recall"
       "~/roaming/notes/agent-recall.org")

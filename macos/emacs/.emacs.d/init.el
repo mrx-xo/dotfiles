@@ -4314,14 +4314,70 @@ Falls back to a one-liner if fastfetch isn't installed."
         :prefix "SPC"
         :global-prefix "C-SPC"))
 
+    (defvar mr-x/link-hint--render-pages nil
+      "Non-nil while `mr-x/link-hint-open-link' is opening a link.")
+
+    (defun mr-x/link-hint--web-page-url-p (url)
+      "Return non-nil when URL is a web page: HTTP(S), or a local HTML file."
+      (string-match-p
+       "\\`\\(?:https?://\\|file://[^?#]*\\.x?html?\\(?:[?#]\\|\\'\\)\\)" url))
+
+    (defun mr-x/link-hint--page-file (target)
+      "Return the local HTML file that link TARGET names, or nil.
+TARGET is a link's destination as text: a path, or a `file:' link.  One
+that carries a line (\"page.html:12\", \"page.html#L12\") or an Org search
+returns nil, since no file has that name; it is a source reference and
+keeps opening in Emacs."
+      (when (stringp target)
+        (let ((path (cond ((string-match "\\`file://" target)
+                           (url-unhex-string (substring target (match-end 0))))
+                          ((string-match "\\`file:" target)
+                           (substring target (match-end 0)))
+                          (t target))))
+          (and (string-match-p "\\.x?html?\\'" path)
+               (not (file-remote-p path))
+               (file-regular-p (expand-file-name path))
+               (expand-file-name path)))))
+
+    (defun mr-x/link-hint--open-page (action link)
+      "Open LINK in the browser when it names a local HTML page.
+`:before-until' advice on `link-hint--action', acting only for `SPC f'
+\(`mr-x/link-hint--render-pages').  Path links never reach `browse-url':
+each link type's opener visits the file, which shows a page as its
+source."
+      (when (and mr-x/link-hint--render-pages (eq action :open))
+        (let* ((type (plist-get link :type))
+               (args (plist-get link :args))
+               (parser (get type :parse))
+               (window (plist-get link :win))
+               ;; `:copy' is the one action every type answers with the
+               ;; destination as text.
+               (target (ignore-errors
+                         (if parser (funcall parser args :copy) args)))
+               (file (with-current-buffer (if (window-live-p window)
+                                              (window-buffer window)
+                                            (current-buffer))
+                       (mr-x/link-hint--page-file target))))
+          (when file
+            (browse-url (browse-url-file-url file))
+            t))))
+
+    (with-eval-after-load 'link-hint
+      (advice-add 'link-hint--action :before-until
+                  #'mr-x/link-hint--open-page))
+
     (defun mr-x/link-hint-open-link ()
-      "Select a visible link with an Avy label; open web links in Chrome.
-Other link types retain their normal handlers.  Portal remains the browser
-for the surf menu and links opened outside this command."
+      "Select a visible link with an Avy label; open web pages in Chrome.
+A web page is an HTTP(S) link or a local HTML file, whether the link is a
+URL or a path.  Other link types retain their normal handlers.  Portal
+remains the browser for the surf menu and links opened outside this
+command."
       (interactive)
       (let ((avy-single-candidate-jump nil)
+            (mr-x/link-hint--render-pages t)
             (browse-url-handlers
-             (cons '("\\`https?://" . browse-url-chrome) browse-url-handlers))
+             (cons '(mr-x/link-hint--web-page-url-p . browse-url-chrome)
+                   browse-url-handlers))
             (browse-url-chrome-program
              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         (call-interactively #'link-hint-open-link)))
@@ -7093,6 +7149,30 @@ TRAMP can't match under a PTY — both need pipe mode."
              keymap)
            nil nil t (lambda (binding)
                        (not (string-suffix-p "-argument" (cdr binding))))))))
+
+    ;; An empty insert cursor (blank agent-shell prompt, whitespace) is its
+    ;; own target, so s-r there opens an "insert here" menu instead of
+    ;; finding nothing.  Last finder, and only when no word touches point.
+    (defun mr-x/embark-target-insert-point ()
+      "Target the bare insert cursor when nothing else is at point."
+      (when (and (bound-and-true-p evil-local-mode)
+                 (evil-insert-state-p)
+                 (not (bounds-of-thing-at-point 'symbol))
+                 (not buffer-read-only))
+        `(insert-point "here" ,(point) . ,(point))))
+    (defun mr-x/embark-insert-file-path (_target)
+      "Insert a file path from the `SPC F' picker."
+      (call-interactively #'mr-x/insert-file-at-point))
+    (defun mr-x/embark-insert-from-kill-ring (_target)
+      "Insert an earlier kill-ring entry."
+      (call-interactively #'consult-yank-pop))
+    (defvar-keymap mr-x/embark-insert-point-map
+      :doc "Embark actions for an empty insert cursor."
+      "f" #'mr-x/embark-insert-file-path
+      "y" #'mr-x/embark-insert-from-kill-ring)
+    (add-to-list 'embark-keymap-alist
+                 '(insert-point mr-x/embark-insert-point-map))
+    (add-to-list 'embark-target-finders #'mr-x/embark-target-insert-point t)
 
     (setq embark-indicators '(embark-which-key-indicator
                               embark-highlight-indicator

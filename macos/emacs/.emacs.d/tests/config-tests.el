@@ -50,6 +50,29 @@
   (should (fboundp 'consult-line))
   (should (fboundp 'embark-act)))
 
+;; Closest existing: config-test-agent-recall-embark-resume-keeps-picker,
+;; which covers quit behaviour, not which target s-r finds.
+(ert-deftest config-test-embark-insert-point-target ()
+  "An empty insert cursor is an Embark target with insert actions."
+  (require 'embark)
+  (cl-flet ((types () (mapcar (lambda (x) (plist-get x :type)) (embark--targets))))
+    ;; Empty buffer stands in for an empty agent-shell prompt.
+    (with-temp-buffer
+      (evil-local-mode 1)
+      (evil-insert-state)
+      (should (equal (types) '(insert-point)))
+      (evil-normal-state)
+      (should-not (memq 'insert-point (types))))
+    ;; A word at point keeps its normal targets and gets no insert menu.
+    (with-temp-buffer
+      (evil-local-mode 1)
+      (insert "foo")
+      (evil-insert-state)
+      (should (memq 'identifier (types)))
+      (should-not (memq 'insert-point (types)))))
+  (should (eq (keymap-lookup mr-x/embark-insert-point-map "f")
+              #'mr-x/embark-insert-file-path)))
+
 (ert-deftest config-test-agent-recall-embark-resume-keeps-picker ()
   "Agent Recall resume should keep its picker while other actions still quit."
   (require 'embark)
@@ -1867,17 +1890,22 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
   (let ((observed 'not-called)
         (browse-url-handlers nil)
         (browse-url-browser-function #'portal-open-url)
-        chrome-urls portal-urls chrome-program)
+        chrome-urls portal-urls emacs-urls chrome-program)
     (cl-letf (((symbol-function 'link-hint-open-link)
                (lambda ()
                  (interactive)
                  (setq observed avy-single-candidate-jump)
                  (browse-url "https://example.com")
-                 (browse-url "http://example.org")))
+                 (browse-url "http://example.org")
+                 ;; A local page is a web page; any other file is not.
+                 (browse-url "file:///tmp/page.html")
+                 (browse-url "file:///tmp/notes.txt")))
               ((symbol-function 'browse-url-chrome)
                (lambda (url &rest _)
                  (setq chrome-program browse-url-chrome-program)
                  (push url chrome-urls)))
+              ((symbol-function 'browse-url-emacs)
+               (lambda (url &rest _) (push url emacs-urls)))
               ((symbol-function 'portal-open-url)
                (lambda (url &rest _) (push url portal-urls))))
       (call-interactively #'mr-x/link-hint-open-link)
@@ -1886,10 +1914,68 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
       (browse-url "https://example.net"))
     (should (null observed))
     (should (equal (nreverse chrome-urls)
-                   '("https://example.com" "http://example.org")))
+                   '("https://example.com" "http://example.org"
+                     "file:///tmp/page.html")))
+    (should (equal emacs-urls '("file:///tmp/notes.txt")))
     (should (equal chrome-program
                    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
     (should (equal portal-urls '("https://example.net")))))
+
+(ert-deftest config-test-link-hint-renders-local-html-pages ()
+  "SPC f opens a link to a local HTML page rendered, not as source.
+Closest existing case: `config-test-link-hint-always-labels-single-target'.
+It replaces `link-hint-open-link' whole, so it only sees links that already
+arrive as URLs.  A path link never reaches `browse-url'; its opener visits
+the file, which is the failure this guards."
+  (require 'link-hint)
+  (let* ((dir (file-name-as-directory (make-temp-file "spc-f-pages" t)))
+         (page (expand-file-name "gallery.html" dir))
+         (source (expand-file-name "notes.el" dir))
+         chrome-urls opened target)
+    (unwind-protect
+        (progn
+          (with-temp-file page (insert "<html><body>one\ntwo</body></html>"))
+          (with-temp-file source (insert ";; notes"))
+          (put 'config-test-page-link :open (lambda (arg) (push arg opened)))
+          (cl-letf (((symbol-function 'link-hint-open-link)
+                     (lambda ()
+                       (interactive)
+                       (link-hint--action
+                        :open (list :pos (point) :win (selected-window)
+                                    :type 'config-test-page-link
+                                    :args target))))
+                    ((symbol-function 'browse-url-chrome)
+                     (lambda (url &rest _) (push url chrome-urls))))
+            (with-temp-buffer
+              (set-window-buffer (selected-window) (current-buffer))
+              (setq default-directory dir)
+              (let ((link-hint-message nil))
+                (dolist (case `((,page chrome)
+                                ("gallery.html" chrome)
+                                (,(concat "file:" page) chrome)
+                                (,(concat "file://" page) chrome)
+                                ;; A line makes it a source reference.
+                                (,(concat page ":2") opener)
+                                (,(concat page "#L2") opener)
+                                (,source opener)
+                                (,(expand-file-name "missing.html" dir) opener)))
+                  (setq target (car case) chrome-urls nil opened nil)
+                  (call-interactively #'mr-x/link-hint-open-link)
+                  (ert-info ((format "target %s" target))
+                    (pcase (cadr case)
+                      ('chrome
+                       (should (equal chrome-urls (list (concat "file://" page))))
+                       (should-not opened))
+                      ('opener
+                       (should-not chrome-urls)
+                       (should (equal opened (list target)))))))
+                ;; Outside SPC f a link keeps its own opener.
+                (setq target page chrome-urls nil opened nil)
+                (call-interactively #'link-hint-open-link)
+                (should-not chrome-urls)
+                (should (equal opened (list page)))))))
+      (put 'config-test-page-link :open nil)
+      (delete-directory dir t))))
 
 (ert-deftest config-test-new-chat-launchers-ask-for-a-name ()
   "Every keyboard command that starts a new chat turns on the name prompt."
