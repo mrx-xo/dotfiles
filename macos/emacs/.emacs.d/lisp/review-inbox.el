@@ -799,7 +799,12 @@ The rest follow as they came; text before any heading is called Notes."
   (let ((place (plist-get (plist-get item :paused) :place)))
     (string-join (delq nil (list (cond ((plist-get item :paused)
                                         (if place (format "paused, %s" place) "paused"))
-                                       ((plist-get item :finished) "reviewed"))
+                                       ((plist-get item :finished)
+                                        ;; "reviewed, updated since" when the PR
+                                        ;; changed after; opening decides by head.
+                                        (if (fboundp 'diff-haven-inbox-reviewed)
+                                            (diff-haven-inbox-reviewed item)
+                                          "reviewed")))
                                  (and (plist-get item :closed) "closed")))
                  ", ")))
 

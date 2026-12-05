@@ -896,6 +896,11 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should-not (string-search "paused" text))
     (should (string-prefix-p "RET reopen" keys))
     (should (string-search "F finish   D delete saved review   g refresh   q back" keys)))
+  ;; The pull request changed after the review was saved: said on the page.
+  (let* ((finished (append (list :finished (list :record (list :paused-at 1700000000.0)))
+                           (plist-put (review-inbox-test--pr-item) :updated 1800000000.0)))
+         (text (review-inbox-test--page finished (review-inbox-test--page-details))))
+    (should (string-search "reviewed, updated since" text)))
   (let* ((paused (append (list :paused (list :record nil :place "step 4 of 9")) (review-inbox-test--pr-item)))
          (keys (review-inbox-test--keys-line
                 (review-inbox-test--page paused (review-inbox-test--page-details)))))
