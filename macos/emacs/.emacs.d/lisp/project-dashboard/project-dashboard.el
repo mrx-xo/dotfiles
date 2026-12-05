@@ -115,6 +115,20 @@ Press \\`D' in the dashboard to open the link for the current project."
   :type '(alist :key-type string :value-type string)
   :group 'project-dashboard)
 
+(defcustom project-dashboard-dev-servers
+  '(("casa" :port 5173
+     :variants (("Casa" . "services/casa/dev.sh")
+                ("Casa + Bills" . "services/casa/dev.sh --bills")
+                ("Backend only" . "services/casa/dev.sh --no-vite")
+                ("Away (model offline)" . "services/casa/dev.sh --away"))))
+  "Alist mapping project names to dev server launchers.
+Each entry is (PROJECT-NAME :port PORT :variants ((LABEL . COMMAND) ...)).
+COMMAND runs in a vterm at the project root, so scripts that check for a
+terminal see one.  PORT is probed to show whether the server is running.
+Press \\`x' in the dashboard to start a variant or jump to the running one."
+  :type '(alist :key-type string :value-type plist)
+  :group 'project-dashboard)
+
 (defcustom project-dashboard-refresh-interval 5
   "Seconds between auto-refresh when `project-dashboard-auto-refresh' is enabled."
   :type 'integer
@@ -449,11 +463,17 @@ Each plist has :title :state :category :priority :closed :file :pos.
                              `(:foreground ,separator-color)
                            'project-dashboard-separator-face))))
     ;; Git branch (centered, gruvbox green with git icon, below separator)
-    (let ((branch (project-dashboard--get-git-branch project-dashboard--project-root)))
-      (when branch
+    ;; Dev server status shares the branch line when the project has one.
+    (let ((branch (project-dashboard--get-git-branch project-dashboard--project-root))
+          (dev (project-dashboard--dev-status project-name)))
+      (when (or branch dev)
         (project-dashboard--insert-centered
-         (propertize (format "%c %s\n" #xe725 branch)
-                     'face '(:foreground "#b8bb26")))))
+         (concat (when branch
+                   (propertize (format "%c %s" #xe725 branch)
+                               'face '(:foreground "#b8bb26")))
+                 (when (and branch dev) "   ")
+                 dev
+                 "\n"))))
     (insert "\n")))
 
 (defun project-dashboard--recent-conversations (project-root)
@@ -792,9 +812,12 @@ Also stores the names in `project-dashboard--tags-list' for number keys."
   (let* ((project-name (file-name-nondirectory
                         (directory-file-name project-dashboard--project-root)))
          (has-link (assoc project-name project-dashboard-project-links))
+         (dev (when (assoc project-name project-dashboard-dev-servers)
+                '("x" . "Dev")))
          (actions (append '(("a" . "Agent") ("d" . "Dired") ("m" . "Magit") ("f" . "Find")
                             ("v" . "Vterm") ("t" . "Tasks") ("p" . "PRs"))
                           (when has-link '(("D" . "Drive")))
+                          (when dev (list dev))
                           '(("r" . "Refresh") ("q" . "Quit"))))
          (legend-parts
           (mapcar (lambda (action)
@@ -902,6 +925,53 @@ Runs `project-dashboard-agent-shell-function' in the project root."
       (projectile-find-file))
      (t
       (call-interactively #'find-file)))))
+
+(defun project-dashboard--port-listening-p (port)
+  "Return non-nil when a process is listening on TCP PORT."
+  (with-temp-buffer
+    (eql 0 (call-process "lsof" nil t nil "-nP" "-t"
+                         (format "-iTCP:%d" port) "-sTCP:LISTEN"))))
+
+(defun project-dashboard--dev-status (project-name)
+  "Return PROJECT-NAME's dev server status for the header, or nil if none."
+  (when-let* ((spec (cdr (assoc project-name project-dashboard-dev-servers)))
+              (port (plist-get spec :port)))
+    (if (project-dashboard--port-listening-p port)
+        (propertize (format "● %d" port) 'face '(:foreground "#b8bb26"))
+      (propertize "○ dev off" 'face 'project-dashboard-status-pending-face))))
+
+(defun project-dashboard--dev-run (buffer-name command directory)
+  "Run COMMAND in a new vterm called BUFFER-NAME in DIRECTORY."
+  (let ((default-directory directory))
+    (when (get-buffer buffer-name)
+      (let ((kill-buffer-query-functions nil))
+        (kill-buffer buffer-name)))
+    (with-current-buffer (vterm buffer-name)
+      (vterm-send-string command)
+      (vterm-send-return))))
+
+(defun project-dashboard-dev-server ()
+  "Start this project's dev server, or jump to it when it is running.
+Stopped: pick a variant from `project-dashboard-dev-servers' and run it
+in a vterm.  Running: switch to that vterm."
+  (interactive)
+  (let* ((root project-dashboard--project-root)
+         (name (file-name-nondirectory (directory-file-name root)))
+         (spec (cdr (assoc name project-dashboard-dev-servers)))
+         (variants (plist-get spec :variants))
+         (buffer-name (format "*%s-dev*" name)))
+    (cond
+     ((not spec) (message "No dev server configured for %s" name))
+     ((project-dashboard--port-listening-p (plist-get spec :port))
+      (if (get-buffer buffer-name)
+          (pop-to-buffer buffer-name)
+        (message "%s dev server is running on %d, started outside the dashboard"
+                 name (plist-get spec :port))))
+     (t
+      (let ((label (if (cdr variants)
+                       (completing-read "Dev server: " (mapcar #'car variants) nil t)
+                     (caar variants))))
+        (project-dashboard--dev-run buffer-name (cdr (assoc label variants)) root))))))
 
 (defun project-dashboard-open-vterm ()
   "Open a new vterm buffer in the project root directory."
@@ -1118,6 +1188,7 @@ Falls back to the project's TODO file when no org files are declared."
     (define-key map (kbd "v") #'project-dashboard-open-vterm)
     (define-key map (kbd "t") #'project-dashboard-open-org-tasks)
     (define-key map (kbd "p") #'project-dashboard-open-pull-requests)
+    (define-key map (kbd "x") #'project-dashboard-dev-server)
     (define-key map (kbd "r") #'project-dashboard-refresh)
     (define-key map (kbd "g") #'project-dashboard-refresh)
     (define-key map (kbd "q") #'project-dashboard-quit)
@@ -1168,6 +1239,7 @@ Falls back to the project's TODO file when no org files are declared."
     (kbd "v") #'project-dashboard-open-vterm
     (kbd "t") #'project-dashboard-open-org-tasks
     (kbd "p") #'project-dashboard-open-pull-requests
+    (kbd "x") #'project-dashboard-dev-server
     (kbd "r") #'project-dashboard-refresh
     (kbd "R") #'project-dashboard-new-art
     (kbd "gr") #'project-dashboard-refresh

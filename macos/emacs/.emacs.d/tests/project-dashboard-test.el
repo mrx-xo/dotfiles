@@ -142,5 +142,47 @@
     (should (eq (lookup-key project-dashboard-mode-map (kbd "p"))
                 #'project-dashboard-open-pull-requests))))
 
+;; New: no existing test covers the legend or launching a process.
+(ert-deftest project-dashboard-test-dev-server-status-shows-running-state ()
+  "Configured projects get a running or stopped status for the header."
+  (let ((project-dashboard-dev-servers
+         '(("casa" :port 5173 :variants (("Casa" . "./dev.sh"))))))
+    (should-not (project-dashboard--dev-status "dotfiles"))
+    (cl-letf (((symbol-function 'project-dashboard--port-listening-p)
+               (lambda (port) (= port 5173))))
+      (should (equal (project-dashboard--dev-status "casa") "● 5173")))
+    (cl-letf (((symbol-function 'project-dashboard--port-listening-p)
+               #'ignore))
+      (should (equal (project-dashboard--dev-status "casa") "○ dev off")))))
+
+(ert-deftest project-dashboard-test-dev-server-picks-variant-or-jumps ()
+  "Stopped: pick a variant and run it in a vterm.  Running: switch to it."
+  (let* ((project-dashboard-dev-servers
+          '(("casa" :port 5173 :variants (("Casa" . "./dev.sh")
+                                          ("Casa + Bills" . "./dev.sh --bills")))))
+         (project-dashboard--project-root "/tmp/casa/")
+         (started nil) (switched nil))
+    (cl-letf (((symbol-function 'project-dashboard--port-listening-p) #'ignore)
+              ((symbol-function 'completing-read)
+               (lambda (&rest _) "Casa + Bills"))
+              ((symbol-function 'project-dashboard--dev-run)
+               (lambda (name command dir) (setq started (list name command dir)))))
+      (project-dashboard-dev-server)
+      (should (equal started '("*casa-dev*" "./dev.sh --bills" "/tmp/casa/"))))
+    (setq started nil)
+    (cl-letf (((symbol-function 'project-dashboard--port-listening-p) #'always)
+              ((symbol-function 'project-dashboard--dev-run)
+               (lambda (&rest args) (setq started args)))
+              ((symbol-function 'pop-to-buffer)
+               (lambda (b &rest _)
+                 (setq switched (if (bufferp b) (buffer-name b) b)))))
+      (with-current-buffer (get-buffer-create "*casa-dev*")
+        (project-dashboard-dev-server))
+      (kill-buffer "*casa-dev*")
+      (should-not started)
+      (should (equal switched "*casa-dev*")))
+    (should (eq (lookup-key project-dashboard-mode-map (kbd "x"))
+                #'project-dashboard-dev-server))))
+
 (provide 'project-dashboard-test)
 ;;; project-dashboard-test.el ends here
