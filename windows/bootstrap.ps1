@@ -223,6 +223,42 @@ if (Test-Path $skateIcon) {
 }
 
 # ---------------------------------------------------------------------------
+# Pop Doctor relay watcher - autostart on login.
+# scripts\pop-doctor-relay-watch.ps1 starts the Pop Doctor relay (hidden) when
+# ReSkate's Skate.exe appears and stops it when the game quits, whichever way
+# the game was started (AIDOS, the launcher menu, a shortcut, the dev copy).
+# Runs through run-hidden.vbs so no console shows.
+# ---------------------------------------------------------------------------
+$relayWatchScript = "$repo\scripts\pop-doctor-relay-watch.ps1"
+$relayScript      = Join-Path ([Environment]::GetFolderPath('Desktop')) "Pop_Doctor_Relay\pop-doctor-relay.mjs"
+
+if (Test-Path $relayScript) {
+    $ws = New-Object -ComObject WScript.Shell
+    $relayWatchLnk = Join-Path ([Environment]::GetFolderPath('Startup')) "Pop Doctor Relay Watch.lnk"
+    if (-not (Test-StartupDisabled $relayWatchLnk)) {
+        $sc = $ws.CreateShortcut($relayWatchLnk)
+        $sc.TargetPath       = "$env:SystemRoot\System32\wscript.exe"
+        $sc.Arguments        = "`"$repo\scripts\run-hidden.vbs`" powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$relayWatchScript`""
+        $sc.WorkingDirectory = "$repo\scripts"
+        $sc.Description      = "Starts the Pop Doctor relay when ReSkate runs, stops it when the game quits"
+        $sc.Save()
+        Write-Host "Created relay watcher shortcut -> $relayWatchLnk" -ForegroundColor Green
+    }
+
+    # The relay runs with no window; this Desktop shortcut shows its output live when wanted.
+    $relayShowLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) "Pop Doctor relay output.lnk"
+    $sc = $ws.CreateShortcut($relayShowLnk)
+    $sc.TargetPath       = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $sc.Arguments        = "-NoProfile -ExecutionPolicy Bypass -File `"$relayWatchScript`" -Show"
+    $sc.WorkingDirectory = "$repo\scripts"
+    $sc.Description      = "Shows the Pop Doctor relay's output live; closing it does not stop the relay"
+    $sc.Save()
+    Write-Host "Created relay output shortcut -> $relayShowLnk" -ForegroundColor Green
+} else {
+    Write-Host "Pop Doctor relay not on the Desktop - skipping relay watcher shortcut." -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------------------
 # OBS Skate clip hotkey (AutoHotkey) — autostart on login.
 # Win+Shift+O launches OBS armed for Skate (Skate profile/scene + replay buffer,
 # minimized to tray); tap F10 after a trick to save the last 5 min to
