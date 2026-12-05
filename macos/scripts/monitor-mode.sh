@@ -152,6 +152,27 @@ DP=15       # NEMESIS
 HDMI_14=17  # work laptop hub
 HDMI_20=18  # POLLUX via dock
 
+uuid_for() {
+  case "$1" in
+    romulus) echo "$ROMULUS" ;;
+    remus)   echo "$REMUS" ;;
+    lupa)    echo "$LUPA" ;;
+    tiber)   echo "$TIBER" ;;
+    *) echo "unknown display: $1 (want romulus|remus)" >&2; exit 1 ;;
+  esac
+}
+
+# uuid is read-only, for other tools: answer before the state directory
+# is created or its old names migrated below.
+if [ "${1:-}" = uuid ]; then
+  shift
+  [ "$#" -gt 0 ] || { echo "usage: $(basename "$0") uuid romulus|remus|lupa|tiber..." >&2; exit 1; }
+  resolve_lupa
+  for name in "$@"; do uuid_for "$name" > /dev/null || exit 1; done
+  for name in "$@"; do uuid_for "$name"; done
+  exit 0
+fi
+
 STATE_DIR="$HOME/.local/state/monitor-mode"
 mkdir -p "$STATE_DIR"
 # State files were named center/right before the 2026-09-29 rename.
@@ -187,16 +208,6 @@ display_name() {  # normalize romulus|remus, legacy center|right, or yabai 3|4
   case "$1" in
     romulus|3|center) echo romulus ;;
     remus|4|right)    echo remus ;;
-    *) echo "unknown display: $1 (want romulus|remus)" >&2; exit 1 ;;
-  esac
-}
-
-uuid_for() {
-  case "$1" in
-    romulus) echo "$ROMULUS" ;;
-    remus)   echo "$REMUS" ;;
-    lupa)    echo "$LUPA" ;;
-    tiber)   echo "$TIBER" ;;
     *) echo "unknown display: $1 (want romulus|remus)" >&2; exit 1 ;;
   esac
 }
@@ -962,7 +973,7 @@ if [ "${1:-}" = fire ] && [ -n "${2:-}" ]; then
 fi
 
 case "${1:-}" in
-  status|check|displays|json|arm|armed|disarm|uuid|"") ;;
+  status|check|displays|json|arm|armed|disarm|"") ;;
   *)
     acquire_lock || exit 1
     touch "$BUSY"
@@ -978,7 +989,7 @@ esac
 # The built-in is dark only under solo: anything else that switches a
 # display brings it back before it moves the Dell POLLUX is living on.
 case "${1:-}" in
-  status|check|json|movie|blackout|arm|armed|disarm|displays|flip|uuid|"") ;;
+  status|check|json|movie|blackout|arm|armed|disarm|displays|flip|"") ;;
   solo) [ "${2:-}" != off ] || tiber_on ;;
   *) tiber_on ;;
 esac
@@ -1054,12 +1065,6 @@ case "${1:-}" in
       echo "Movie blackout request failed; see $movie_log" >&2
       exit 1
     fi
-    ;;
-  uuid)  # read-only: one display UUID per NAME, in order, for other tools
-    shift
-    [ "$#" -gt 0 ] || { echo "usage: $(basename "$0") uuid romulus|remus|lupa|tiber..." >&2; exit 1; }
-    for name in "$@"; do uuid_for "$name" > /dev/null || exit 1; done
-    for name in "$@"; do uuid_for "$name"; done
     ;;
   blackout)
     blackout_cmd "${2:-}" || exit 1

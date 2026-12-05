@@ -3240,29 +3240,49 @@ The page and its keys are covered by review-inbox-test.el."
 
 (ert-deftest config-test-review-frames-target-named-monitors ()
   "The review frames ask the monitor script for their displays, by name.
-The diff frame goes ROMULUS then REMUS, the files frame LUPA; a script that
-fails gives nil, so the frame stays where it opened."
+The diff frame goes ROMULUS then REMUS, the files frame LUPA.  One run of
+the script per call, bounded to a second; only UUID-shaped lines count; a
+script that fails, says nothing or hangs gives nil, so the frame stays
+where it opened."
   (should (functionp diff-haven-session-targets))
   (should (functionp diff-haven-panel-targets))
-  (let ((calls nil))
-    (cl-letf (((symbol-function 'process-lines)
-               (lambda (program &rest args)
-                 (push (cons program args) calls)
-                 (mapcar (lambda (name) (concat "UUID-" name)) (cdr args)))))
+  (let ((make-process (symbol-function 'make-process))
+        (fake '(("romulus" . "00000000-0000-0000-0000-00000000000A")
+                ("remus" . "00000000-0000-0000-0000-00000000000B")
+                ("lupa" . "00000000-0000-0000-0000-00000000000C")))
+        calls script)
+    ;; The script is replaced by a shell snippet: by default it answers
+    ;; like monitor-mode.sh, with noise on stdout and stderr around it.
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args)
+                 (let ((command (plist-get args :command)))
+                   (push command calls)
+                   (apply make-process
+                          (plist-put args :command
+                                     (list "sh" "-c"
+                                           (or script
+                                               (concat "echo warming up >&2; echo not-a-uuid; printf '%s\\n' "
+                                                       (mapconcat (lambda (name) (cdr (assoc name fake)))
+                                                                  (cddr command) " ")))))))))
+              ((symbol-function 'process-lines)
+               (lambda (&rest _) (ert-fail "unbounded process-lines"))))
       (should (equal (funcall diff-haven-session-targets)
-                     '("UUID-romulus" "UUID-remus")))
-      (should (equal (funcall diff-haven-panel-targets) '("UUID-lupa")))
+                     (list (cdr (assoc "romulus" fake)) (cdr (assoc "remus" fake)))))
+      (should (equal (funcall diff-haven-panel-targets) (list (cdr (assoc "lupa" fake)))))
       ;; One run of the script per call, each naming the read-only subcommand.
       (should (= (length calls) 2))
       (dolist (call calls)
         (should (string-suffix-p "monitor-mode.sh" (car call)))
-        (should (equal (cadr call) "uuid")))))
-  ;; A script that is missing or fails, or prints nothing, never signals.
-  (dolist (failure (list (lambda (&rest _) (signal 'file-missing '("Searching for program" "No such file or directory" "monitor-mode.sh")))
-                         (lambda (&rest _) (error "monitor-mode.sh exited 1"))
-                         (lambda (&rest _) nil)))
-    (cl-letf (((symbol-function 'process-lines) failure))
-      (should-not (funcall diff-haven-session-targets))
+        (should (equal (cadr call) "uuid")))
+      ;; Fails, says nothing, or hangs: nil, within the bound, never a signal.
+      (dolist (failure '("echo 00000000-0000-0000-0000-00000000000A; exit 1" "true" "sleep 5"))
+        (setq script failure)
+        (let ((start (float-time)))
+          (should-not (funcall diff-haven-session-targets))
+          (should (< (- (float-time) start) 2)))))
+    ;; A script that cannot be started never signals either.
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _) (signal 'file-missing '("Searching for program" "No such file or directory")))))
       (should-not (funcall diff-haven-panel-targets)))))
 
 (defvar diff-haven-inbox-page-function)

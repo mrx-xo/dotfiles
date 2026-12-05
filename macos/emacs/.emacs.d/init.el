@@ -8036,14 +8036,37 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
   ;; them into the UUIDs macOS currently uses (LUPA's changes per dock port).
   ;; Set before the package loads: `defcustom' keeps a value already set.
   ;; Never signals: no script or no answer gives nil, and the frame stays
-  ;; where it opened.
+  ;; where it opened.  The review waits on it, so it gets one second.
   (defun mr-x/review-monitor-targets (&rest names)
-    "Display UUIDs for the monitors NAMES, in order, from monitor-mode.sh; nil on any failure."
-    (condition-case nil
-        (apply #'process-lines
-               (expand-file-name "~/.dotfiles/macos/scripts/monitor-mode.sh")
-               "uuid" names)
-      (error nil)))
+    "Display UUIDs for the monitors NAMES, in order, from monitor-mode.sh.
+Waits at most a second, then gives up.  Only lines shaped like a UUID
+count; stderr is kept apart.  Nil on any failure; never signals."
+    (let ((out (generate-new-buffer " *review-monitor-targets*"))
+          (err (generate-new-buffer " *review-monitor-targets-stderr*"))
+          process)
+      (unwind-protect
+          (condition-case nil
+              (let ((deadline (+ (float-time) 1.0)))
+                (setq process
+                      (make-process
+                       :name "review-monitor-targets" :buffer out :stderr err
+                       :noquery t :connection-type 'pipe :sentinel #'ignore
+                       :command (cl-list* (expand-file-name "~/.dotfiles/macos/scripts/monitor-mode.sh")
+                                          "uuid" names)))
+                (while (and (process-live-p process) (< (float-time) deadline))
+                  (accept-process-output process (max 0.01 (- deadline (float-time)))))
+                (when (and (eq (process-status process) 'exit)
+                           (eq 0 (process-exit-status process)))
+                  (seq-filter
+                   (lambda (line)
+                     (string-match-p "\\`[[:xdigit:]]\\{8\\}\\(?:-[[:xdigit:]]\\{4\\}\\)\\{3\\}-[[:xdigit:]]\\{12\\}\\'"
+                                     line))
+                   (split-string (with-current-buffer out (buffer-string)) "\n" t "[ \t\r]+"))))
+            (error nil))
+        (when (and process (process-live-p process)) (delete-process process))
+        (when-let* ((stderr (get-buffer-process err))) (delete-process stderr))
+        (kill-buffer out)
+        (kill-buffer err))))
   (defvar diff-haven-session-targets)
   (defvar diff-haven-panel-targets)
   (setq diff-haven-session-targets (lambda () (mr-x/review-monitor-targets "romulus" "remus"))
