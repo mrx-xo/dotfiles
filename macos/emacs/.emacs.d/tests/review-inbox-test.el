@@ -182,6 +182,36 @@ The real `forgejo-api-get-paged' drives it, page by page."
                                                     :error)))
       (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host))))))
 
+;; Closest: review-inbox-forgejo-list-reads-every-page, one listing paging;
+;; here a cancelled listing's search ends after a newer one started.
+(ert-deftest review-inbox-forgejo-late-answer-cannot-vouch-for-a-newer-listing ()
+  (review-inbox-test--with-hosts (list review-inbox-test--host review-inbox-test--other)
+    (let ((first nil) (second nil) (review-inbox-test--held nil)
+          (rows (review-inbox-test--numbered 1 3))
+          (done '(:total-count 3)))
+      (cl-letf (((symbol-function 'forgejo-api-get)
+                 (review-inbox-test--search-stub
+                  `((,review-inbox-test--host later) (,review-inbox-test--other later)))))
+        ;; SPC i, C-g: the first listing's searches stay in flight.
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer first)))
+        ;; SPC i again.
+        (mr-x/review-inbox-forgejo-list (lambda (answer) (push answer second)))
+        ;; The first listing's search of the other host ends, complete.
+        (review-inbox-test--release review-inbox-test--other 1 (cons rows done))
+        (should-not first)
+        (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--other)))
+        ;; The second listing publishes after its first host alone.
+        (review-inbox-test--release review-inbox-test--host 1 (cons rows done))
+        (review-inbox-test--release review-inbox-test--host 1 (cons rows done))
+        (should-not first)
+        (should (equal (review-inbox-test--numbers (car second)) '(1 2 3)))
+        (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--host)))
+        (should-not (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--other)))
+        ;; Its own search of the other host ending is what makes it cover.
+        (review-inbox-test--release review-inbox-test--other 1 (cons rows done))
+        (should (mr-x/review-inbox--forgejo-covers (review-inbox-test--recipe review-inbox-test--other)))
+        (should-not first)))))
+
 (ert-deftest review-inbox-forgejo-covers-only-complete-answers-of-known-hosts ()
   (review-inbox-test--with-hosts (list review-inbox-test--host review-inbox-test--other)
     (let* ((row (car (review-inbox-test--rows)))
@@ -587,6 +617,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
           (mr-x/review-inbox--github-listed nil)
           (mr-x/review-inbox--github-pulled nil)
           (mr-x/review-inbox--github-fresh nil)
+          (mr-x/review-inbox--github-callback nil)
           (pulls nil)
           (pulled-in nil)
           (repo (forge-github-repository :id "repo-id" :forge "github.com"
@@ -683,6 +714,27 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
             (while (and (null messages) (< (float-time) deadline))
               (accept-process-output nil 0.01))))
         (should (seq-find (lambda (m) (string-match-p "pulling owner/repo failed" m)) messages))))))
+
+;; Closest: review-inbox-github-pulls-in-the-background-and-answers-again,
+;; one listing.  A pull started by an earlier listing completes after a
+;; newer listing read the database: the newer one is answered again, from
+;; the database as pulled, and the earlier one not at all.
+(ert-deftest review-inbox-github-late-pull-answers-the-newer-listing ()
+  (review-inbox-test--with-github
+    (let ((first nil) (second nil) (deadline (+ (float-time) 2)))
+      (mr-x/review-inbox-github-list (lambda (a) (push a first)))
+      (while (and (null first) (< (float-time) deadline)) (accept-process-output nil 0.01))
+      (mr-x/review-inbox-github-list (lambda (a) (push a second)))
+      (while (and (null second) (< (float-time) deadline)) (accept-process-output nil 0.01))
+      ;; Within the interval: only the first listing pulled.
+      (should (= (length pulls) 1))
+      (should (= (length first) 1))
+      (should (= (length second) 1))
+      (funcall (cdr (car pulls)) repo)
+      (should (= (length first) 1))
+      (should (= (length second) 2))
+      (should (mr-x/review-inbox--github-covers
+               (list :kind 'github :directory dir :owner "owner" :name "repo" :number 9))))))
 
 ;;;; The page
 

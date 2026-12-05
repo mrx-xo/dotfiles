@@ -286,6 +286,13 @@ part that fails is answered at once and listed in :failed."
   "Alist of (HOST . COMPLETE): whether HOST's latest search listed every open PR.
 Nil while that search is still paging.")
 
+(defvar mr-x/review-inbox--forgejo-generation 0
+  "The number of the latest Forgejo listing.
+A listing's late pages and ends, once a newer listing has started,
+neither answer nor write `mr-x/review-inbox--forgejo-complete': a
+cancelled search goes on in the background, and its completeness says
+nothing about the newer listing's rows.")
+
 (defun mr-x/review-inbox--host (host)
   "HOST's URL without trailing slashes, for comparing."
   (string-trim-right host "/+"))
@@ -349,9 +356,11 @@ host whose search fails gives one item carrying :error, beside the rows
 of the pages it did list.  A host covers its pull requests, see
 `mr-x/review-inbox--forgejo-covers', only once all its pages arrived
 without error.  A host with no stored token is skipped: no request, no
-error item, and it covers nothing."
+error item, and it covers nothing.  Only the latest listing answers or
+marks a host complete; see `mr-x/review-inbox--forgejo-generation'."
   (unless (fboundp 'forgejo-api-get-paged) (require 'forgejo-api nil t))
-  (let* ((hosts (seq-filter
+  (let* ((generation (cl-incf mr-x/review-inbox--forgejo-generation))
+         (hosts (seq-filter
                  (lambda (host)
                    (or (mr-x/review-inbox--forgejo-token-p host)
                        (progn (setf (alist-get (mr-x/review-inbox--host host)
@@ -366,17 +375,21 @@ error item, and it covers nothing."
        for host in hosts
        for i from 0
        do (let ((i i) (host host) (rows nil) (last-page 0) (ended nil))
-            (cl-labels ((complete (value)
-                          (setf (alist-get (mr-x/review-inbox--host host)
-                                           mr-x/review-inbox--forgejo-complete nil nil #'equal)
-                                value))
+            (cl-labels ((current-p ()
+                          (eql generation mr-x/review-inbox--forgejo-generation))
+                        (complete (value)
+                          (when (current-p)
+                            (setf (alist-get (mr-x/review-inbox--host host)
+                                             mr-x/review-inbox--forgejo-complete nil nil #'equal)
+                                  value)))
                         (publish (&optional failure)
-                          (aset answers i
-                                (append (mapcar (lambda (row) (mr-x/review-inbox--forgejo-item host row)) rows)
-                                        (and failure
-                                             (list (list :provider 'forgejo
-                                                         :error (format "%s: %s" host failure))))))
-                          (funcall callback (apply #'append (append answers nil))))
+                          (when (current-p)
+                            (aset answers i
+                                  (append (mapcar (lambda (row) (mr-x/review-inbox--forgejo-item host row)) rows)
+                                          (and failure
+                                               (list (list :provider 'forgejo
+                                                           :error (format "%s: %s" host failure))))))
+                            (funcall callback (apply #'append (append answers nil)))))
                         (page (data _headers _number)
                           (unless ended
                             (setq rows (append rows data) last-page (length data))
@@ -477,6 +490,12 @@ Forge's database alone may simply be out of date.")
           :recipe recipe
           :body (and (stringp body) body))))
 
+(defvar mr-x/review-inbox--github-callback nil
+  "The callback of the latest GitHub listing.
+A background pull answers it, whichever listing started the pull: the
+pull makes its repository fresh, and only an answer read after the pull
+may then vouch for that repository's pull requests.")
+
 (defvar mr-x/review-inbox-github-refresh-interval 600
   "Seconds between background pulls of one GitHub repository by the inbox.")
 
@@ -518,7 +537,9 @@ Return the repositories read, as (REPO . DIRECTORY)."
 
 (defun mr-x/review-inbox--github-pull (repo directory callback)
   "Pull REPO with Forge in the background, then answer CALLBACK again.
-The pull runs with DIRECTORY, REPO's clone, as `default-directory'.  At
+The pull runs with DIRECTORY, REPO's clone, as `default-directory'.
+CALLBACK is answered only when no listing set
+`mr-x/review-inbox--github-callback'.  At
 most once per `mr-x/review-inbox-github-refresh-interval' seconds per
 repository.  A completed pull marks REPO fresh, see
 `mr-x/review-inbox--github-fresh'; a failure is only a message.
@@ -537,14 +558,18 @@ Forge."
             ;; Forge calls this only when the pull succeeded.
             (forge--pull repo (lambda (&rest _)
                                 (cl-pushnew id mr-x/review-inbox--github-fresh :test #'equal)
-                                (mr-x/review-inbox--github-answer callback))))
+                                ;; A newer listing read the database before
+                                ;; this pull: it is the one answered again.
+                                (mr-x/review-inbox--github-answer
+                                 (or mr-x/review-inbox--github-callback callback)))))
         (error (message "Review inbox: pulling %s/%s failed: %s"
                         owner name (error-message-string err)))))))
 
 (defun mr-x/review-inbox-github-list (callback)
   "Call CALLBACK with the GitHub items, read from Forge's database after a timer.
 Then pull each listed repository in the background and answer again as
-each pull finishes."
+each pull finishes, see `mr-x/review-inbox--github-callback'."
+  (setq mr-x/review-inbox--github-callback callback)
   (run-at-time 0 nil
                (lambda ()
                  (pcase-dolist (`(,repo . ,directory) (mr-x/review-inbox--github-answer callback))
