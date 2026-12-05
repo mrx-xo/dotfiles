@@ -604,6 +604,31 @@ silent context-only capture with no marker."
       (agent-shell-refs-insert-marker n))
     (mr-x/agent-shell-smart-insert)))
 
+(defun mr-x/agent-shell-refs-capture-pick-and-go ()
+  "Capture region as a ref on a PICKED conversation, then go write.
+`mr-x/agent-shell-refs-capture-and-go' with a picker in front: the
+ref and its [ref N] marker land in whichever conversation you choose
+instead of the one the current buffer refers to.  SPC c a r stays
+picker-free on purpose."
+  (interactive)
+  ;; Snapshot before the picker: a minibuffer or hydra in between
+  ;; can drop the region or leave another buffer current.
+  (let ((src (current-buffer))
+        (sel (agent-shell-refs--selection)))
+    (unless (or sel (derived-mode-p 'image-mode))
+      (user-error "No region selected"))
+    (major-pane-pick-buffer
+     (lambda (buf)
+       (when (buffer-live-p src)
+         (with-current-buffer src
+           (agent-shell-refs-capture buf sel))
+         (major-pane-goto-conversation buf)
+         (agent-shell-refs-insert-marker
+          (length (buffer-local-value 'agent-shell-refs--list buf))
+          buf)
+         (mr-x/agent-shell-smart-insert)))
+     'send-region)))
+
 (defun mr-x/agent-shell-refs-reply-and-go (n)
   "Insert a [ref N] reply marker at the prompt, land in insert mode."
   (interactive "NReply to ref: ")
@@ -654,7 +679,7 @@ silent context-only capture with no marker."
   "c , p" '(agent-shell-prompt-compose :wk "compose prompt")
   "c p"   '(mr-x/agent-shell-apply-preset :wk "preset → current shell")
   "c r"   '(mr-x/agent-send-region-no-switch :wk "send region (stay)")
-  "c R"   '(mr-x/agent-send-region :wk "send region (go)")
+  "c R"   '(mr-x/agent-shell-refs-capture-pick-and-go :wk "ref -> picked chat (go)")
   "c f"   '(mr-x/agent-send-file :wk "send file")
   "c F"   '(mr-x/agent-send-other-file :wk "send other file")
   "c d"   '(agent-shell-send-dwim :wk "send dwim (region/error)")

@@ -733,7 +733,10 @@ kill ring, so `p' recovers it if the insertion is refused."
         lsp-signature-render-documentation nil
         lsp-eldoc-enable-hover t
         lsp-completion-provider :none     ; corfu handles completion
-        lsp-enable-snippet t))
+        lsp-enable-snippet t
+        ;; clangd colors functions, types and macros; mr-x-code-colors
+        ;; leaves variables, parameters and members to the major mode
+        lsp-semantic-tokens-enable t))
 
 (use-package lsp-ui
   :commands (lsp-ui-mode lsp-ui-imenu)
@@ -991,6 +994,13 @@ coming from the provider untouched."
                "dotfiles/shared/emacs/lisp/syzygy"))
   (add-to-list 'load-path (expand-file-name dir (or (getenv "USERPROFILE") "~"))))
 (require 'agent-shell-extras)
+
+;; Code colors: the Mac's file, so both machines mean the same thing by each
+;; color.  Without tree-sitter grammars here, only the colors carry over; the
+;; created/used/property rules need them.
+(require 'mr-x-code-colors)
+(mr-x-code-colors-enable)
+
 ;; SYZYGY Lisp from the shared tree: pulls in syzygy-rig, which starts the
 ;; status and labels sidecar writers under %USERPROFILE%\.acp-mobile once
 ;; agent-shell is loaded. Required here, not in agent-shell's :config: acp

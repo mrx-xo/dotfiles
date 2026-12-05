@@ -92,7 +92,7 @@ class Body(unittest.TestCase):
 class Misc(unittest.TestCase):
     def test_notes_path(self):
         p = ap.notes_path({"git_dir": "/r/.git", "branch": "feat/x y"})
-        self.assertEqual(p, "/r/.git/review-handoffs/notes/feat__x__y.md")
+        self.assertEqual(p, os.path.join("/r/.git", "review-handoffs", "notes", "feat__x__y.md"))
 
     def test_elisp_string(self):
         self.assertEqual(ap.elisp_string('a "b" \\c'), '"a \\"b\\" \\\\c"')
