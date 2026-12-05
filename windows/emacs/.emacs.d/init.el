@@ -733,7 +733,9 @@ kill ring, so `p' recovers it if the insertion is refused."
         lsp-signature-render-documentation nil
         lsp-eldoc-enable-hover t
         lsp-completion-provider :none     ; corfu handles completion
-        lsp-enable-snippet t))
+        lsp-enable-snippet t
+        ;; clangd colors members, params, locals, macros distinctly
+        lsp-semantic-tokens-enable t))
 
 (use-package lsp-ui
   :commands (lsp-ui-mode lsp-ui-imenu)
