@@ -1440,6 +1440,59 @@ through in the body colour, a light notch at the left of the second line."
         (should (eq mr-x/quick-ask--phase 'response))
         (should (string-match-p "stopped waiting" (quick-ask-review-test--box)))))))
 
+;; Closest existing cases: quick-ask-review-box-shows-failed-answers-and-notices
+;; (thread rows the box shows) and quick-ask-permission-asks-in-the-box-and-answers
+;; (the prompt outside a review).  Neither has a review agent's request waiting
+;; on the reviewer: thread entry -> box -> answer through the thread.
+(defun quick-ask-review-test--request (command responses)
+  "A review agent's request to run COMMAND; RESPONSES collects option ids."
+  (list :tool-call (list :kind "execute" :title "Run a command" :raw-input (list 'command command))
+        :options (list (list :kind "allow_once" :option-id "yes")
+                       (list :kind "reject_once" :option-id "no")
+                       (list :kind "allow_always" :option-id "always"))
+        :respond (lambda (id) (push id (car responses)))))
+
+(ert-deftest quick-ask-review-box-asks-for-the-review-agents-permission ()
+  (quick-ask-review-test--in-review s
+    (let ((diff-haven-thread-agent--session-of-buffer-function (lambda (_b) s))
+          (got (list nil)))
+      (mr-x/quick-ask)
+      (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+      (should (diff-haven-thread-agent--respond
+               (quick-ask-review-test--request "cd /tmp && grep x f | cut -c1-9" got)))
+      (should-not (car got))
+      (with-current-buffer "*quick-ask*"
+        (let ((text (quick-ask-review-test--box)))
+          (should (string-match-p "Allow tool\\?" text))
+          (should (string-match-p "Run a command" text))
+          (should (string-match-p "grep x f" text))
+          (should (< (string-search "thinking" text) (string-search "Allow tool?" text)))
+          (should (string-match-p "C-c 1 *allow" text))
+          (should (string-match-p "C-c 2 *deny" text))
+          ;; A review request is allowed once or denied: no "always".
+          (should-not (string-match-p "always" text)))
+        (quick-ask-permission-allow))
+      (should (equal (car got) '("yes")))
+      (should-not (diff-haven-thread-permission-waiting-id s))
+      (with-current-buffer "*quick-ask*"
+        (should-not (string-match-p "Allow tool\\?" (quick-ask-review-test--box)))
+        (should (eq mr-x/quick-ask--phase 'waiting)))
+      ;; A request answered elsewhere (the chat, SPC c 2) leaves the box too.
+      (should (diff-haven-thread-agent--respond (quick-ask-review-test--request "git push" got)))
+      (with-current-buffer "*quick-ask*"
+        (should (string-match-p "git push" (quick-ask-review-test--box))))
+      (should (diff-haven-thread-permission-resolve
+               s (diff-haven-thread-permission-waiting-id s) "reject_once"))
+      (should (equal (car got) '("no" "yes")))
+      (with-current-buffer "*quick-ask*"
+        (should-not (string-match-p "Allow tool\\?" (quick-ask-review-test--box))))
+      ;; The answer still arrives in the box.
+      (quick-ask-review-test--chunk "Because.")
+      (quick-ask-review-test--done 'ok)
+      (with-current-buffer "*quick-ask*"
+        (should (eq mr-x/quick-ask--phase 'response))
+        (should-not quick-ask-permission--pending)))))
+
 (ert-deftest quick-ask-continue-in-a-review-opens-the-thread-view ()
   (quick-ask-review-test--single s
     (let (shown (source (diff-haven-session-new-buffer s)))

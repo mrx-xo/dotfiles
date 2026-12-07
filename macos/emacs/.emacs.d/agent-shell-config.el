@@ -3649,7 +3649,56 @@ that was tall a moment ago ends up over the rows it should avoid."
                       (append mr-x/quick-ask--stale
                               (list (cons (car mr-x/quick-ask--awaiting) (or notice "The question was not asked.")))))
                 (setq mr-x/quick-ask--awaiting nil))))
-          (list :exchanges (append (nreverse exchanges) mr-x/quick-ask--stale) :waiting waiting)))
+          (list :exchanges (append (nreverse exchanges) mr-x/quick-ask--stale) :waiting waiting
+                ;; The agent's requests belong to the answer the box waits on.
+                :permissions (and waiting (mr-x/quick-ask--thread-permission-ids session entries)))))
+
+      (defvar mr-x/quick-ask--thread-requests nil
+        "Requests review agents are waiting on, as (SESSION ENTRY-ID PERMISSION).
+      Kept for the tool call's title and command; the thread says which still wait.")
+
+      (defun mr-x/quick-ask--thread-permission-ids (session entries)
+        "Entry ids of SESSION's requests waiting on the reviewer, the answerable one first.
+      ENTRIES are its thread's."
+        (when-let* (((fboundp 'diff-haven-thread-permission-waiting-id))
+                    (first (diff-haven-thread-permission-waiting-id session)))
+          (cons first
+                (delq nil (mapcar (lambda (e)
+                                    (and (eq (plist-get e :kind) 'permission)
+                                         (eq (plist-get e :state) 'pending)
+                                         (not (eql (plist-get e :id) first))
+                                         (plist-get e :id)))
+                                  entries)))))
+
+      (defun mr-x/quick-ask--thread-request (session id)
+        "SESSION's waiting request ID as the box's prompt takes one.
+      Allow once and deny only, answered through the thread: the chat, the box
+      and SPC c 1 / 2 all end the same request."
+        (let ((known (nth 2 (seq-find (lambda (r) (and (eq (car r) session) (eql (nth 1 r) id)))
+                                      mr-x/quick-ask--thread-requests)))
+              (entry (seq-find (lambda (e) (eql (plist-get e :id) id))
+                               (diff-haven-thread-entries session))))
+          (list (cons :tool-call (or (map-elt known :tool-call)
+                                     (list (cons :title (or (plist-get entry :text) "a tool")))))
+                (cons :options (list (list (cons :kind "allow_once") (cons :option-id "allow_once"))
+                                     (list (cons :kind "reject_once") (cons :option-id "reject_once"))))
+                (cons :respond (lambda (kind) (diff-haven-thread-permission-resolve session id kind))))))
+
+      (defun mr-x/quick-ask--thread-request-queued (session id permission)
+        "Remember PERMISSION, request ID of SESSION, and show it in a box asking through SESSION.
+      The thread changed before the request was answerable, so the box is redrawn here."
+        (push (list session id permission) mr-x/quick-ask--thread-requests)
+        (mr-x/quick-ask--on-thread-changed session nil))
+
+      (defun mr-x/quick-ask--thread-request-ended (session id _permission)
+        "Forget request ID of SESSION: it was answered, or its agent or review is gone."
+        (setq mr-x/quick-ask--thread-requests
+              (seq-remove (lambda (r) (and (eq (car r) session) (eql (nth 1 r) id)))
+                          mr-x/quick-ask--thread-requests)))
+
+      (with-eval-after-load 'diff-haven-thread-agent
+        (add-hook 'diff-haven-thread-permission-queued-functions #'mr-x/quick-ask--thread-request-queued)
+        (add-hook 'diff-haven-thread-permission-ended-functions #'mr-x/quick-ask--thread-request-ended))
 
       (defun mr-x/quick-ask--exchange-answer (exchange)
         "The answer text of EXCHANGE: (QUESTION . ANSWER), or (QUESTION ANSWER ID)."
@@ -3685,15 +3734,22 @@ The answer at point, else the box's latest finished answer: the chat's
         (let* ((view (mr-x/quick-ask--thread-view mr-x/quick-ask--thread-session))
                (exchanges (plist-get view :exchanges))
                (waiting (plist-get view :waiting))
-               (key (list exchanges waiting)))
+               (permissions (plist-get view :permissions))
+               (key (list exchanges waiting permissions)))
           (unless (equal key mr-x/quick-ask--drawn-key)
             (setq mr-x/quick-ask--drawn-key key)
             (cond
              (waiting
               (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
-              (mr-x/quick-ask--draw-waiting (car waiting) (cdr waiting)))
+              (mr-x/quick-ask--draw-waiting (car waiting) (cdr waiting))
+              ;; What the agent asks to run, under the status line.
+              (let ((session mr-x/quick-ask--thread-session))
+                (setq quick-ask-permission--pending
+                      (mapcar (lambda (id) (mr-x/quick-ask--thread-request session id)) permissions)))
+              (quick-ask-permission--draw))
              (exchanges
-              (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
+              (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed)
+                    quick-ask-permission--pending nil)
               (let ((last (car (last exchanges))))
                 (setq mr-x/quick-ask--question (car last)
                       mr-x/quick-ask--response (mr-x/quick-ask--exchange-answer last)))

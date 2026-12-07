@@ -83,13 +83,18 @@ search, execute, think, fetch and other."
          (concat (string-join (seq-take lines 4) "\n") (if (> (length lines) 4) "\n…" ""))
          400 nil nil "…")))))
 
-(defun quick-ask-permission--keys ()
-  "The prompt's keycaps, (KEY LABEL TOKEN) each, from `quick-ask-permission-map'."
-  (mapcar (lambda (entry)
-            (let ((key (where-is-internal (car entry) quick-ask-permission-map t)))
-              (list (if key (key-description key) "") (cadr entry) (caddr entry))))
-          '((quick-ask-permission-allow "allow" fg) (quick-ask-permission-deny "deny" dim)
-            (quick-ask-permission-always "always" dim))))
+(defun quick-ask-permission--keys (&optional permission)
+  "The prompt's keycaps, (KEY LABEL TOKEN) each, from `quick-ask-permission-map'.
+With PERMISSION, only the answers it has an option for."
+  (let ((kinds (mapcar (lambda (o) (map-elt o :kind)) (map-elt permission :options))))
+    (delq nil
+          (mapcar (lambda (entry)
+                    (when (or (null permission) (member (nth 3 entry) kinds))
+                      (let ((key (where-is-internal (car entry) quick-ask-permission-map t)))
+                        (list (if key (key-description key) "") (cadr entry) (caddr entry)))))
+                  '((quick-ask-permission-allow "allow" fg "allow_once")
+                    (quick-ask-permission-deny "deny" dim "reject_once")
+                    (quick-ask-permission-always "always" dim "allow_always"))))))
 
 (defun quick-ask-permission--draw ()
   "Show the oldest waiting request in this Quick Ask box, below its status line."
@@ -106,7 +111,7 @@ search, execute, think, fetch and other."
           (diff-haven-panel-ask-permission (or (map-elt (map-elt permission :tool-call) :title) "a tool")
                                        (quick-ask-permission--detail permission)
                                        (length (cdr quick-ask-permission--pending))
-                                       (quick-ask-permission--keys))
+                                       (quick-ask-permission--keys permission))
           (put-text-property start (point) 'quick-ask-permission t)))))
   (when (fboundp 'mr-x/quick-ask--refit)
     (ignore-errors (mr-x/quick-ask--refit (current-buffer)))))
