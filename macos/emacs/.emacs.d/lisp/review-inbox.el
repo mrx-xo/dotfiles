@@ -922,7 +922,7 @@ The rest follow as they came; text before any heading is called Notes."
                            (mapcar (lambda (action) (cons (car action) (nth 1 action)))
                                    (plist-get details :actions))
                            (mr-x/review-inbox--saved-keys item)
-                           '(("g" . "refresh") ("q" . "back"))))
+                           '(("g" . "refresh") ("q" . "quit"))))
            "   ")
           "\n"))
 
@@ -1011,7 +1011,7 @@ bound again here; an action key the item does not offer says so instead
 of falling through to an editing command."
   (evil-define-key* 'normal diff-haven-inbox-page-mode-map
     (kbd "RET") #'diff-haven-inbox-page-open
-    "q" #'diff-haven-inbox-page-back
+    "q" #'diff-haven-inbox-page-quit
     "g" #'diff-haven-inbox-page-refresh
     "a" #'mr-x/review-inbox-page-approve
     "m" #'mr-x/review-inbox-page-merge

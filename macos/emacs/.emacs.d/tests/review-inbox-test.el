@@ -818,7 +818,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should-not (string-search "Adds the wait" text))
     (review-inbox-test--no-markdown text)
     (should (equal (nth keys lines)
-                   "RET review   a approve   m merge   c comment   x request changes   o browser   g refresh   q back"))))
+                   "RET review   a approve   m merge   c comment   x request changes   o browser   g refresh   q quit"))))
 
 (ert-deftest review-inbox-inline-keeps-code-and-angle-brackets ()
   ;; Handoffs are about code: generics, globs, dunder names and comparisons
@@ -934,7 +934,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                            :handoff nil)))
          (keys (review-inbox-test--keys-line text)))
     (should (string-search "main..abc1234" (car (split-string text "\n"))))
-    (should (equal keys "RET review   g refresh   q back"))
+    (should (equal keys "RET review   g refresh   q quit"))
     (should-not (string-search "approve" text))
     (should-not (string-search "merge" text))))
 
@@ -947,7 +947,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should (string-search "reviewed" text))
     (should-not (string-search "paused" text))
     (should (string-prefix-p "RET reopen" keys))
-    (should (string-search "F finish   D delete saved review   g refresh   q back" keys)))
+    (should (string-search "F finish   D delete saved review   g refresh   q quit" keys)))
   ;; The pull request changed after the review was saved: said on the page.
   (let* ((finished (append (list :finished (list :record (list :paused-at 1700000000.0)))
                            (plist-put (review-inbox-test--pr-item) :updated 1800000000.0)))
@@ -1005,7 +1005,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
   (let ((item (review-inbox-test--local-item)))
     (review-inbox-test--with-page item (list :description "Teach the tool to wait" :files nil)
       (pcase-dolist (`(,key . ,command)
-                     '(("RET" . diff-haven-inbox-page-open) ("q" . diff-haven-inbox-page-back)
+                     '(("RET" . diff-haven-inbox-page-open) ("q" . diff-haven-inbox-page-quit)
                        ("g" . diff-haven-inbox-page-refresh) ("a" . mr-x/review-inbox-page-approve)
                        ("m" . mr-x/review-inbox-page-merge) ("c" . mr-x/review-inbox-page-comment)
                        ("x" . mr-x/review-inbox-page-request-changes)
