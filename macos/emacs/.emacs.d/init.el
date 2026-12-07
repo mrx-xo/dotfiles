@@ -8404,13 +8404,23 @@ The chat stays open; a hidden one is shown first."
   ;; PR workflow brings the Forgejo and GitHub providers
   ;; (lisp/review-inbox.el); without Forge or forgejo the inbox still opens,
   ;; and one message says why those rows are missing.
+  (defvar vertico-resize)
+  (defun mr-x/review-inbox-steady-height (read &rest args)
+    "Call READ, the inbox picker, with the list held at its full height.
+The picker opens on a whole list, but a slow forge can still answer
+later; without this the list would grow under the cursor."
+    (let ((vertico-resize nil))
+      (apply read args)))
+
   (defun mr-x/review-inbox-bootstrap ()
     "Load the inbox's forge providers and set its page and known projects.
 The page: the author's handoff first, then the files.  The known projects
 are read each time the inbox asks, so a project added to projectile shows
 up without reloading anything.  A paused review whose pull request is
-merged or closed becomes finished on its own; its record is kept."
+merged or closed becomes finished on its own; its record is kept.  The
+picker keeps one height while it is open."
     (setq diff-haven-inbox-finish-closed t)
+    (advice-add 'diff-haven-inbox-consult-read :around #'mr-x/review-inbox-steady-height)
     (condition-case err
         (progn
           (require 'pr-workflow)

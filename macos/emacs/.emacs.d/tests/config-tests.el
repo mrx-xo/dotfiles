@@ -3290,6 +3290,8 @@ where it opened."
 (defvar diff-haven-inbox-finish-closed)
 (defvar diff-haven-providers)
 (declare-function mr-x/review-inbox-bootstrap "init")
+(declare-function mr-x/review-inbox-steady-height "init")
+(defvar vertico-resize)
 (declare-function mr-x/review-inbox-page "review-inbox")
 (declare-function mr-x/review-inbox-known-projects "review-inbox")
 (declare-function diff-haven-inbox-page-plain "diff-haven-inbox")
@@ -3326,6 +3328,12 @@ where it opened."
       (should (eq diff-haven-inbox-page-function #'mr-x/review-inbox-page))
       (should (eq diff-haven-inbox-directories #'mr-x/review-inbox-known-projects))
       (should (eq diff-haven-inbox-finish-closed t))
+      (should (advice-member-p #'mr-x/review-inbox-steady-height
+                               'diff-haven-inbox-consult-read))
+      (let ((vertico-resize t))
+        (should (equal (mr-x/review-inbox-steady-height
+                        (lambda (input) (list input vertico-resize)) "x")
+                       '("x" nil))))
       (should (alist-get 'forgejo diff-haven-providers))
       (should (alist-get 'github diff-haven-providers)))))
 
