@@ -54,7 +54,15 @@ For hooks of one's own that ask something when a task changes state."
 
 (defconst arca-task-title-max 200)
 (defconst arca-task-id-regexp "\\`[A-Za-z0-9._@-]\\{1,255\\}\\'")
-(defconst arca-task-operations '("add" "change" "done" "undone" "remove"))
+;; `add' and `change' carry one date, `due', which is the deadline; no `due'
+;; on a `change' removes it.  `add_planned' and `change_planned' carry org's
+;; two planning dates apart: `scheduled' and `deadline' set one,
+;; `clear_scheduled' and `clear_deadline' remove one, and a date that is not
+;; named is left as it is (the shape of org-mcp's `org-set-planning').  They
+;; are operations of their own so that a program too old to know them refuses
+;; the edit, rather than making it with the dates dropped.
+(defconst arca-task-operations '("add" "change" "done" "undone" "remove" "add_planned" "change_planned"))
+(defconst arca-task--planned-keys '(scheduled deadline clear_scheduled clear_deadline))
 
 (defun arca-task--given (value)
   "VALUE as it was sent, or nil when JSON sent null or nothing."
@@ -65,37 +73,37 @@ For hooks of one's own that ask something when a task changes state."
   (let* ((op (alist-get 'op edit))
          (uid (alist-get 'uid edit))
          (title (alist-get 'title edit))
-         ;; The two planning dates, named as org names them.  `due' is the
-         ;; deadline by its older name.  A date that is not sent is left as
-         ;; it is; clearing one is asked for outright (the shape is
-         ;; org-mcp's `org-set-planning').  An edit that names none of the
-         ;; four is the older shape, where no `due' meant no deadline.
-         (dated (cl-some (lambda (key) (assq key edit))
-                         '(scheduled deadline clear_scheduled clear_deadline)))
+         (planned (member op '("add_planned" "change_planned")))
+         (due (arca-task--given (alist-get 'due edit)))
          (scheduled (arca-task--given (alist-get 'scheduled edit)))
-         (deadline (or (arca-task--given (alist-get 'deadline edit))
-                       (arca-task--given (alist-get 'due edit))))
+         (deadline (arca-task--given (alist-get 'deadline edit)))
          (clear-scheduled (alist-get 'clear_scheduled edit))
          (clear-deadline (alist-get 'clear_deadline edit))
          (title (and (stringp title) (string-join (split-string title) " "))))
     (when (and (member op arca-task-operations)
-               (or (equal op "add")
+               (or (member op '("add" "add_planned"))
                    (and (stringp uid) (string-match-p arca-task-id-regexp uid)))
-               (or (not (member op '("add" "change")))
+               (or (not (member op '("add" "change" "add_planned" "change_planned")))
                    (and title (not (string-empty-p title))
                         (<= (length title) arca-task-title-max)
                         ;; A heading is one line and starts no markup of its own.
                         (not (string-match-p "[[:cntrl:]]" title))))
+               ;; The two shapes do not mix: a date its operation would not
+               ;; read is a mistake, and is not dropped in silence.
+               (if planned
+                   (not (assq 'due edit))
+                 (not (cl-some (lambda (key) (assq key edit)) arca-task--planned-keys)))
                (memq clear-scheduled '(nil t :false :null))
                (memq clear-deadline '(nil t :false :null))
                (not (and scheduled (eq clear-scheduled t)))
                (not (and deadline (eq clear-deadline t)))
-               (or (null scheduled) (and (stringp scheduled) (arca-task--timestamp scheduled)))
-               (or (null deadline) (and (stringp deadline) (arca-task--timestamp deadline))))
-      (list :op op :uid uid :title title
-            :scheduled scheduled :deadline deadline
-            :clear-scheduled (eq clear-scheduled t)
-            :clear-deadline (or (eq clear-deadline t) (and (not dated) (null deadline)))))))
+               (cl-every (lambda (day) (or (null day) (and (stringp day) (arca-task--timestamp day))))
+                         (list due scheduled deadline)))
+      (if planned
+          (list :op op :uid uid :title title :scheduled scheduled :deadline deadline
+                :clear-scheduled (eq clear-scheduled t) :clear-deadline (eq clear-deadline t))
+        ;; One date: it is the deadline, and none means no deadline.
+        (list :op op :uid uid :title title :deadline due :clear-deadline (null due))))))
 
 (defun arca-task--real-day-p (year month day)
   "True when YEAR-MONTH-DAY is a day of the calendar."
@@ -155,7 +163,7 @@ EDIT is the checked plist; a date it neither gives nor clears stays."
   "Make the checked EDIT in the current buffer.  Return the ID, or nil."
   (let ((op (plist-get edit :op)) (uid (plist-get edit :uid)))
     (pcase op
-      ("add"
+      ((or "add" "add_planned")
        (goto-char (point-max))
        (unless (bolp) (insert "\n"))
        (insert "* TODO " (plist-get edit :title) "\n")
@@ -164,7 +172,7 @@ EDIT is the checked plist; a date it neither gives nor clears stays."
        (arca-task--set-planning edit)
        uid)
       ((guard (not (arca-task--goto uid))) nil)
-      ("change"
+      ((or "change" "change_planned")
        (org-edit-headline (plist-get edit :title))
        (arca-task--set-planning edit)
        uid)

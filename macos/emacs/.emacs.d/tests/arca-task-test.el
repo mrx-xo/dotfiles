@@ -182,39 +182,47 @@ Binds `removed' to the IDs handed to `arca-task-removed-function'."
   (let ((arca-task-test--file arca-task-test--both))
     (arca-task-test--with-file
       ;; Each date moves alone; the other, time and all, is as it was.
-      (should (equal "both-1" (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (deadline . "2026-12-12")))))
+      (should (equal "both-1" (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew passport") (deadline . "2026-12-12")))))
       (should (string-match-p "SCHEDULED: <2026-12-09 Wed 14:00>" (arca-task-test--planning)))
       (should (string-match-p "DEADLINE: <2026-12-12 Sat>" (arca-task-test--planning)))
-      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11")))
+      (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11")))
       (should (string-match-p "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
       (should (string-match-p "DEADLINE: <2026-12-12 Sat>" (arca-task-test--planning)))
+      ;; Naming neither date changes neither.
+      (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew the passport") (clear_scheduled . :false)))
+      (should (string-match-p "\\* TODO Renew the passport\nSCHEDULED: <2026-12-11 Fri> DEADLINE: <2026-12-12 Sat>\n\\|\\* TODO Renew the passport\nDEADLINE: <2026-12-12 Sat> SCHEDULED: <2026-12-11 Fri>\n" (arca-task-test--text)))
+      (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew passport")))
       ;; Clearing one leaves the other.
-      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (clear_scheduled . t)))
+      (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew passport") (clear_scheduled . t)))
       (should (equal "DEADLINE: <2026-12-12 Sat>" (arca-task-test--planning)))
-      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11") (clear_deadline . t)))
+      (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11") (clear_deadline . t)))
       (should (equal "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
       ;; Clearing a date the task does not have is still an edit that was made.
-      (should (equal "both-1" (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (clear_deadline . t)))))
+      (should (equal "both-1" (arca-task-apply '((op . "change_planned") (uid . "both-1") (title . "Renew passport") (clear_deadline . t)))))
       (should (equal "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
-      ;; `due' is the deadline by its old name, and leaves the scheduled day when sent with a new field.
-      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (due . "2026-12-20") (clear_scheduled . :false)))
+      ;; The older `change' still means what it did: its one date is the deadline, and none clears it.
+      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (due . "2026-12-20")))
       (should (string-match-p "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
       (should (string-match-p "DEADLINE: <2026-12-20 Sun>" (arca-task-test--planning)))
-      ;; The old shape, title and no date at all, still clears the deadline and only that.
       (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport")))
       (should (equal "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
       ;; A new task with a scheduled day and no deadline.
-      (let ((id (arca-task-apply '((op . "add") (title . "Water plants") (scheduled . "2026-12-14")))))
+      (let ((id (arca-task-apply '((op . "add_planned") (title . "Water plants") (scheduled . "2026-12-14")))))
         (should (string-suffix-p (format "* TODO Water plants\nSCHEDULED: <2026-12-14 Mon>\n:PROPERTIES:\n:ID:       %s\n:END:\n" id)
                                  (arca-task-test--text)))))))
 
-(ert-deftest arca-task-test-a-date-with-its-clear-flag-is-refused ()
+(ert-deftest arca-task-test-a-planned-edit-that-contradicts-itself-is-refused ()
   (let ((arca-task-test--file arca-task-test--both))
     (arca-task-test--with-file
-      (dolist (edit '(((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11") (clear_scheduled . t))
-                      ((op . "change") (uid . "both-1") (title . "Renew passport") (deadline . "2026-12-11") (clear_deadline . t))
-                      ((op . "change") (uid . "both-1") (title . "Renew passport") (clear_scheduled . "yes"))
-                      ((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "next week"))
-                      ((op . "add") (title . "Bad") (scheduled . 5))))
+      (dolist (edit '(((op . "change_planned") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11") (clear_scheduled . t))
+                      ((op . "change_planned") (uid . "both-1") (title . "Renew passport") (deadline . "2026-12-11") (clear_deadline . t))
+                      ((op . "change_planned") (uid . "both-1") (title . "Renew passport") (clear_scheduled . "yes"))
+                      ((op . "change_planned") (uid . "both-1") (title . "Renew passport") (scheduled . "next week"))
+                      ((op . "add_planned") (title . "Bad") (scheduled . 5))
+                      ;; The two shapes do not mix: a date the edit's own operation would ignore is never dropped in silence.
+                      ((op . "change_planned") (uid . "both-1") (title . "Renew passport") (due . "2026-12-11"))
+                      ((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11"))
+                      ((op . "change") (uid . "both-1") (title . "Renew passport") (due . "2026-12-11") (clear_scheduled . t))
+                      ((op . "add") (title . "Bad") (deadline . "2026-12-11"))))
         (should-not (arca-task-apply edit)))
       (should (equal (arca-task-test--text) arca-task-test--both)))))
