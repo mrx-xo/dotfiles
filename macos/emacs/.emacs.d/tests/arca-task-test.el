@@ -167,3 +167,54 @@ Binds `removed' to the IDs handed to `arca-task-removed-function'."
         (delete-file json)))))
 
 ;;; arca-task-test.el ends here
+
+(defconst arca-task-test--both
+  "* TODO Renew passport\nSCHEDULED: <2026-12-09 Wed 14:00> DEADLINE: <2026-12-10 Thu>\n:PROPERTIES:\n:ID:       both-1\n:END:\n")
+
+(defun arca-task-test--planning ()
+  "The planning line of the both-1 entry, or the empty string."
+  (let ((text (arca-task-test--text)))
+    (if (string-match "\\* TODO Renew passport\n\\(\\(?:SCHEDULED\\|DEADLINE\\):.*\\)\n" text)
+        (match-string 1 text)
+      "")))
+
+(ert-deftest arca-task-test-scheduled-and-deadline-are-set-and-cleared-apart ()
+  (let ((arca-task-test--file arca-task-test--both))
+    (arca-task-test--with-file
+      ;; Each date moves alone; the other, time and all, is as it was.
+      (should (equal "both-1" (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (deadline . "2026-12-12")))))
+      (should (string-match-p "SCHEDULED: <2026-12-09 Wed 14:00>" (arca-task-test--planning)))
+      (should (string-match-p "DEADLINE: <2026-12-12 Sat>" (arca-task-test--planning)))
+      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11")))
+      (should (string-match-p "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
+      (should (string-match-p "DEADLINE: <2026-12-12 Sat>" (arca-task-test--planning)))
+      ;; Clearing one leaves the other.
+      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (clear_scheduled . t)))
+      (should (equal "DEADLINE: <2026-12-12 Sat>" (arca-task-test--planning)))
+      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11") (clear_deadline . t)))
+      (should (equal "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
+      ;; Clearing a date the task does not have is still an edit that was made.
+      (should (equal "both-1" (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (clear_deadline . t)))))
+      (should (equal "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
+      ;; `due' is the deadline by its old name, and leaves the scheduled day when sent with a new field.
+      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport") (due . "2026-12-20") (clear_scheduled . :false)))
+      (should (string-match-p "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
+      (should (string-match-p "DEADLINE: <2026-12-20 Sun>" (arca-task-test--planning)))
+      ;; The old shape, title and no date at all, still clears the deadline and only that.
+      (arca-task-apply '((op . "change") (uid . "both-1") (title . "Renew passport")))
+      (should (equal "SCHEDULED: <2026-12-11 Fri>" (arca-task-test--planning)))
+      ;; A new task with a scheduled day and no deadline.
+      (let ((id (arca-task-apply '((op . "add") (title . "Water plants") (scheduled . "2026-12-14")))))
+        (should (string-suffix-p (format "* TODO Water plants\nSCHEDULED: <2026-12-14 Mon>\n:PROPERTIES:\n:ID:       %s\n:END:\n" id)
+                                 (arca-task-test--text)))))))
+
+(ert-deftest arca-task-test-a-date-with-its-clear-flag-is-refused ()
+  (let ((arca-task-test--file arca-task-test--both))
+    (arca-task-test--with-file
+      (dolist (edit '(((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "2026-12-11") (clear_scheduled . t))
+                      ((op . "change") (uid . "both-1") (title . "Renew passport") (deadline . "2026-12-11") (clear_deadline . t))
+                      ((op . "change") (uid . "both-1") (title . "Renew passport") (clear_scheduled . "yes"))
+                      ((op . "change") (uid . "both-1") (title . "Renew passport") (scheduled . "next week"))
+                      ((op . "add") (title . "Bad") (scheduled . 5))))
+        (should-not (arca-task-apply edit)))
+      (should (equal (arca-task-test--text) arca-task-test--both)))))

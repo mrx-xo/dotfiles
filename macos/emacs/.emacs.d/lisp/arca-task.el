@@ -56,12 +56,27 @@ For hooks of one's own that ask something when a task changes state."
 (defconst arca-task-id-regexp "\\`[A-Za-z0-9._@-]\\{1,255\\}\\'")
 (defconst arca-task-operations '("add" "change" "done" "undone" "remove"))
 
+(defun arca-task--given (value)
+  "VALUE as it was sent, or nil when JSON sent null or nothing."
+  (and value (not (eq value :null)) value))
+
 (defun arca-task--clean (edit)
   "EDIT (an alist from JSON) as a plist of checked values, or nil."
   (let* ((op (alist-get 'op edit))
          (uid (alist-get 'uid edit))
          (title (alist-get 'title edit))
-         (due (alist-get 'due edit))
+         ;; The two planning dates, named as org names them.  `due' is the
+         ;; deadline by its older name.  A date that is not sent is left as
+         ;; it is; clearing one is asked for outright (the shape is
+         ;; org-mcp's `org-set-planning').  An edit that names none of the
+         ;; four is the older shape, where no `due' meant no deadline.
+         (dated (cl-some (lambda (key) (assq key edit))
+                         '(scheduled deadline clear_scheduled clear_deadline)))
+         (scheduled (arca-task--given (alist-get 'scheduled edit)))
+         (deadline (or (arca-task--given (alist-get 'deadline edit))
+                       (arca-task--given (alist-get 'due edit))))
+         (clear-scheduled (alist-get 'clear_scheduled edit))
+         (clear-deadline (alist-get 'clear_deadline edit))
          (title (and (stringp title) (string-join (split-string title) " "))))
     (when (and (member op arca-task-operations)
                (or (equal op "add")
@@ -71,9 +86,16 @@ For hooks of one's own that ask something when a task changes state."
                         (<= (length title) arca-task-title-max)
                         ;; A heading is one line and starts no markup of its own.
                         (not (string-match-p "[[:cntrl:]]" title))))
-               (or (null due) (eq due :null)
-                   (and (stringp due) (arca-task--timestamp due))))
-      (list :op op :uid uid :title title :due (and (stringp due) due)))))
+               (memq clear-scheduled '(nil t :false :null))
+               (memq clear-deadline '(nil t :false :null))
+               (not (and scheduled (eq clear-scheduled t)))
+               (not (and deadline (eq clear-deadline t)))
+               (or (null scheduled) (and (stringp scheduled) (arca-task--timestamp scheduled)))
+               (or (null deadline) (and (stringp deadline) (arca-task--timestamp deadline))))
+      (list :op op :uid uid :title title
+            :scheduled scheduled :deadline deadline
+            :clear-scheduled (eq clear-scheduled t)
+            :clear-deadline (or (eq clear-deadline t) (and (not dated) (null deadline)))))))
 
 (defun arca-task--real-day-p (year month day)
   "True when YEAR-MONTH-DAY is a day of the calendar."
@@ -104,12 +126,18 @@ A time is given in this machine's zone, as Org timestamps are."
               (format-time-string "%Y-%m-%d %a %H:%M" (date-to-time due))
             (error nil))))))))
 
-(defun arca-task--set-deadline (due)
-  "Give the heading at point the deadline DUE, or none when DUE is nil."
-  (let ((org-log-redeadline nil))
-    (if due
-        (org-deadline nil (arca-task--timestamp due))
-      (when (org-entry-get nil "DEADLINE") (org-deadline '(4))))))
+(defun arca-task--set-planning (edit)
+  "Set or clear the scheduled day and the deadline of the heading at point.
+EDIT is the checked plist; a date it neither gives nor clears stays."
+  (let ((org-log-redeadline nil) (org-log-reschedule nil))
+    (cond ((plist-get edit :scheduled)
+           (org-schedule nil (arca-task--timestamp (plist-get edit :scheduled))))
+          ((and (plist-get edit :clear-scheduled) (org-entry-get nil "SCHEDULED"))
+           (org-schedule '(4))))
+    (cond ((plist-get edit :deadline)
+           (org-deadline nil (arca-task--timestamp (plist-get edit :deadline))))
+          ((and (plist-get edit :clear-deadline) (org-entry-get nil "DEADLINE"))
+           (org-deadline '(4))))))
 
 (defun arca-task--goto (uid)
   "Move to the heading with ID UID in this buffer.  Return non-nil if found."
@@ -133,12 +161,12 @@ A time is given in this machine's zone, as Org timestamps are."
        (insert "* TODO " (plist-get edit :title) "\n")
        (forward-line -1)
        (setq uid (org-id-get-create))
-       (when (plist-get edit :due) (arca-task--set-deadline (plist-get edit :due)))
+       (arca-task--set-planning edit)
        uid)
       ((guard (not (arca-task--goto uid))) nil)
       ("change"
        (org-edit-headline (plist-get edit :title))
-       (arca-task--set-deadline (plist-get edit :due))
+       (arca-task--set-planning edit)
        uid)
       ((or "done" "undone")
        ;; A note would be asked for; a time stamp is not.
