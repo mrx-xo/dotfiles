@@ -1125,6 +1125,37 @@
         (delete-file file)
         (kill-buffer buf) (kill-buffer source)))))
 
+;; Closest existing case: quick-ask-file-links-open-in-the-source-window.
+;; That one asserts the file lands in the source window beside the other
+;; windows; an image instead takes the whole frame and must give the layout
+;; back, so folding it in would hide which of the two routes broke.
+(ert-deftest quick-ask-image-links-open-in-a-lightbox ()
+  (save-window-excursion
+    (let* ((source (get-buffer-create " *qa-code*")) calls hidden
+           (file (make-temp-file "qa" nil ".txt" "picture"))
+           (buf (progn (delete-other-windows) (switch-to-buffer source)
+                       (quick-ask-test--answer-buffer source))))
+      (unwind-protect
+          (quick-ask-test--posframes calls hidden
+            (let ((mr-x/quick-ask-placement 'bottom))
+              (mr-x/quick-ask--show buf)
+              (cl-letf (((symbol-function 'mr-x/image-lightbox-p)
+                         (lambda (_path) t)))
+                (let ((window (with-current-buffer buf
+                                (funcall agent-shell-markdown-open-file-function file))))
+                  (should (window-live-p window))
+                  (should (one-window-p))
+                  (should (buffer-local-value 'mr-x-image-lightbox-mode
+                                              (window-buffer window)))
+                  (should (buffer-local-value 'mr-x/quick-ask--hidden buf))
+                  (with-current-buffer (window-buffer window)
+                    (mr-x/image-lightbox-close))
+                  (should (eq (window-buffer) source))
+                  (should-not (get-file-buffer file))))))
+        (when-let* ((fb (get-file-buffer file))) (kill-buffer fb))
+        (delete-file file)
+        (kill-buffer buf) (kill-buffer source)))))
+
 (ert-deftest quick-ask-file-links-in-a-review-follow-the-review-visit-style ()
   ;; From a review pane the link opens like `diff-haven-session-visit' does:
   ;; in-frame, panes replaced, `diff-haven-session-return' brings them back.

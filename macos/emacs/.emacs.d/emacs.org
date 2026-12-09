@@ -14205,14 +14205,24 @@ that was tall a moment ago ends up over the rows it should avoid."
                (session (and (buffer-live-p source)
                              (buffer-local-value 'diff-haven-pane--session source))))
           (mr-x/quick-ask-hide)
-          (if (and session (fboundp 'diff-haven-session-open-path))
-              (diff-haven-session-open-path session path)
+          (cond
+           ;; An image takes the frame the question came from as a lightbox;
+           ;; `q' gives the layout back, and SPC Q the card.
+           ((and (fboundp 'mr-x/image-lightbox-p) (mr-x/image-lightbox-p path))
+            (when-let* (((buffer-live-p source))
+                        (window (get-buffer-window source t)))
+              (select-frame (window-frame window))
+              (select-window window))
+            (mr-x/image-lightbox-open path))
+           ((and session (fboundp 'diff-haven-session-open-path))
+            (diff-haven-session-open-path session path))
+           (t
             (let ((window (if (and (buffer-live-p source) (get-buffer-window source t))
                               (get-buffer-window source t)
                             (selected-window))))
               (select-window window)
               (switch-to-buffer (find-file-noselect path))
-              window))))
+              window)))))
 
       (defun mr-x/quick-ask-toggle-placement ()
         "Move the open Quick Ask between a popup at point and the bottom window."
