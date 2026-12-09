@@ -1,0 +1,6 @@
+#!/bin/bash
+# agent-show <file|dir|url> [--title T] [--entry FILE] [--no-open]
+# Put something on the stage (one fixed address, desktop and phone) and
+# make sure the stage is on the agent desktop, without taking focus.
+set -euo pipefail
+exec /usr/bin/python3 "$(dirname "$(readlink -f "$0")")/agent-stage.py" show "$@"

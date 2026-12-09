@@ -257,5 +257,48 @@ tables in narrow agent-shell windows; prefer short lists.
 
 Open pages with `agent-open <url>` (Brave, pinned to the `agent` yabai space,
 launched without activation). Never `open -a`, never `open <url>`, never Chrome:
-those steal focus and break the working layout. Prefer verifying pages headless
-through the Chrome DevTools MCP; only surface a Brave window when asked.
+those steal focus and break the working layout. Verify your own work headless
+through the Chrome DevTools MCP. When and how to show work to Marcos is in
+`~/docs/agents/core.md`, "Showing work and opening URLs".
+
+## Showing work: the stage
+
+`agent-show <file|folder|url> [--title T] [--entry FILE] [--no-open]` puts
+something on the stage: one fixed page that always shows the newest thing an
+agent showed and lists the earlier ones.
+
+- Code: `macos/scripts/agent-stage.py` (server and CLI), `macos/scripts/agent-show`
+  (wrapper), tests in `macos/scripts/tests/agent-stage.test.py`.
+- Address: `http://127.0.0.1:8795/` on the machine, and
+  `https://<machine>.<tailnet>.ts.net:8795/` from the phone. The server listens
+  on loopback only; `tailscale serve` publishes it to the tailnet only.
+- Service: launchd job `com.marx.agent-stage`, installed by `macos/bootstrap.sh`.
+  Logs in `~/Library/Logs/agent-stage/`.
+- Storage: `~/.local/state/agent-stage/shows/<id>/`. A file or folder is
+  copied (an `.html` file brings its folder; dot-files, `node_modules` and the
+  like are left out; 300 MB limit). The newest 50 shows are kept. A URL is
+  stored as a link, not copied, so its server has to stay up, and a
+  `127.0.0.1` link does not load on the phone.
+- A copied page must use relative paths. One that loads `/assets/...` from the
+  site root will not find them on the stage; show its dev-server URL instead.
+
+Each machine has its own stage. An agent on another machine shows on that
+machine's stage.
+
+If the stage does not answer:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.marx.agent-stage
+```
+
+If the phone cannot reach it, check that port 8795 is listed:
+
+```bash
+tailscale serve status
+```
+
+and publish it again if not:
+
+```bash
+tailscale serve --bg --https=8795 http://127.0.0.1:8795
+```

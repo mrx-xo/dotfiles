@@ -79,6 +79,27 @@ if changed:
         json.dump(config, fh, indent=2)
         fh.write("\n")
 EOF
+
+# Claude Code Stop hook: a handoff that says "open this page" without having
+# shown it is sent back to run agent-show (see show-guard-hook.py).
+python3 - "$HOME/.claude/settings.json" "$HOME/.dotfiles/macos/scripts/show-guard-hook.py" <<'EOF'
+import json, sys, os
+
+path, guard = sys.argv[1], sys.argv[2]
+config = {}
+if os.path.exists(path):
+    with open(path) as fh:
+        config = json.load(fh)
+groups = config.setdefault("hooks", {}).setdefault("Stop", [])
+if any(h.get("command") == guard for g in groups for h in g.get("hooks", [])):
+    print("already wired: ~/.claude/settings.json (show-guard-hook.py)")
+else:
+    groups.append({"hooks": [{"type": "command", "command": guard, "timeout": 10}]})
+    with open(path, "w") as fh:
+        json.dump(config, fh, indent=2)
+        fh.write("\n")
+    print("wired: ~/.claude/settings.json (show-guard-hook.py)")
+EOF
 echo "wired: ~/.claude/CLAUDE.md (pointer)"
 
 # Codex and Gemini: no import support, so copy the stub into place.

@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""agent-stage: one fixed address where agents put what they want seen.
+
+  agent-stage.py show <file|dir|url> [--title T] [--entry FILE] [--no-open]
+  agent-stage.py serve
+  agent-stage.py list
+
+`show` copies a file or folder into the stage (or records a live URL),
+makes it the current show, and puts the stage on the agent desktop with
+agent-open unless a stage tab is already there.  `serve` is the launchd
+job behind it.  The stage page follows the newest show by itself, so a
+tab left open, on the desktop or a phone, always has the latest.
+
+State lives in ~/.local/state/agent-stage and is per machine.  The server
+binds to loopback only; reaching it from another device is a matter of
+`tailscale serve`, never of binding wider.
+"""
+
+import argparse
+import html
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PORT = int(os.environ.get("AGENT_STAGE_PORT", "8795"))
+STATE = Path(os.environ.get("AGENT_STAGE_DIR", Path.home() / ".local/state/agent-stage"))
+SHOWS = STATE / "shows"
+BROWSER_PORT = int(os.environ.get("AGENT_BROWSER_PORT", "9333"))
+KEEP = int(os.environ.get("AGENT_STAGE_KEEP", "50"))
+MAX_BYTES = int(os.environ.get("AGENT_STAGE_MAX_BYTES", str(300 * 1024 * 1024)))
+SKIP_DIRS = {"node_modules", "__pycache__", ".git", ".venv", "venv"}
+ENTRY_NAMES = ("index.html", "index.htm")
+
+
+def local_origin():
+    return f"http://127.0.0.1:{PORT}"
+
+
+def slugify(text):
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:40] or "show"
+
+
+def ignore_names(directory, names):
+    """Keep dotfiles and dependency trees off the stage.
+
+    A shown folder is readable by every device that can reach the stage,
+    so anything hidden (.env, .git) stays behind.
+    """
+    return [n for n in names if n.startswith(".") or n in SKIP_DIRS]
+
+
+def tree_size(path):
+    total = 0
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
+        for name in files:
+            if not name.startswith("."):
+                try:
+                    total += (Path(root) / name).stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def pick_entry(files_dir, wanted=None):
+    if wanted:
+        if not (files_dir / wanted).is_file():
+            raise SystemExit(f"agent-show: --entry {wanted} is not in the shown folder")
+        return wanted
+    for name in ENTRY_NAMES:
+        if (files_dir / name).is_file():
+            return name
+    pages = sorted(p.name for p in files_dir.iterdir() if p.suffix.lower() in (".html", ".htm"))
+    if len(pages) == 1:
+        return pages[0]
+    return ""
+
+
+def read_meta(show_dir):
+    try:
+        return json.loads((show_dir / "meta.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def all_shows():
+    """Every show, newest first."""
+    if not SHOWS.is_dir():
+        return []
+    shows = [m for m in (read_meta(d) for d in SHOWS.iterdir() if d.is_dir()) if m]
+    return sorted(shows, key=lambda m: m["id"], reverse=True)
+
+
+def show_path(meta):
+    """The path on the stage that displays META, or its URL for a link."""
+    if meta["kind"] == "link":
+        return meta["url"]
+    return f"/s/{meta['id']}/{urllib.parse.quote(meta.get('entry', ''))}"
+
+
+def prune():
+    for meta in all_shows()[KEEP:]:
+        shutil.rmtree(SHOWS / meta["id"], ignore_errors=True)
+
+
+def create_show(target, title=None, entry=None):
+    """Put TARGET on the stage and return its meta."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    is_url = re.match(r"^https?://", target) is not None
+    if is_url:
+        name = title or urllib.parse.urlparse(target).netloc
+        meta = {"kind": "link", "url": target}
+    else:
+        source = Path(target).expanduser().resolve()
+        if not source.exists():
+            raise SystemExit(f"agent-show: no such file or folder: {target}")
+        size = tree_size(source) if source.is_dir() else source.stat().st_size
+        if size > MAX_BYTES:
+            raise SystemExit(
+                f"agent-show: {target} is {size // (1024 * 1024)} MB, over the "
+                f"{MAX_BYTES // (1024 * 1024)} MB stage limit; show a smaller folder"
+            )
+        name = title or (source.parent.name if source.name in ENTRY_NAMES else source.name)
+        meta = {"kind": "files", "source": str(source)}
+    show_id = f"{stamp}-{slugify(name)}"
+    show_dir = SHOWS / show_id
+    suffix = 1
+    while show_dir.exists():
+        suffix += 1
+        show_id = f"{stamp}-{slugify(name)}-{suffix}"
+        show_dir = SHOWS / show_id
+    files_dir = show_dir / "files"
+    show_dir.mkdir(parents=True)
+    if not is_url:
+        if source.is_dir():
+            shutil.copytree(source, files_dir, ignore=ignore_names)
+            meta["entry"] = pick_entry(files_dir, entry)
+        else:
+            # A page usually needs its neighbours (CSS, scripts, images), so a
+            # single HTML file brings its folder along; anything else is alone.
+            if source.suffix.lower() in (".html", ".htm") and tree_size(source.parent) <= MAX_BYTES:
+                shutil.copytree(source.parent, files_dir, ignore=ignore_names)
+            else:
+                files_dir.mkdir()
+                shutil.copy2(source, files_dir / source.name)
+            meta["entry"] = source.name
+    meta.update(
+        id=show_id,
+        title=name,
+        created=time.strftime("%Y-%m-%d %H:%M"),
+        cwd=os.getcwd(),
+    )
+    (show_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    prune()
+    return meta
+
+
+def server_up():
+    try:
+        with urllib.request.urlopen(f"{local_origin()}/api/shows", timeout=1) as response:
+            return response.status == 200
+    except OSError:
+        return False
+
+
+def stage_tab_open():
+    """True when the agent browser already has a tab on the stage."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{BROWSER_PORT}/json/list", timeout=1) as response:
+            tabs = json.load(response)
+    except (OSError, ValueError):
+        return False
+    stage = f"{local_origin()}/"
+    return any(
+        tab.get("type") == "page"
+        and tab.get("url", "").startswith(stage)
+        and "/s/" not in tab.get("url", "")
+        for tab in tabs
+    )
+
+
+def tailnet_origin():
+    """The https origin other devices use, when `tailscale serve` has one."""
+    tailscale = shutil.which("tailscale") or "/usr/local/bin/tailscale"
+    try:
+        out = subprocess.run(
+            [tailscale, "serve", "status", "--json"],
+            capture_output=True, text=True, timeout=3, check=True,
+        ).stdout
+        config = json.loads(out or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    target = f"http://127.0.0.1:{PORT}"
+    for host_port, site in (config.get("Web") or {}).items():
+        for handler in (site.get("Handlers") or {}).values():
+            if handler.get("Proxy", "").rstrip("/") == target:
+                host, _, port = host_port.rpartition(":")
+                return f"https://{host}" if port == "443" else f"https://{host}:{port}"
+    return None
+
+
+def cmd_show(args):
+    meta = create_show(args.target, args.title, args.entry)
+    up = server_up()
+    print(f"Shown: {meta['title']}")
+    print(f"{local_origin()}/")
+    remote = tailnet_origin()
+    if remote and meta["kind"] == "files":
+        print(f"{remote}/")
+    if meta["kind"] == "link":
+        print(f"(live link, this machine only: {meta['url']})")
+    if not up:
+        print("agent-show: the stage server is not running; start it with "
+              "`launchctl kickstart gui/$(id -u)/com.marx.agent-stage`", file=sys.stderr)
+        return 1
+    if not args.no_open and not stage_tab_open():
+        opened = subprocess.run([str(HERE / "agent-open"), f"{local_origin()}/"],
+                                capture_output=True, text=True)
+        if opened.returncode != 0:
+            print(f"agent-show: agent-open failed: {opened.stderr.strip()}", file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_list(_args):
+    for meta in all_shows():
+        print(f"{meta['created']}  {meta['title']}  {show_path(meta)}")
+    return 0
+
+
+STAGE_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stage</title>
+<style>
+  :root { color-scheme: dark; --bg: #141414; --bar: #1c1c1c; --line: #2e2e2e;
+          --text: #e4e0d8; --dim: #8a857c; --accent: #d4a85a; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
+               font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 4px; padding: 6px 8px;
+           padding-top: max(6px, env(safe-area-inset-top));
+           background: var(--bar); border-bottom: 1px solid var(--line); }
+  button, a.icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center;
+           background: none; border: 0; border-radius: 8px; color: var(--text);
+           font-size: 20px; line-height: 1; cursor: pointer; text-decoration: none; }
+  button:hover, a.icon:hover { background: #262626; }
+  button:disabled { color: #4a4a4a; cursor: default; background: none; }
+  button[aria-pressed="true"] { color: var(--accent); }
+  .what { flex: 1; min-width: 0; padding: 0 6px; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .when { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden;
+          text-overflow: ellipsis; }
+  .new { color: var(--accent); }
+  main { flex: 1; min-height: 0; position: relative; }
+  iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
+  .card { height: 100%; display: grid; place-items: center; padding: 24px; text-align: center; }
+  .card a { color: var(--accent); font-size: 16px; word-break: break-all; }
+  .card p { color: var(--dim); max-width: 40ch; }
+  nav { position: absolute; inset: 0; background: var(--bg); overflow: auto; padding: 8px; }
+  nav[hidden] { display: none; }
+  nav button.row { width: 100%; height: auto; display: block; text-align: left;
+          padding: 10px 12px; font-size: 14px; border-radius: 8px; }
+  nav button.row[aria-current="true"] { background: #232018; }
+  nav .when { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <button id="older" aria-label="Older show" title="Older show">&#8249;</button>
+  <button id="newer" aria-label="Newer show" title="Newer show">&#8250;</button>
+  <div class="what"><div class="title" id="title">Nothing shown yet</div>
+    <div class="when" id="when"></div></div>
+  <button id="history" aria-label="History" title="History" aria-pressed="false">&#9776;</button>
+  <a class="icon" id="pop" aria-label="Open this show in its own tab"
+     title="Open this show in its own tab" target="_blank" rel="noopener">&#8599;</a>
+</header>
+<main>
+  <div id="view" style="height:100%"></div>
+  <nav id="list" hidden aria-label="Earlier shows"></nav>
+</main>
+<script>
+const view = document.getElementById('view'), list = document.getElementById('list');
+const title = document.getElementById('title'), when = document.getElementById('when');
+const older = document.getElementById('older'), newer = document.getElementById('newer');
+const history_ = document.getElementById('history'), pop = document.getElementById('pop');
+let shows = [], current = null, following = true;
+
+function src(show) {
+  return show.kind === 'link' ? show.url : '/s/' + show.id + '/' + encodeURIComponent(show.entry || '');
+}
+function render() {
+  const i = shows.findIndex(s => s.id === current);
+  const show = shows[i];
+  older.disabled = i < 0 || i >= shows.length - 1;
+  newer.disabled = i <= 0;
+  if (!show) { title.textContent = 'Nothing shown yet'; when.textContent = ''; view.replaceChildren(); return; }
+  title.textContent = show.title;
+  when.textContent = show.created + (i > 0 ? ' \\u00b7 ' : '');
+  if (i > 0) { const n = document.createElement('span'); n.className = 'new';
+    n.textContent = i + ' newer'; when.append(n); }
+  pop.href = src(show);
+  if (view.dataset.id !== show.id) {
+    view.dataset.id = show.id;
+    if (show.kind === 'link') {
+      const card = document.createElement('div'); card.className = 'card';
+      const inner = document.createElement('div');
+      const a = document.createElement('a'); a.href = show.url; a.textContent = show.url;
+      a.target = '_blank'; a.rel = 'noopener';
+      const p = document.createElement('p');
+      p.textContent = 'A live page on the machine that showed it. It opens only there.';
+      inner.append(a, p); card.append(inner); view.replaceChildren(card);
+    } else {
+      const frame = document.createElement('iframe'); frame.src = src(show);
+      frame.title = show.title; view.replaceChildren(frame);
+    }
+  }
+  list.replaceChildren(...shows.map(s => {
+    const b = document.createElement('button'); b.className = 'row';
+    b.setAttribute('aria-current', s.id === current);
+    b.textContent = s.title;
+    const w = document.createElement('span'); w.className = 'when'; w.textContent = s.created;
+    b.append(w);
+    b.onclick = () => { go(s.id); toggle(false); };
+    return b;
+  }));
+}
+function go(id) { current = id; following = shows.length > 0 && shows[0].id === id; render(); }
+function toggle(open) {
+  list.hidden = !open; history_.setAttribute('aria-pressed', open);
+}
+older.onclick = () => { const i = shows.findIndex(s => s.id === current); if (shows[i + 1]) go(shows[i + 1].id); };
+newer.onclick = () => { const i = shows.findIndex(s => s.id === current); if (shows[i - 1]) go(shows[i - 1].id); };
+history_.onclick = () => toggle(list.hidden);
+async function poll() {
+  try {
+    const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
+    const changed = JSON.stringify(next.map(s => s.id)) !== JSON.stringify(shows.map(s => s.id));
+    shows = next;
+    if (changed) {
+      if (following || !shows.some(s => s.id === current)) current = shows.length ? shows[0].id : null;
+      render();
+    }
+  } catch (e) {}
+}
+poll(); setInterval(poll, 2000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "agent-stage"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_body(self, body, content_type, status=HTTPStatus.OK):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+        if path == "/":
+            return self.send_body(STAGE_PAGE.encode(), "text/html; charset=utf-8")
+        if path == "/api/shows":
+            return self.send_body(json.dumps(all_shows()).encode(), "application/json")
+        if path == "/latest":
+            shows = all_shows()
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", show_path(shows[0]) if shows else "/")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return None
+        match = re.match(r"^/s/([^/]+)(/.*)?$", path)
+        if match:
+            return self.serve_show(match.group(1), match.group(2))
+        return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
+
+    def serve_show(self, show_id, rest):
+        root = (SHOWS / show_id / "files").resolve()
+        if rest is None:
+            self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+            self.send_header("Location", f"/s/{urllib.parse.quote(show_id)}/")
+            self.end_headers()
+            return
+        target = (root / rest.lstrip("/")).resolve()
+        if not root.is_dir() or not target.is_relative_to(root) or not target.is_relative_to(SHOWS.resolve()):
+            return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
+        if target.is_dir():
+            for name in ENTRY_NAMES:
+                if (target / name).is_file():
+                    target = target / name
+                    break
+            else:
+                return self.send_listing(target, root)
+        if not target.is_file():
+            return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
+        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
+            content_type += "; charset=utf-8"
+        return self.send_body(target.read_bytes(), content_type)
+
+    def send_listing(self, directory, root):
+        rows = "".join(
+            f'<li><a href="{html.escape(urllib.parse.quote(p.name))}{"/" if p.is_dir() else ""}">'
+            f'{html.escape(p.name)}{"/" if p.is_dir() else ""}</a></li>'
+            for p in sorted(directory.iterdir())
+        )
+        page = (
+            '<!doctype html><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            "<style>body{font:15px/1.8 -apple-system,sans-serif;padding:16px}</style>"
+            f"<ul>{rows}</ul>"
+        )
+        self.send_body(page.encode(), "text/html; charset=utf-8")
+
+
+def cmd_serve(_args):
+    SHOWS.mkdir(parents=True, exist_ok=True)
+    ThreadingHTTPServer.allow_reuse_address = True
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="agent-stage")
+    sub = parser.add_subparsers(dest="command", required=True)
+    show = sub.add_parser("show", help="put a file, folder or URL on the stage")
+    show.add_argument("target")
+    show.add_argument("--title", help="name shown on the stage (default: the file or folder name)")
+    show.add_argument("--entry", help="page to open inside a folder (default: index.html)")
+    show.add_argument("--no-open", action="store_true", help="do not open the stage in the agent browser")
+    show.set_defaults(func=cmd_show)
+    sub.add_parser("serve", help="run the stage server").set_defaults(func=cmd_serve)
+    sub.add_parser("list", help="list shows, newest first").set_defaults(func=cmd_list)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
