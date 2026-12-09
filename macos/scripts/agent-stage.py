@@ -372,6 +372,18 @@ STAGE_PAGE = """<!doctype html>
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .when { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
+  #ctl { display: flex; gap: 6px; flex: none; align-items: center; }
+  #ctl[hidden] { display: none; }
+  #ctl select { appearance: none; -webkit-appearance: none; height: 32px; max-width: 18ch;
+          padding: 0 26px 0 12px; border: 1px solid var(--line); border-radius: 16px;
+          background: #232323 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a857c' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center;
+          color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; cursor: pointer; }
+  #ctl select:hover { border-color: #4a4a4a; }
+  @media (max-width: 640px) {
+    header { flex-wrap: wrap; }
+    #ctl { order: 9; flex: 1 0 100%; padding: 2px 0 4px; }
+    #ctl select { height: 36px; flex: 1 1 0; min-width: 0; max-width: none; }
+  }
   main { flex: 1; min-height: 0; position: relative; }
   iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
   .card { height: 100%; display: grid; place-items: center; padding: 24px; text-align: center; }
@@ -392,6 +404,7 @@ STAGE_PAGE = """<!doctype html>
   <button id="latest" hidden></button>
   <div class="what"><div class="title" id="title">Nothing shown yet</div>
     <div class="when" id="when"></div></div>
+  <div id="ctl" hidden></div>
   <button id="history" aria-label="History" title="History" aria-pressed="false">&#9776;</button>
   <a class="icon" id="pop" aria-label="Open this show in its own tab"
      title="Open this show in its own tab" target="_blank" rel="noopener">&#8599;</a>
@@ -427,6 +440,78 @@ function watch(win) {
   }
   for (let i = 0; i < win.frames.length; i++) watch(win.frames[i]);
 }
+// A show can hand its view switchers (device, screen, variant) to this bar.
+// It marks their container `data-stage-controls`; each labelled group of
+// toggle buttons inside, and each <select>, becomes a compact menu here, and
+// the container is hidden in the show.  Opened on its own, outside the
+// stage, the show keeps its controls.  Choosing here clicks the real button.
+const ctl = document.getElementById('ctl');
+const STATE = ['aria-pressed', 'aria-checked', 'aria-selected'];
+let lifted = '';
+function showDoc() {
+  const frame = view.querySelector('iframe');
+  try { return frame && frame.contentDocument; } catch (e) { return null; }  // another origin
+}
+function toggles(group) {
+  return [...group.querySelectorAll('button, [role=radio], [role=tab]')]
+    .filter(b => STATE.some(a => b.hasAttribute(a)));
+}
+function groupsIn(doc) {
+  const found = [];
+  for (const box of doc.querySelectorAll('[data-stage-controls]')) {
+    const groups = [...box.querySelectorAll('[role=group], [role=radiogroup], [role=tablist], fieldset')]
+      .filter(g => toggles(g).length > 1);
+    if (!groups.length && toggles(box).length > 1) groups.push(box);
+    for (const el of groups) found.push({el, items: () => toggles(el), on: b => STATE.some(a => b.getAttribute(a) === 'true')});
+    for (const el of box.querySelectorAll('select')) found.push({el, select: true, items: () => [...el.options], on: o => o.selected});
+  }
+  return found.sort((a, b) => a.el.compareDocumentPosition(b.el) & 4 ? -1 : 1);  // page order
+}
+function nameOf(doc, el) {
+  const named = (el.getAttribute('aria-labelledby') || '').split(' ').filter(Boolean)
+    .map(id => doc.getElementById(id)).filter(Boolean).map(n => n.textContent.trim()).join(' ');
+  if (named) return named;
+  if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+  const legend = el.querySelector('legend');
+  if (legend) return legend.textContent.trim();
+  const forIt = el.id && doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+  return forIt ? forIt.textContent.trim() : '';
+}
+function lift() {
+  const doc = showDoc();
+  const groups = doc && doc.body ? groupsIn(doc) : [];
+  const state = groups.map(g => ({name: nameOf(doc, g.el),
+    options: g.items().map(o => o.textContent.trim()), value: g.items().findIndex(g.on)}));
+  if (groups.length && !doc.getElementById('stage-lifted')) {
+    const style = doc.createElement('style'); style.id = 'stage-lifted';
+    style.textContent = '[data-stage-controls] { display: none !important; }';
+    doc.head.append(style);
+    new MutationObserver(lift).observe(doc.body,
+      {subtree: true, childList: true, attributes: true, attributeFilter: STATE});
+  }
+  const key = current + JSON.stringify(state);
+  if (key === lifted) return;
+  lifted = key;
+  ctl.hidden = !state.length;
+  ctl.replaceChildren(...state.map((g, n) => {
+    const menu = document.createElement('select');
+    menu.title = g.name; menu.setAttribute('aria-label', g.name || 'View');
+    let holder = menu;
+    if (g.name) { holder = document.createElement('optgroup'); holder.label = g.name; menu.append(holder); }
+    g.options.forEach((text, i) => holder.append(new Option(text, i, false, i === g.value)));
+    menu.onchange = () => choose(n, Number(menu.value));
+    return menu;
+  }));
+}
+function choose(n, i) {
+  const doc = showDoc(), g = doc && groupsIn(doc)[n];
+  if (!g) return;
+  if (g.select) {
+    g.el.selectedIndex = i;
+    for (const type of ['input', 'change']) g.el.dispatchEvent(new Event(type, {bubbles: true}));
+  } else if (g.items()[i]) g.items()[i].click();
+  lift();
+}
 function label(show) { return (show.project ? show.project + ' \\u00b7 ' : '') + show.created; }
 
 function src(show) {
@@ -457,7 +542,7 @@ function render() {
       inner.append(a, p); card.append(inner); view.replaceChildren(card);
     } else {
       const frame = document.createElement('iframe'); frame.src = src(show);
-      frame.title = show.title; view.replaceChildren(frame);
+      frame.title = show.title; frame.addEventListener('load', lift); view.replaceChildren(frame);
     }
   }
   list.replaceChildren(...shows.map(s => {
@@ -469,6 +554,7 @@ function render() {
     b.onclick = () => { go(s.id); toggle(false); };
     return b;
   }));
+  lift();
 }
 function go(id) { current = id; following = shows.length > 0 && shows[0].id === id; render(); }
 function toggle(open) {
@@ -483,7 +569,7 @@ async function poll() {
     const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
     const changed = JSON.stringify(next.map(s => s.id)) !== JSON.stringify(shows.map(s => s.id));
     shows = next;
-    watch(window);
+    watch(window); lift();
     const newest = shows.length ? shows[0].id : null;
     const gone = !shows.some(s => s.id === current);
     const jump = gone || (following && current !== newest && !busy());

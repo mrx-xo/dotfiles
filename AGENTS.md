@@ -282,6 +282,14 @@ agent showed and lists the earlier ones.
 - A copied page must use relative paths. One that loads `/assets/...` from the
   site root will not find them on the stage; show its dev-server URL instead.
 
+A show can hand its view switchers (device, screen, variant) to the stage
+bar. Put `data-stage-controls` on the element that holds them. Each labelled
+group of toggle buttons inside it (`role="group"` or a `fieldset`, buttons
+carrying `aria-pressed`), and each labelled `<select>`, becomes a compact menu
+in the bar, and that element is hidden while the page is on the stage. Opened
+on its own, the page keeps its controls. Only copied shows can do this; a
+live link is another origin.
+
 Several agents can show at once. Each show is its own entry, labelled with
 the project it came from (the repository of the directory `agent-show` ran
 in). The page moves to a newer show only when it has been idle for a minute;
