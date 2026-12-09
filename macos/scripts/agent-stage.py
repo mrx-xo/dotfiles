@@ -28,6 +28,8 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import struct
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -211,6 +213,66 @@ def tailnet_origin():
     return None
 
 
+BLANK_TABS = ("about:blank", "chrome://newtab/", "brave://newtab/")
+
+
+def close_blank_tabs():
+    """Close empty tabs in the agent browser once the stage tab is there.
+
+    The agent browser keeps one tab so it always has a window, and that tab
+    used to be a blank page.  Closing through the DevTools HTTP endpoint does
+    not bring the browser forward.  Returns how many were closed.
+    """
+    base = f"http://127.0.0.1:{BROWSER_PORT}"
+    try:
+        with urllib.request.urlopen(f"{base}/json/list", timeout=1) as response:
+            tabs = [t for t in json.load(response) if t.get("type") == "page"]
+    except (OSError, ValueError):
+        return 0
+    blanks = [t for t in tabs if t.get("url") in BLANK_TABS]
+    if len(blanks) == len(tabs):
+        return 0  # never close the last tab: the window would go with it
+    closed = 0
+    for tab in blanks:
+        try:
+            urllib.request.urlopen(f"{base}/json/close/{tab['id']}", timeout=1).close()
+            closed += 1
+        except OSError:
+            pass
+    return closed
+
+
+def icon_png(size):
+    """The home-screen icon: a lit screen on its stand, drawn without assets."""
+    bg, fg = (0x14, 0x14, 0x14), (0xD4, 0xA8, 0x5A)
+    shapes = ((0.24, 0.28, 0.76, 0.60), (0.47, 0.60, 0.53, 0.70), (0.36, 0.70, 0.64, 0.74))
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)
+        v = (y + 0.5) / size
+        for x in range(size):
+            u = (x + 0.5) / size
+            rows.extend(fg if any(a <= u < c and b <= v < d for a, b, c, d in shapes) else bg)
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+            + chunk(b"IEND", b""))
+
+
+MANIFEST = {
+    "name": "Stage", "short_name": "Stage", "start_url": "/", "scope": "/",
+    "display": "standalone", "background_color": "#141414", "theme_color": "#1c1c1c",
+    "icons": [{"src": f"/icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png",
+               "purpose": "any maskable"} for n in (192, 512)],
+}
+ICON_SIZES = (180, 192, 512)
+
+
 def cmd_show(args):
     meta = create_show(args.target, args.title, args.entry)
     up = server_up()
@@ -231,6 +293,8 @@ def cmd_show(args):
         if opened.returncode != 0:
             print(f"agent-show: agent-open failed: {opened.stderr.strip()}", file=sys.stderr)
             return 1
+    if not args.no_open:
+        close_blank_tabs()
     return 0
 
 
@@ -246,6 +310,14 @@ STAGE_PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stage</title>
+<meta name="theme-color" content="#1c1c1c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Stage">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <style>
   :root { color-scheme: dark; --bg: #141414; --bar: #1c1c1c; --line: #2e2e2e;
           --text: #e4e0d8; --dim: #8a857c; --accent: #d4a85a; }
@@ -388,6 +460,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
         if path == "/":
             return self.send_body(STAGE_PAGE.encode(), "text/html; charset=utf-8")
+        if path == "/manifest.webmanifest":
+            return self.send_body(json.dumps(MANIFEST).encode(), "application/manifest+json")
+        icon = re.fullmatch(r"/icon-(\d+)\.png", path)
+        if icon and int(icon.group(1)) in ICON_SIZES:
+            return self.send_body(icon_png(int(icon.group(1))), "image/png")
         if path == "/api/shows":
             return self.send_body(json.dumps(all_shows()).encode(), "application/json")
         if path == "/latest":

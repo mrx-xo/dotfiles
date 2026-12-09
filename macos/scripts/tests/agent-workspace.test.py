@@ -138,6 +138,15 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.m.browser_ready()
 
+    # No existing case covers which page the keep-alive tab shows.
+    def test_keep_alive_tab_is_the_stage_when_it_is_up(self):
+        class Up:
+            def close(self): pass
+        with patch.object(self.m.urllib.request, "urlopen", return_value=Up()):
+            self.assertEqual(self.m.placeholder_url(), "http://127.0.0.1:8795/")
+        with patch.object(self.m.urllib.request, "urlopen", side_effect=OSError):
+            self.assertEqual(self.m.placeholder_url(), "about:blank")
+
     def test_browser_failure_does_not_fall_back_to_foreground_open(self):
         import subprocess
         calls = []

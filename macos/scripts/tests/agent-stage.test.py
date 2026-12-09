@@ -145,5 +145,48 @@ class StageTest(unittest.TestCase):
                 self.assertEqual(self.m.stage_tab_open(), expected, tabs)
 
 
+    # Closest existing case: test_stage_tab_detection_ignores_a_show_opened_on_its_own.
+    # That one only reads the tab list; this one closes tabs, and its distinct
+    # failure is taking the window down by closing the last tab.
+    def test_blank_tabs_are_closed_but_never_the_last_tab(self):
+        blank = {"type": "page", "id": "B1", "url": "about:blank"}
+        stage = {"type": "page", "id": "S1", "url": f"http://127.0.0.1:{self.m.PORT}/"}
+        for tabs, expected in (([blank, stage], ["B1"]), ([blank], []), ([stage], [])):
+            closed = []
+
+            class Reply:
+                def __init__(self, body): self.body = body
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def read(self): return self.body
+                def close(self): pass
+
+            def urlopen(url, timeout=None, tabs=tabs, closed=closed):
+                if "/json/close/" in url:
+                    closed.append(url.rsplit("/", 1)[1])
+                    return Reply(b"")
+                return Reply(json.dumps(tabs).encode())
+
+            with patch.object(self.m.urllib.request, "urlopen", side_effect=urlopen):
+                self.m.close_blank_tabs()
+            self.assertEqual(closed, expected, tabs)
+
+    # No existing case covers the home-screen install.
+    def test_stage_installs_as_a_full_screen_app(self):
+        origin = self.serve()
+        page = self.get(f"{origin}/")[1]
+        self.assertIn('rel="manifest"', page)
+        self.assertIn("apple-mobile-web-app-capable", page)
+        manifest = json.loads(self.get(f"{origin}/manifest.webmanifest")[1])
+        self.assertEqual(manifest["display"], "standalone")
+        for size in (180, 192, 512):
+            with urllib.request.urlopen(f"{origin}/icon-{size}.png", timeout=3) as response:
+                data = response.read()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(int.from_bytes(data[16:20], "big"), size)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.get(f"{origin}/icon-99999.png")
+
+
 if __name__ == "__main__":
     unittest.main()

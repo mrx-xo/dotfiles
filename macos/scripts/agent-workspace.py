@@ -270,6 +270,19 @@ def page_count():
         return sum(1 for t in json.load(response) if t.get("type") == "page")
 
 
+def placeholder_url():
+    """The tab that keeps the agent window alive: the stage when it is up.
+
+    A blank tab told Marcos nothing and sat there all day (2026-12-09).
+    """
+    stage = f"http://127.0.0.1:{os.environ.get('AGENT_STAGE_PORT', '8795')}/"
+    try:
+        urllib.request.urlopen(stage, timeout=1).close()
+        return stage
+    except OSError:
+        return "about:blank"
+
+
 def ensure_browser():
     """Agent Brave up with one window on the agent space, for agent-devtools-mcp.
 
@@ -281,7 +294,7 @@ def ensure_browser():
         run(HERE / "agent-space-ensure")
         launch_browser()
         if page_count() == 0:
-            run(HERE / "agent-browser-newtab", "about:blank")
+            run(HERE / "agent-browser-newtab", placeholder_url())
         for _ in range(30):
             pids = agent_pids(PROFILE)
             if any(w["app"] == "Brave Browser" and w["pid"] in pids for w in query("windows")):
