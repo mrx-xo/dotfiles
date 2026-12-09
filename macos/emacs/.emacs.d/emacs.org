@@ -10954,6 +10954,18 @@ directory.  Press RET there to run."
         ;; markdown-overlays renderer is deprecated upstream, so all
         ;; customizations live on agent-shell-markdown now.
         (with-eval-after-load 'agent-shell-markdown
+          ;; Images: inline at 90% of the window (upstream's 40% is a
+          ;; thumbnail in a narrow agent-shell window), and RET/click opens
+          ;; a lightbox instead of visiting the file in another window.
+          ;; `q' or Escape closes it, restores the layout and kills the
+          ;; buffer.  See lisp/mr-x-image-lightbox.el.
+          (require 'mr-x-image-lightbox)
+          (setq agent-shell-markdown-image-max-width 0.9)
+          (setq mr-x-image-lightbox-fallback-function
+                #'agent-shell-markdown-open-file)
+          (setq agent-shell-markdown-open-file-function
+                #'mr-x/image-lightbox-open-file)
+
           ;; Map fenced-block languages to tree-sitter modes
           ;; Emacs 30 ships tree-sitter-only modes for much of what the
           ;; agents write — there is no `go-mode', `bash-mode', `yaml-mode'
