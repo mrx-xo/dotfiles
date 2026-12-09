@@ -474,6 +474,31 @@ Forge's database alone may simply be out of date.")
   "The open pull requests of the Forge repository REPO, from Forge's database."
   (forge--list-topics (forge--topics-spec :type 'pullreq :active nil :state 'open :limit nil) repo))
 
+(defvar mr-x/review-inbox--github-hidden nil
+  "(OWNER NAME NUMBER) of the open pull requests the latest GitHub answer left out.
+They are somebody else's to review, see `mr-x/review-inbox--github-mine-p';
+`mr-x/review-inbox--github-covers' never takes one for closed.")
+
+(declare-function ghub--username "ghub")
+
+(defun mr-x/review-inbox--github-user (repo)
+  "The user's login on the GitHub host of REPO, or nil when it is not configured."
+  (ignore-errors (ghub--username (mr-x/review-inbox--slot repo 'apihost))))
+
+(defun mr-x/review-inbox--github-reviewers (pullreq)
+  "The logins whose review PULLREQ requests, from Forge's database."
+  (mapcar (lambda (row) (nth 1 row)) (mr-x/review-inbox--slot pullreq 'review-requests)))
+
+(defun mr-x/review-inbox--github-mine-p (repo pullreq user)
+  "Non-nil when PULLREQ of REPO is USER's to review.
+That is: USER owns REPO, wrote PULLREQ, or is asked to review it.  With
+USER nil, the login being unknown, every pull request is."
+  (or (null user)
+      (cl-some (lambda (login) (and (stringp login) (string-equal-ignore-case login user)))
+               (cons (mr-x/review-inbox--slot repo 'owner)
+                     (cons (mr-x/review-inbox--slot pullreq 'author)
+                           (mr-x/review-inbox--github-reviewers pullreq))))))
+
 (defun mr-x/review-inbox--github-item (directory repo pullreq)
   "The inbox item for PULLREQ of REPO, whose clone is DIRECTORY."
   (let* ((owner (mr-x/review-inbox--slot repo 'owner)) (name (mr-x/review-inbox--slot repo 'name))
@@ -506,9 +531,11 @@ may then vouch for that repository's pull requests.")
   "The GitHub items in Forge's database, and the repositories read, as a cons.
 The repositories are (REPO . DIRECTORY), DIRECTORY the known project
 whose clone it is.  Reads the open pull requests of the tracked GitHub
-repositories among the known projects.  Records the repositories in
-`mr-x/review-inbox--github-listed'."
-  (let ((items nil) (listed nil) (repos nil))
+repositories among the known projects, keeping those that are the
+user's to review (`mr-x/review-inbox--github-mine-p').  Records the
+repositories in `mr-x/review-inbox--github-listed' and the pull requests
+left out in `mr-x/review-inbox--github-hidden'."
+  (let ((items nil) (listed nil) (repos nil) (hidden nil))
     (dolist (dir (mr-x/review-inbox--directories))
       (when-let* ((repo (with-temp-buffer
                           (setq default-directory dir)
@@ -518,9 +545,13 @@ repositories among the known projects.  Records the repositories in
                   (_ (not (member id listed))))
         (push id listed)
         (push (cons repo dir) repos)
-        (dolist (pullreq (mr-x/review-inbox--github-open-pullreqs repo))
-          (push (mr-x/review-inbox--github-item dir repo pullreq) items))))
-    (setq mr-x/review-inbox--github-listed listed)
+        (let ((user (mr-x/review-inbox--github-user repo)))
+          (dolist (pullreq (mr-x/review-inbox--github-open-pullreqs repo))
+            (if (mr-x/review-inbox--github-mine-p repo pullreq user)
+                (push (mr-x/review-inbox--github-item dir repo pullreq) items)
+              (push (list (car id) (cdr id) (mr-x/review-inbox--slot pullreq 'number)) hidden))))))
+    (setq mr-x/review-inbox--github-listed listed
+          mr-x/review-inbox--github-hidden hidden)
     (cons (nreverse items) (nreverse repos))))
 
 (defun mr-x/review-inbox--github-answer (callback)
@@ -579,11 +610,14 @@ each pull finishes, see `mr-x/review-inbox--github-callback'."
   "Non-nil when RECIPE is a GitHub pull request of a repository just listed.
 That is, of a repository the latest GitHub answer listed from, whose
 background pull completed in this session: an answer from Forge's
-database alone never shows a review closed."
+database alone never shows a review closed.  Nor does an open pull
+request the answer left out as somebody else's."
   (let ((id (cons (plist-get recipe :owner) (plist-get recipe :name))))
     (and (eq (plist-get recipe :kind) 'github)
          (member id mr-x/review-inbox--github-listed)
          (member id mr-x/review-inbox--github-fresh)
+         (not (member (list (car id) (cdr id) (plist-get recipe :number))
+                      mr-x/review-inbox--github-hidden))
          t)))
 
 (defun mr-x/review-inbox-github-open (item)

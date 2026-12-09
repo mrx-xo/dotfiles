@@ -615,6 +615,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
           (other (file-name-as-directory (make-temp-file "inbox-plain" t)))
           (diff-haven-inbox-directories (list dir other))
           (mr-x/review-inbox--github-listed nil)
+          (mr-x/review-inbox--github-hidden nil)
           (mr-x/review-inbox--github-pulled nil)
           (mr-x/review-inbox--github-fresh nil)
           (mr-x/review-inbox--github-callback nil)
@@ -624,7 +625,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                                          :githost "github.com" :apihost "api.github.com"
                                          :owner "owner" :name "repo"))
           (pr (forge-pullreq :id "pr-id" :repository "repo-id" :number 5
-                             :title "Count the widgets" :state 'open
+                             :title "Count the widgets" :state 'open :author "owner"
                              :updated "2026-12-02T12:00:00Z" :body "Counts them."
                              :base-ref "main" :head-ref "count")))
      (unwind-protect
@@ -635,6 +636,10 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                     (lambda (r number) (and (eq r repo) (= number 5) pr)))
                    ((symbol-function 'mr-x/review-inbox--github-open-pullreqs)
                     (lambda (r) (and (eq r repo) (list pr))))
+                   ;; The repository is the user's own, so all of it is listed.
+                   ((symbol-function 'mr-x/review-inbox--github-user)
+                    (lambda (_r) "owner"))
+                   ((symbol-function 'mr-x/review-inbox--github-reviewers) #'ignore)
                    ((symbol-function 'forge--pull)
                     (lambda (r &optional callback _since)
                       (push (cons r callback) pulls)
@@ -674,6 +679,40 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                  (list :kind 'github :directory dir :owner "owner" :name "elsewhere" :number 9)))
     (should-not (mr-x/review-inbox--github-covers
                  (list :kind 'forgejo :host review-inbox-test--host :owner "owner" :repo "repo" :number 9)))))
+
+;; New, beside `review-inbox-github-items-from-forge-database': that one
+;; fixes the shape of an item of the user's own repository; this one is which
+;; pull requests of somebody else's repository are the user's to review, and
+;; that a hidden one is never taken for closed.
+(ert-deftest review-inbox-github-foreign-repository-lists-only-the-users-pull-requests ()
+  (review-inbox-test--with-github
+    (let* ((mine (forge-pullreq :id "pr-mine" :repository "repo-id" :number 6
+                                :title "Mine" :state 'open :body "b" :author "Me"
+                                :updated "2026-12-02T12:00:00Z"))
+           (asked (forge-pullreq :id "pr-asked" :repository "repo-id" :number 7
+                                 :title "Asked of me" :state 'open :body "b" :author "stranger"
+                                 :updated "2026-12-02T12:00:00Z"))
+           (theirs (forge-pullreq :id "pr-theirs" :repository "repo-id" :number 8
+                                  :title "Theirs" :state 'open :body "b" :author "stranger"
+                                  :updated "2026-12-02T12:00:00Z"))
+           (user "me"))
+      (cl-letf (((symbol-function 'mr-x/review-inbox--github-open-pullreqs)
+                 (lambda (_r) (list mine asked theirs)))
+                ((symbol-function 'mr-x/review-inbox--github-user) (lambda (_r) user))
+                ((symbol-function 'mr-x/review-inbox--github-reviewers)
+                 (lambda (p) (and (eq p asked) (list "someone" "ME")))))
+        (should (equal (mapcar (lambda (i) (plist-get i :number)) (review-inbox-test--github-answer))
+                       '(6 7)))
+        ;; Once the pull completed, a closed number is covered, the hidden one is not.
+        (funcall (cdr (car pulls)) repo)
+        (should (mr-x/review-inbox--github-covers
+                 (list :kind 'github :directory dir :owner "owner" :name "repo" :number 9)))
+        (should-not (mr-x/review-inbox--github-covers
+                     (list :kind 'github :directory dir :owner "owner" :name "repo" :number 8)))
+        ;; Without a known GitHub user nothing is hidden.
+        (setq user nil)
+        (should (equal (mapcar (lambda (i) (plist-get i :number)) (review-inbox-test--github-answer))
+                       '(6 7 8)))))))
 
 (ert-deftest review-inbox-github-open-without-clone-names-the-repository ()
   (review-inbox-test--with-github
