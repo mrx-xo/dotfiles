@@ -188,5 +188,32 @@ class StageTest(unittest.TestCase):
             self.get(f"{origin}/icon-99999.png")
 
 
+    # Closest existing case: test_folder_is_copied_and_served_without_hidden_files,
+    # which asserts what a show serves.  This is who showed it, and its own
+    # failure mode is a worktree or subfolder naming the wrong project.
+    def test_a_show_records_the_project_it_came_from(self):
+        repo = self.root / ".dotfiles"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "macos" / "scripts").mkdir(parents=True)
+        worktree = self.root / "worktrees" / "casa" / "topic"
+        worktree.mkdir(parents=True)
+        (worktree / ".git").write_text(f"gitdir: {self.root}/casa/.git/worktrees/topic\n")
+        plain = self.root / "agent-workshop"
+        plain.mkdir()
+        for directory, expected in ((repo / "macos" / "scripts", "dotfiles"),
+                                    (worktree, "casa"), (plain, "agent-workshop"),
+                                    (Path.home(), ""), ("", "")):
+            self.assertEqual(self.m.project_name(str(directory)), expected, directory)
+        (self.work / "index.html").write_text("x")
+        with patch.object(self.m.os, "getcwd", return_value=str(repo / "macos")):
+            meta = self.m.create_show(str(self.work))
+        self.assertEqual(meta["project"], "dotfiles")
+        # A show made before projects were recorded is named from its cwd.
+        legacy = dict(meta, cwd=str(plain))
+        del legacy["project"]
+        (self.m.SHOWS / meta["id"] / "meta.json").write_text(json.dumps(legacy))
+        self.assertEqual(self.m.all_shows()[0]["project"], "agent-workshop")
+
+
 if __name__ == "__main__":
     unittest.main()

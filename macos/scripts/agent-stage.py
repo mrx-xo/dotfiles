@@ -97,11 +97,41 @@ def read_meta(show_dir):
         return None
 
 
+def project_name(directory):
+    """Name the project DIRECTORY belongs to: its repository, else the folder.
+
+    This is the "who" on the stage: several agents show at once, and the
+    directory an agent runs in is what tells them apart.  A linked worktree
+    answers with its main repository, not its topic folder.
+    """
+    if not directory:
+        return ""
+    here = Path(directory)
+    for folder in (here, *here.parents):
+        marker = folder / ".git"
+        if marker.is_dir():
+            here = folder
+            break
+        if marker.is_file():
+            try:
+                parts = Path(marker.read_text().split(":", 1)[1].strip()).parts
+                here = Path(*parts[:parts.index(".git")])
+            except (OSError, IndexError, ValueError):
+                here = folder
+            break
+    if here in (Path.home(), Path(here.anchor)):
+        return ""
+    return here.name.lstrip(".")
+
+
 def all_shows():
     """Every show, newest first."""
     if not SHOWS.is_dir():
         return []
     shows = [m for m in (read_meta(d) for d in SHOWS.iterdir() if d.is_dir()) if m]
+    for meta in shows:  # shows made before the project was recorded
+        if "project" not in meta:
+            meta["project"] = project_name(meta.get("cwd", ""))
     return sorted(shows, key=lambda m: m["id"], reverse=True)
 
 
@@ -163,6 +193,7 @@ def create_show(target, title=None, entry=None):
         title=name,
         created=time.strftime("%Y-%m-%d %H:%M"),
         cwd=os.getcwd(),
+        project=project_name(os.getcwd()),
     )
     (show_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     prune()
@@ -334,11 +365,13 @@ STAGE_PAGE = """<!doctype html>
   button:hover, a.icon:hover { background: #262626; }
   button:disabled { color: #4a4a4a; cursor: default; background: none; }
   button[aria-pressed="true"] { color: var(--accent); }
+  button#latest { width: auto; min-width: 40px; padding: 0 10px; color: var(--accent);
+           font-size: 15px; font-weight: 600; white-space: nowrap; }
+  button#latest[hidden] { display: none; }
   .what { flex: 1; min-width: 0; padding: 0 6px; }
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .when { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
-  .new { color: var(--accent); }
   main { flex: 1; min-height: 0; position: relative; }
   iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
   .card { height: 100%; display: grid; place-items: center; padding: 24px; text-align: center; }
@@ -356,6 +389,7 @@ STAGE_PAGE = """<!doctype html>
 <header>
   <button id="older" aria-label="Older show" title="Older show">&#8249;</button>
   <button id="newer" aria-label="Newer show" title="Newer show">&#8250;</button>
+  <button id="latest" hidden></button>
   <div class="what"><div class="title" id="title">Nothing shown yet</div>
     <div class="when" id="when"></div></div>
   <button id="history" aria-label="History" title="History" aria-pressed="false">&#9776;</button>
@@ -371,7 +405,29 @@ const view = document.getElementById('view'), list = document.getElementById('li
 const title = document.getElementById('title'), when = document.getElementById('when');
 const older = document.getElementById('older'), newer = document.getElementById('newer');
 const history_ = document.getElementById('history'), pop = document.getElementById('pop');
+const latest = document.getElementById('latest');
+// `following` is the wish to see whatever is newest.  It is honoured only
+// while the page is idle: a show that arrives while you are using this one
+// waits behind the `latest` button instead of replacing it under your hands.
 let shows = [], current = null, following = true;
+let lastActivity = 0, idleMs = 60000;
+
+function touched() { lastActivity = Date.now(); }
+function busy() { return !document.hidden && Date.now() - lastActivity < idleMs; }
+// Events inside a frame never reach this document, and a show is a frame
+// (often with frames of its own), so each reachable document is watched.
+// Called on every poll, which also picks up frames a show adds later.
+function watch(win) {
+  let doc;
+  try { doc = win.document; } catch (e) { return; }  // another origin
+  if (doc && !doc.__stageWatched) {
+    doc.__stageWatched = true;
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'])
+      doc.addEventListener(type, touched, {capture: true, passive: true});
+  }
+  for (let i = 0; i < win.frames.length; i++) watch(win.frames[i]);
+}
+function label(show) { return (show.project ? show.project + ' \\u00b7 ' : '') + show.created; }
 
 function src(show) {
   return show.kind === 'link' ? show.url : '/s/' + show.id + '/' + encodeURIComponent(show.entry || '');
@@ -383,9 +439,11 @@ function render() {
   newer.disabled = i <= 0;
   if (!show) { title.textContent = 'Nothing shown yet'; when.textContent = ''; view.replaceChildren(); return; }
   title.textContent = show.title;
-  when.textContent = show.created + (i > 0 ? ' \\u00b7 ' : '');
-  if (i > 0) { const n = document.createElement('span'); n.className = 'new';
-    n.textContent = i + ' newer'; when.append(n); }
+  when.textContent = label(show);
+  latest.hidden = i <= 0;
+  latest.textContent = '\\u00bb ' + i;
+  const hint = i > 0 ? 'Jump to the newest show: ' + shows[0].title + ' (' + i + ' newer)' : '';
+  latest.title = hint; latest.setAttribute('aria-label', hint);
   pop.href = src(show);
   if (view.dataset.id !== show.id) {
     view.dataset.id = show.id;
@@ -406,7 +464,7 @@ function render() {
     const b = document.createElement('button'); b.className = 'row';
     b.setAttribute('aria-current', s.id === current);
     b.textContent = s.title;
-    const w = document.createElement('span'); w.className = 'when'; w.textContent = s.created;
+    const w = document.createElement('span'); w.className = 'when'; w.textContent = label(s);
     b.append(w);
     b.onclick = () => { go(s.id); toggle(false); };
     return b;
@@ -419,15 +477,18 @@ function toggle(open) {
 older.onclick = () => { const i = shows.findIndex(s => s.id === current); if (shows[i + 1]) go(shows[i + 1].id); };
 newer.onclick = () => { const i = shows.findIndex(s => s.id === current); if (shows[i - 1]) go(shows[i - 1].id); };
 history_.onclick = () => toggle(list.hidden);
+latest.onclick = () => { if (shows.length) go(shows[0].id); };
 async function poll() {
   try {
     const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
     const changed = JSON.stringify(next.map(s => s.id)) !== JSON.stringify(shows.map(s => s.id));
     shows = next;
-    if (changed) {
-      if (following || !shows.some(s => s.id === current)) current = shows.length ? shows[0].id : null;
-      render();
-    }
+    watch(window);
+    const newest = shows.length ? shows[0].id : null;
+    const gone = !shows.some(s => s.id === current);
+    const jump = gone || (following && current !== newest && !busy());
+    if (jump) current = newest;
+    if (jump || changed) render();
   } catch (e) {}
 }
 poll(); setInterval(poll, 2000);

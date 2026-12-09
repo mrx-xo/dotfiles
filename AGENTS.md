@@ -282,6 +282,11 @@ agent showed and lists the earlier ones.
 - A copied page must use relative paths. One that loads `/assets/...` from the
   site root will not find them on the stage; show its dev-server URL instead.
 
+Several agents can show at once. Each show is its own entry, labelled with
+the project it came from (the repository of the directory `agent-show` ran
+in). The page moves to a newer show only when it has been idle for a minute;
+while it is in use the newer show waits behind the `»` button in the bar.
+
 Each machine has its own stage. An agent on another machine shows on that
 machine's stage.
 
