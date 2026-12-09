@@ -290,6 +290,13 @@ in the bar, and that element is hidden while the page is on the stage. Opened
 on its own, the page keeps its controls. Only copied shows can do this; a
 live link is another origin.
 
+A show with several parts to compare (drafts, directions, screens) marks each
+one `data-stage-section="Name"`. The bar gets a menu that displays one part at
+a time; a phone starts on the first part, a wide screen on all of them.
+`data-stage-sections="Label"` on their parent names the menu. Hiding a part is
+`display: none`, so a page that sizes things to their container should
+re-measure on `resize`; the stage sends that event after each switch.
+
 Several agents can show at once. Each show is its own entry, labelled with
 the project it came from (the repository of the directory `agent-show` ran
 in). The page moves to a newer show only when it has been idle for a minute;

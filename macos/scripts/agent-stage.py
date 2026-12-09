@@ -381,7 +381,7 @@ STAGE_PAGE = """<!doctype html>
   #ctl select:hover { border-color: #4a4a4a; }
   @media (max-width: 640px) {
     header { flex-wrap: wrap; }
-    #ctl { order: 9; flex: 1 0 100%; padding: 2px 0 4px; }
+    #ctl { order: 9; flex: 1 1 100%; min-width: 0; padding: 2px 0 4px; }
     #ctl select { height: 36px; flex: 1 1 0; min-width: 0; max-width: none; }
   }
   main { flex: 1; min-height: 0; position: relative; }
@@ -477,18 +477,56 @@ function nameOf(doc, el) {
   const forIt = el.id && doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
   return forIt ? forIt.textContent.trim() : '';
 }
+// A show with several parts to compare (drafts, directions, screens) marks
+// each `data-stage-section="Name"`.  The bar then gets a menu that displays
+// one part at a time, so a phone does not have to scroll past the others.
+// A narrow screen starts on the first part; a wide one starts on all.
+// `data-stage-sections="Label"` on their parent names the menu.
+const picked = {};  // show id -> the one section displayed, '' for all
+const narrow = matchMedia('(max-width: 640px)');
+function sectionsIn(doc) {
+  const names = [];
+  for (const el of doc.querySelectorAll('[data-stage-section]')) {
+    const name = el.getAttribute('data-stage-section').trim();
+    if (name && !names.includes(name)) names.push(name);
+  }
+  if (names.length < 2) return null;
+  const holder = doc.querySelector('[data-stage-sections]');
+  return {name: (holder && holder.getAttribute('data-stage-sections')) || 'Section', names};
+}
+function styleIn(doc, id, text) {
+  let style = doc.getElementById(id);
+  if (!style) { style = doc.createElement('style'); style.id = id; doc.head.append(style); }
+  if (style.textContent === text) return false;
+  style.textContent = text;
+  return true;
+}
 function lift() {
   const doc = showDoc();
-  const groups = doc && doc.body ? groupsIn(doc) : [];
+  const ready = doc && doc.body && doc.head;
+  const groups = ready ? groupsIn(doc) : [];
+  const sections = ready ? sectionsIn(doc) : null;
   const state = groups.map(g => ({name: nameOf(doc, g.el),
     options: g.items().map(o => o.textContent.trim()), value: g.items().findIndex(g.on)}));
-  if (groups.length && !doc.getElementById('stage-lifted')) {
-    const style = doc.createElement('style'); style.id = 'stage-lifted';
-    style.textContent = '[data-stage-controls] { display: none !important; }';
-    doc.head.append(style);
+  if (groups.length) styleIn(doc, 'stage-lifted', '[data-stage-controls] { display: none !important; }');
+  if (sections) {
+    if (!(current in picked) || (picked[current] && !sections.names.includes(picked[current])))
+      picked[current] = narrow.matches ? sections.names[0] : '';
+    const only = picked[current];
+    const rule = only ? '[data-stage-section]:not([data-stage-section="' + CSS.escape(only) +
+      '"]) { display: none !important; }' : '';
+    // A page that sizes things to their container measured the hidden parts
+    // as zero wide; a resize event has it measure again.
+    if (styleIn(doc, 'stage-section', rule)) doc.defaultView.dispatchEvent(new Event('resize'));
+    state.unshift({name: sections.name, options: ['All', ...sections.names],
+                   value: only ? sections.names.indexOf(only) + 1 : 0, sections: true});
+  }
+  if ((groups.length || sections) && !doc.__stageObserved) {
+    doc.__stageObserved = true;
     new MutationObserver(lift).observe(doc.body,
       {subtree: true, childList: true, attributes: true, attributeFilter: STATE});
   }
+  const shift = sections ? 1 : 0;
   const key = current + JSON.stringify(state);
   if (key === lifted) return;
   lifted = key;
@@ -499,7 +537,9 @@ function lift() {
     let holder = menu;
     if (g.name) { holder = document.createElement('optgroup'); holder.label = g.name; menu.append(holder); }
     g.options.forEach((text, i) => holder.append(new Option(text, i, false, i === g.value)));
-    menu.onchange = () => choose(n, Number(menu.value));
+    menu.onchange = g.sections
+      ? () => { picked[current] = sections.names[Number(menu.value) - 1] || ''; lift(); }
+      : () => choose(n - shift, Number(menu.value));
     return menu;
   }));
 }
