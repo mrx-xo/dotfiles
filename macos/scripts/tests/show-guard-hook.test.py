@@ -60,6 +60,18 @@ class ShowGuardTest(unittest.TestCase):
                      "The page is live at http://127.0.0.1:5181/movies."):
             self.assertIsNone(self.m.decide({}, [user("fix it"), says(text)]), text)
 
+    def test_a_codex_transcript_is_read_the_same_way(self):
+        def item(**payload):
+            return {"type": "response_item", "payload": payload}
+
+        asked = item(type="message", role="user", content=[{"type": "input_text", "text": "draft it"}])
+        handoff = {"last_assistant_message": "Next: open the board at `board.html`."}
+        self.assertIsNotNone(self.m.decide(handoff, [asked]))
+        for call in (item(type="custom_tool_call", name="exec", input="agent-show board.html"),
+                     item(type="function_call", name="shell", arguments='{"cmd": "agent-open http://x"}')):
+            self.assertIsNone(self.m.decide(handoff, [asked, call]), call)
+        self.assertIsNotNone(self.m.decide(handoff, [asked, call, asked]))
+
     def test_a_second_stop_is_never_blocked(self):
         rows = [user("draft it"), says("Open `board.html`.")]
         self.assertIsNone(self.m.decide({"stop_hook_active": True}, rows))

@@ -167,6 +167,15 @@ for name, matcher in guards:
     groups.append({"matcher": matcher, "hooks": [hook]})
     changed = True
     print(f"wired: {label} ({name})")
+# Stop: a handoff that says "open this page" without having shown it.
+show_guard = os.path.join(scripts, "show-guard-hook.py")
+stops = config["hooks"].setdefault("Stop", [])
+if any(h.get("command") == show_guard for g in stops for h in g.get("hooks", [])):
+    print(f"already wired: {label} (show-guard-hook.py)")
+else:
+    stops.append({"hooks": [{"type": "command", "command": show_guard, "timeout": 10}]})
+    changed = True
+    print(f"wired: {label} (show-guard-hook.py)")
 if changed:
     with open(path, "w") as fh:
         json.dump(config, fh, indent=2)
@@ -191,7 +200,7 @@ for line in sys.stdin:
         continue
     for cwd in d["result"]["data"]:
         for h in cwd["hooks"]:
-            if h["source"] == "user" and h["command"].endswith("guard-hook.sh"):
+            if h["source"] == "user" and h["command"].endswith(("guard-hook.sh", "guard-hook.py")):
                 print(h["key"], h["currentHash"], h["trustStatus"])
     sys.exit(0)
 ' )

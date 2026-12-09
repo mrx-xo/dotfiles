@@ -39,12 +39,39 @@ def blocks(row):
     return content if isinstance(content, list) else []
 
 
-def starts_turn(row):
-    """A message the person typed, not a tool result or a harness note."""
-    if row.get("type") != "user" or row.get("isMeta"):
-        return False
-    kinds = {b.get("type") for b in blocks(row)}
-    return "text" in kinds and "tool_result" not in kinds
+def events(row):
+    """Reduce one transcript row to (kind, text) pairs.
+
+    Kinds are "user" (a message the person typed), "said" (assistant text)
+    and "call" (a tool call's input).  Two transcript shapes are read:
+    Claude Code's (`type` user/assistant, `message.content` blocks) and
+    Codex's (`type` response_item, with the item in `payload`).
+    """
+    if row.get("type") == "response_item":
+        item = row.get("payload", {})
+        kind = item.get("type", "")
+        if kind == "message":
+            text = "\n".join(part.get("text", "") for part in item.get("content") or []
+                             if isinstance(part, dict))
+            role = {"user": "user", "assistant": "said"}.get(item.get("role"))
+            return [(role, text)] if role else []
+        if kind.endswith("_call"):
+            return [("call", json.dumps([item.get("input"), item.get("arguments")]))]
+        return []
+    if row.get("type") == "user":
+        kinds = {b.get("type") for b in blocks(row)}
+        if row.get("isMeta") or "text" not in kinds or "tool_result" in kinds:
+            return []
+        return [("user", "")]
+    if row.get("type") == "assistant":
+        found = []
+        for block in blocks(row):
+            if block.get("type") == "text":
+                found.append(("said", block.get("text", "")))
+            elif block.get("type") == "tool_use":
+                found.append(("call", json.dumps(block.get("input", {}))))
+        return found
+    return []
 
 
 def asks_to_open(message):
@@ -57,25 +84,19 @@ def decide(payload, rows):
         return None
     turn = []
     for row in rows:
-        if starts_turn(row):
-            turn = []
-        turn.append(row)
+        for event in events(row):
+            if event[0] == "user":
+                turn = []
+            else:
+                turn.append(event)
     message = payload.get("last_assistant_message") or ""
     if not message:
-        for row in reversed(turn):
-            if row.get("type") == "assistant":
-                texts = [b.get("text", "") for b in blocks(row) if b.get("type") == "text"]
-                if texts:
-                    message = "\n".join(texts)
-                    break
+        said = [text for kind, text in turn if kind == "said" and text]
+        message = said[-1] if said else ""
     if not asks_to_open(message):
         return None
-    for row in turn:
-        if row.get("type") != "assistant":
-            continue
-        for block in blocks(row):
-            if block.get("type") == "tool_use" and SHOWN.search(json.dumps(block.get("input", {}))):
-                return None
+    if any(kind == "call" and SHOWN.search(text) for kind, text in turn):
+        return None
     return REASON
 
 
