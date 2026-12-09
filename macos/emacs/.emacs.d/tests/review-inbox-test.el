@@ -498,9 +498,15 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
          (diff-haven-inbox-page-function #'mr-x/review-inbox-page)
          (diff-haven-inbox--details-cache (make-hash-table :test #'equal))
          (timers nil) (acted nil) (said nil) (loading t)
-         (page-a nil) (page-b nil))
+         (page-a nil) (page-b nil)
+         (run-at-time (symbol-function 'run-at-time)))
+    ;; Only the retry is held back: a page's mode hooks start timers of
+    ;; their own under the full configuration (`global-auto-revert-mode').
     (cl-letf (((symbol-function 'run-at-time)
-               (lambda (_time _repeat function &rest args) (push (cons function args) timers) nil))
+               (lambda (time repeat function &rest args)
+                 (if (eq function 'mr-x/pr-run-retrying)
+                     (progn (push (cons function args) timers) nil)
+                   (apply run-at-time time repeat function args))))
               ((symbol-function 'mr-x/pr-approve)
                (lambda ()
                  (if loading
