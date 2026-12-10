@@ -137,6 +137,62 @@ SCRIPT is a function run in the popup; it must end the popup."
     (should-not (mr-x/select "Pick" '("a" "b")))
     (should-error (mr-x/select "Pick" '("a" "b") :on-cancel 'error))))
 
+(defun mr-x-popup-test--client ()
+  "Return a live process standing in for an emacsclient connection."
+  (make-pipe-process :name "mr-x-popup-test-client" :noquery t))
+
+(defun mr-x-popup-test--drop (client)
+  "End CLIENT and let its sentinel run, as when emacsclient is killed."
+  (delete-process client)
+  (accept-process-output nil 0.05))
+
+(ert-deftest mr-x-popup-closes-as-a-cancel-when-its-client-goes-away ()
+  "A caller that stopped waiting does not leave its question on screen."
+  (dolist (on-cancel '(nil error))
+    (let ((client (mr-x-popup-test--client)))
+      (mr-x-popup-test--play (lambda ()
+                               ;; A live client leaves the popup alone.
+                               (mr-x/popup--reap)
+                               (mr-x-popup-test--drop client)
+                               (mr-x/popup--reap))
+        (let ((mr-x/popup--client client))
+          (if on-cancel
+              (should-error (mr-x/ask "Name?" :on-cancel 'error))
+            (should-not (mr-x/ask "Name?")))))))
+  (should-not (mr-x-popup-test--popup-buffers)))
+
+(ert-deftest mr-x-popup-closes-when-its-client-left-before-it-opened ()
+  "Emacs runs client requests in turn, so a client can be gone already."
+  (let ((client (mr-x-popup-test--client)))
+    (mr-x-popup-test--drop client)
+    (mr-x-popup-test--play #'mr-x/popup--reap
+      (let ((mr-x/popup--client client))
+        (should-error (mr-x/ask "Name?" :on-cancel 'error)))))
+  (should-not (mr-x-popup-test--popup-buffers)))
+
+(ert-deftest mr-x-popup-orphaned-popup-waits-for-the-one-on-top ()
+  "Only the innermost popup can end; the orphaned one closes after it.
+The popup on top was not opened by the client and must outlive it."
+  (let* ((client (mr-x-popup-test--client))
+         (scripts
+          (list (lambda ()
+                  (should (equal "typed" (mr-x/ask "Inner?")))
+                  (should (cl-some (lambda (timer)
+                                     (eq (timer--function timer)
+                                         #'mr-x/popup--reap))
+                                   timer-list))
+                  (mr-x/popup--reap))
+                (lambda ()
+                  (mr-x-popup-test--drop client)
+                  (mr-x/popup--reap)
+                  (insert "typed")
+                  (mr-x-popup-test--key "RET")))))
+    (mr-x-popup-test--play (lambda () (funcall (pop scripts)))
+      (let ((mr-x/popup--client client))
+        (should-error (mr-x/ask "Outer?" :on-cancel 'error))))
+    (should-not scripts))
+  (should-not (mr-x-popup-test--popup-buffers)))
+
 ;;;; Text field
 
 (ert-deftest mr-x-popup-ask-returns-the-trimmed-text ()

@@ -58,6 +58,17 @@
 (defvar-local mr-x/popup--focused nil
   "The widget that has focus.")
 
+(defvar mr-x/popup--client nil
+  "The emacsclient connection whose `--eval' is running, or nil.
+A popup opened during that evaluation belongs to this client and is
+dismissed when the client goes away.")
+
+(defvar-local mr-x/popup--depth nil
+  "`recursion-depth' at the moment this popup started to block.")
+
+(defvar-local mr-x/popup--dismissed nil
+  "Non-nil when `mr-x/popup--dismiss' asked this popup to close.")
+
 (cl-defstruct (mr-x/popup--selection
                (:constructor mr-x/popup--selection-create))
   items render-fn on-select on-confirm (index 0) start end overlay highlight)
@@ -152,6 +163,52 @@ The container returns nil, or signals an error when it was opened with
           mr-x/popup--cancelled t))
   (message "Cancelled")
   (throw 'exit nil))
+
+(defun mr-x/popup--reap ()
+  "End the blocking popup if it was dismissed.
+Only the innermost recursive edit can be left, so a dismissed popup
+that has another popup or a minibuffer on top of it waits its turn:
+every popup that closes calls this again, and it retries on a timer
+while something else is on top."
+  (let ((buf mr-x/popup--current))
+    (when (and (buffer-live-p buf)
+               (buffer-local-value 'mr-x/popup--dismissed buf))
+      (if (<= (recursion-depth)
+              (1+ (buffer-local-value 'mr-x/popup--depth buf)))
+          (progn
+            (with-current-buffer buf
+              (setq mr-x/popup--result nil
+                    mr-x/popup--cancelled t))
+            (throw 'exit nil))
+        (run-at-time 0.5 nil #'mr-x/popup--reap)))))
+
+(defun mr-x/popup--dismiss (buffer)
+  "Close the popup in BUFFER as if it had been cancelled.
+This returns at once and the popup closes just after, so it is safe
+to call from a process sentinel."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer (setq mr-x/popup--dismissed t))
+    (run-at-time 0 nil #'mr-x/popup--reap)))
+
+(defun mr-x/popup--follow-client (buffer client)
+  "Dismiss the popup in BUFFER when CLIENT, its emacsclient, goes away.
+A caller that stops waiting (an agent whose question timed out, or
+whose session ended) kills its emacsclient.  Without this the popup
+stays up, and its answer goes to a connection nobody reads."
+  (when (processp client)
+    (if (process-live-p client)
+        (add-function :after (process-sentinel client)
+                      (lambda (proc _event)
+                        (unless (process-live-p proc)
+                          (mr-x/popup--dismiss buffer))))
+      ;; The request waited its turn behind another one and the client
+      ;; left before the popup opened.
+      (mr-x/popup--dismiss buffer))))
+
+(define-advice server-eval-and-print (:around (fn expr proc) mr-x/popup-client)
+  "Let a popup opened by `emacsclient --eval' know its client."
+  (let ((mr-x/popup--client proc))
+    (funcall fn expr proc)))
 
 ;;;; Focus
 
@@ -332,6 +389,8 @@ every blocking popup passes through."
         (progn
           (with-current-buffer buf
             (mr-x/popup-mode)
+            (setq mr-x/popup--depth (recursion-depth))
+            (mr-x/popup--follow-client buf mr-x/popup--client)
             (when header
               (setq header-line-format
                     (propertize (concat " " header) 'face 'mr-x/popup-header)))
@@ -367,6 +426,9 @@ every blocking popup passes through."
               (mr-x/popup--focus first))
             (set-window-start win (point-min)))
           (let ((mr-x/popup--current buf)
+                ;; The client owns this popup alone, not one opened
+                ;; while it is up.
+                (mr-x/popup--client nil)
                 (blinking (bound-and-true-p blink-cursor-mode)))
             ;; A steady cursor while the popup is up.  Blinking is global
             ;; in Emacs, so it pauses everywhere until the popup closes.
@@ -385,7 +447,9 @@ every blocking popup passes through."
                 (error "Popup cancelled"))
             (buffer-local-value 'mr-x/popup--result buf)))
       (mr-x/popup--close buf)
-      (mr-x/popup--restore-cursor frame cursor-color))))
+      (mr-x/popup--restore-cursor frame cursor-color)
+      ;; A dismissed popup underneath this one can close now.
+      (run-at-time 0 nil #'mr-x/popup--reap))))
 
 (defmacro mr-x/popup (props &rest body)
   "Open a popup, run BODY in its buffer to build it, block for the result.
