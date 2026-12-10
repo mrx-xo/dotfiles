@@ -51,6 +51,8 @@ STATE = Path(os.environ.get("AGENT_STAGE_DIR", Path.home() / ".local/state/agent
 SHOWS = STATE / "shows"
 BROWSER_PORT = int(os.environ.get("AGENT_BROWSER_PORT", "9333"))
 KEEP = int(os.environ.get("AGENT_STAGE_KEEP", "50"))
+# A live show whose server has been stopped this long is removed.
+STOPPED_MINUTES = float(os.environ.get("AGENT_STAGE_STOPPED_MINUTES", "30"))
 MAX_BYTES = int(os.environ.get("AGENT_STAGE_MAX_BYTES", str(300 * 1024 * 1024)))
 SKIP_DIRS = {"node_modules", "__pycache__", ".git", ".venv", "venv"}
 ENTRY_NAMES = ("index.html", "index.htm")
@@ -206,6 +208,110 @@ def give_port(show_id):
     meta["port"] = port
     write_meta(meta)
     return port
+
+
+def remove_show(show_id):
+    """Take a show off the stage for good.  Returns whether it was there."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", show_id or ""):
+        return False
+    show_dir = SHOWS / show_id
+    if not (show_dir / "meta.json").is_file():
+        return False
+    shutil.rmtree(show_dir, ignore_errors=True)
+    return True
+
+
+def stopped_shows():
+    """Live shows whose server is not answering."""
+    return [m for m in all_shows() if live_target(m) and not target_up(live_target(m))]
+
+
+def clear_stopped():
+    return [m["id"] for m in stopped_shows() if remove_show(m["id"])]
+
+
+def sweep(now=None):
+    """Remove live shows whose server has been stopped for STOPPED_MINUTES.
+
+    A stopped show is only a notice saying so, and it holds a live port.  The
+    wait is there because a dev server that is being restarted comes back.
+    Returns the ids removed.
+    """
+    now = time.time() if now is None else now
+    removed = []
+    for meta in all_shows():
+        target = live_target(meta)
+        if not target:
+            continue
+        if target_up(target):
+            if "stopped_at" in meta:
+                del meta["stopped_at"]
+                write_meta(meta)
+        elif "stopped_at" not in meta:
+            meta["stopped_at"] = now
+            write_meta(meta)
+        elif now - meta["stopped_at"] >= STOPPED_MINUTES * 60 and remove_show(meta["id"]):
+            removed.append(meta["id"])
+    return removed
+
+
+def sweep_forever(every=30):
+    while True:
+        try:
+            sweep()
+        except Exception as error:  # the stage must outlive a bad show folder
+            print(f"agent-stage: sweep failed: {error}", file=sys.stderr)
+        time.sleep(every)
+
+
+_NETLOCS = {}
+
+
+def tailnet_netloc(port, max_age=300):
+    """The host[:port] other devices use for local PORT, remembered a while."""
+    at, netloc = _NETLOCS.get(port, (None, None))
+    if at is None or time.monotonic() - at > max_age:
+        origin = tailnet_origin(port)
+        netloc = urllib.parse.urlsplit(origin).netloc.lower() if origin else None
+        _NETLOCS[port] = (time.monotonic(), netloc)
+    return netloc
+
+
+def known_host(host, port):
+    """Whether HOST is a name this machine really serves PORT under.
+
+    The stage and its live ports answer on loopback, where any web page the
+    browser has open can reach them: by a DNS name it points at 127.0.0.1,
+    or by a cross-site request.  Such a request names the wrong host or
+    origin, so both are checked before anything is served or forwarded.
+    """
+    host = (host or "").strip().lower()
+    if not host:
+        return False
+    if host in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"):
+        return True
+    return host == tailnet_netloc(port) or host == tailnet_netloc(port, max_age=10)
+
+
+def request_allowed(host, origin, port):
+    """A request is allowed from a known host and, if it names one, a known origin."""
+    if not known_host(host, port):
+        return False
+    if origin is None:
+        return True
+    try:
+        return known_host(urllib.parse.urlsplit(origin.strip()).netloc, port)
+    except ValueError:
+        return False
+
+
+def head_field(head, name):
+    """The value of header NAME in a raw request head, else None."""
+    for line in head.split(b"\r\n")[1:]:
+        key, colon, value = line.partition(b":")
+        if colon and key.strip().lower() == name:
+            return value.strip().decode("latin-1")
+    return None
 
 
 def show_path(meta):
@@ -414,7 +520,23 @@ def cmd_show(args):
 
 def cmd_list(_args):
     for meta in all_shows():
-        print(f"{meta['created']}  {meta['title']}  {show_path(meta)}")
+        print(f"{meta['created']}  {meta['id']}  {meta['title']}  {show_path(meta)}")
+    return 0
+
+
+def cmd_clear(args):
+    if args.all:
+        gone = [m["id"] for m in all_shows() if remove_show(m["id"])]
+    elif args.ids:
+        gone = [i for i in args.ids if remove_show(i)]
+        for missing in sorted(set(args.ids) - set(gone)):
+            print(f"agent-stage: no such show: {missing}", file=sys.stderr)
+    else:
+        gone = clear_stopped()
+    print(f"Removed {len(gone)} show{'' if len(gone) == 1 else 's'}")
+    for show_id in gone:
+        print(f"  {show_id}")
+    return 0 if gone or not args.ids else 1
     return 0
 
 
@@ -480,6 +602,20 @@ STAGE_PAGE = """<!doctype html>
           padding: 10px 12px; font-size: 14px; border-radius: 8px; }
   nav button.row[aria-current="true"] { background: #232018; }
   nav .when { display: block; }
+  nav .item { display: flex; align-items: stretch; gap: 4px; }
+  nav .item button.row { flex: 1; min-width: 0; display: flex; flex-direction: column;
+          align-items: flex-start; gap: 2px; }
+  nav .item button.row .when { max-width: 100%; }
+  nav .item button.rm { flex: none; width: 44px; height: auto; min-height: 44px; color: var(--dim); }
+  nav .item button.rm svg { width: 18px; height: 18px; display: block; margin: auto; }
+  nav .item button.rm:hover { color: var(--text); }
+  nav .item button.rm.armed, nav button.sweep.armed { color: #141414; background: #e0705a; }
+  nav .off { color: #e0705a; }
+  nav .tools { display: flex; justify-content: flex-end; padding: 0 0 6px; }
+  nav .tools[hidden] { display: none; }
+  nav button.sweep { width: auto; height: 36px; padding: 0 14px; font-size: 13px; color: var(--text);
+          border: 1px solid var(--line); border-radius: 18px; display: flex; gap: 8px; align-items: center; }
+  nav button.sweep svg { width: 16px; height: 16px; }
 </style>
 </head>
 <body>
@@ -678,8 +814,42 @@ function liveMenu() {
     group.append(new Option((s.up ? '\u25cf ' : '\u25cb ') + s.title + (s.up ? '' : ' (stopped)') + ' \u00b7 ' + s.port,
                             s.id, false, s.id === current));
   live.replaceChildren(group);
+  const stopped = shows.filter(s => s.stopped).length;
+  if (stopped) {
+    const tidy = document.createElement('optgroup'); tidy.label = 'Tidy up';
+    tidy.append(new Option('Remove ' + stopped + ' stopped', '__clear'));
+    live.append(tidy);
+  }
 }
-live.onchange = () => { if (live.value) go(live.value); };
+live.onchange = async () => {
+  if (live.value === '__clear') { try { await clearStopped(); } catch (e) {} poll(true); }
+  else if (live.value) go(live.value);
+};
+// Removing a show takes two presses: the first arms the button for a few
+// seconds, the second removes.  A show is gone for good, and a slip of the
+// thumb on a phone should not cost one.
+const TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6' +
+  'M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M9 7V4h6v3"/></svg>';
+let armed = null;  // {key, timer}
+function twoPress(button, key, ask, plain, act) {
+  const on = armed && armed.key === key;
+  button.classList.toggle('armed', on);
+  button.title = on ? ask : plain; button.setAttribute('aria-label', on ? ask : plain);
+  button.onclick = async () => {
+    if (armed && armed.key === key) {
+      clearTimeout(armed.timer); armed = null;
+      try { await act(); } catch (e) {}
+      poll(true);
+    } else {
+      if (armed) clearTimeout(armed.timer);
+      armed = {key, timer: setTimeout(() => { armed = null; render(); }, 4000)};
+      render();
+    }
+  };
+}
+function removeShow(id) { return fetch('/api/shows/' + encodeURIComponent(id), {method: 'DELETE'}); }
+function clearStopped() { return fetch('/api/shows?stopped=1', {method: 'DELETE'}); }
 function render() {
   liveMenu();
   const i = shows.findIndex(s => s.id === current);
@@ -708,14 +878,27 @@ function render() {
       frame.title = show.title; frame.addEventListener('load', lift); view.replaceChildren(frame);
     }
   }
-  list.replaceChildren(...shows.map(s => {
+  const stopped = shows.filter(s => s.stopped).length;
+  const tools = document.createElement('div'); tools.className = 'tools'; tools.hidden = !stopped;
+  const sweep = document.createElement('button'); sweep.className = 'sweep';
+  sweep.innerHTML = TRASH; sweep.append(stopped + ' stopped');
+  twoPress(sweep, '*stopped', 'Press again to remove ' + stopped + ' stopped live shows',
+           'Remove the ' + stopped + ' live shows whose server has stopped', clearStopped);
+  tools.append(sweep);
+  list.replaceChildren(tools, ...shows.map(s => {
+    const item = document.createElement('div'); item.className = 'item';
     const b = document.createElement('button'); b.className = 'row';
     b.setAttribute('aria-current', s.id === current);
     b.textContent = s.title;
     const w = document.createElement('span'); w.className = 'when'; w.textContent = label(s);
+    if (s.stopped) { const off = document.createElement('span'); off.className = 'off';
+      off.textContent = ' - stopped'; w.append(off); }
     b.append(w);
     b.onclick = () => { go(s.id); toggle(false); };
-    return b;
+    const rm = document.createElement('button'); rm.className = 'rm'; rm.innerHTML = TRASH;
+    twoPress(rm, s.id, 'Press again to remove: ' + s.title, 'Remove this show', () => removeShow(s.id));
+    item.append(b, rm);
+    return item;
   }));
   lift();
 }
@@ -730,7 +913,7 @@ latest.onclick = () => { if (shows.length) go(shows[0].id); };
 async function poll(force) {
   try {
     const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
-    const mark = list => JSON.stringify(list.map(s => [s.id, s.port, s.up]));
+    const mark = list => JSON.stringify(list.map(s => [s.id, s.port, s.up, s.stopped]));
     const changed = force === true || mark(next) !== mark(shows);
     shows = next;
     watch(window); lift();
@@ -767,7 +950,34 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def stranger(self):
+        """Refuse a request that did not come through one of the stage's names."""
+        if request_allowed(self.headers.get("Host"), self.headers.get("Origin"),
+                           self.server.server_address[1]):
+            return False
+        self.send_body(b"Not a stage address", "text/plain", HTTPStatus.FORBIDDEN)
+        return True
+
+    def do_DELETE(self):
+        """DELETE /api/shows/<id> removes that show; /api/shows?stopped=1
+        removes every live show whose server has stopped."""
+        if self.stranger():
+            return None
+        url = urllib.parse.urlparse(self.path)
+        path = urllib.parse.unquote(url.path)
+        one = re.fullmatch(r"/api/shows/([^/]+)", path)
+        if one:
+            removed = [one.group(1)] if remove_show(one.group(1)) else []
+        elif path == "/api/shows" and urllib.parse.parse_qs(url.query).get("stopped") == ["1"]:
+            removed = clear_stopped()
+        else:
+            return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
+        status = HTTPStatus.OK if removed or not one else HTTPStatus.NOT_FOUND
+        return self.send_body(json.dumps({"removed": removed}).encode(), "application/json", status)
+
     def do_GET(self):
+        if self.stranger():
+            return None
         path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
         if path == "/":
             return self.send_body(STAGE_PAGE.encode(), "text/html; charset=utf-8")
@@ -781,8 +991,10 @@ class Handler(BaseHTTPRequestHandler):
             for meta in shows:
                 if live_target(meta):
                     meta["live"] = True
+                    up = target_up(live_target(meta))
+                    meta["stopped"] = not up
                     if "port" in meta:
-                        meta["up"] = target_up(live_target(meta))
+                        meta["up"] = up
             return self.send_body(json.dumps(shows).encode(), "application/json")
         if path == "/latest":
             shows = all_shows()
@@ -798,6 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """POST /api/live/<id>: give that show a live port (it had lost its own)."""
+        if self.stranger():
+            return None
         match = re.fullmatch(r"/api/live/([^/]+)", urllib.parse.unquote(urllib.parse.urlparse(self.path).path))
         port = give_port(match.group(1)) if match else None
         status = HTTPStatus.OK if port else HTTPStatus.CONFLICT
@@ -902,6 +1116,12 @@ class LiveProxy(socketserver.BaseRequestHandler):
                 data += chunk
             head, _, rest = data.partition(b"\r\n\r\n")
             port = self.server.server_address[1]
+            # Checked before the head is rewritten: rewriting gives the dev
+            # server the Host and Origin it trusts, so a request from another
+            # site must not get this far.
+            if not request_allowed(head_field(head, b"host"), head_field(head, b"origin"), port):
+                return self.note(HTTPStatus.FORBIDDEN, "Not a stage address",
+                                 "This port serves a live show only under the stage's own addresses.")
             meta = next((m for m in all_shows() if m.get("port") == port), None)
             if not meta:
                 return self.note(HTTPStatus.NOT_FOUND, "No show on this port",
@@ -945,6 +1165,7 @@ def cmd_serve(_args):
             print(f"agent-stage: live port {port} is unavailable: {error}", file=sys.stderr)
             continue
         threading.Thread(target=live.serve_forever, daemon=True).start()
+    threading.Thread(target=sweep_forever, daemon=True).start()
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
@@ -966,6 +1187,10 @@ def main(argv=None):
     show.set_defaults(func=cmd_show)
     sub.add_parser("serve", help="run the stage server").set_defaults(func=cmd_serve)
     sub.add_parser("list", help="list shows, newest first").set_defaults(func=cmd_list)
+    clear = sub.add_parser("clear", help="remove shows (default: live shows whose server has stopped)")
+    clear.add_argument("ids", nargs="*", help="show ids from `list`")
+    clear.add_argument("--all", action="store_true", help="remove every show")
+    clear.set_defaults(func=cmd_clear)
     args = parser.parse_args(argv)
     return args.func(args)
 

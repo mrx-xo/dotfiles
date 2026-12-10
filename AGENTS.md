@@ -306,6 +306,23 @@ a time; a phone starts on the first part, a wide screen on all of them.
 `display: none`, so a page that sizes things to their container should
 re-measure on `resize`; the stage sends that event after each switch.
 
+Removing shows: in the stage, the history menu has a bin on every row (two
+presses: the first arms it, the second removes), and a `N stopped` button
+that removes every live show whose server has stopped; the `Live shows` menu
+has the same as `Remove N stopped`. A live show whose server has been stopped
+for 30 minutes is removed by the stage itself
+(`AGENT_STAGE_STOPPED_MINUTES`). From a shell, `agent-stage.py clear` removes
+the stopped ones, `clear <id>` one show (ids from `list`), `clear --all`
+everything. Removal is for good; a copied show's files go with it.
+
+The stage and its live ports answer only under their own names
+(`127.0.0.1`, `localhost`, and the tailnet name `tailscale serve` gives that
+port) and refuse a request whose `Host` or `Origin` is anything else. The
+live ports rewrite `Host` and `Origin` to what the dev server trusts, so
+without that check any web page open in a browser on this machine could
+reach the dev server through them. A new name for the stage has to be added
+to `known_host` in `agent-stage.py`.
+
 Several agents can show at once. Each show is its own entry, labelled with
 the project it came from (the repository of the directory `agent-show` ran
 in). The page moves to a newer show only when it has been idle for a minute;

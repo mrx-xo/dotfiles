@@ -358,5 +358,111 @@ class StageTest(unittest.TestCase):
         self.assertEqual(refused.exception.code, 409)
 
 
+    def delete(self, url, **headers):
+        request = urllib.request.Request(url, method="DELETE", headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=3) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, None
+
+    def three_shows(self):
+        """A copied show, a live show that runs and one that has stopped."""
+        self.m.LIVE_PORTS = [free_port(), free_port()]
+        (self.work / "index.html").write_text("x")
+        _, running = self.upstream()
+        made = {}
+        for n, (name, target) in enumerate((("files", str(self.work)), ("running", f"http://{running}/"),
+                                            ("stopped", f"http://127.0.0.1:{free_port()}/"))):
+            with patch.object(self.m.time, "strftime", side_effect=stamp(f"20261209-10000{n}")):
+                made[name] = self.m.create_show(target, title=name)["id"]
+        return made
+
+    def titles(self):
+        return sorted(m["title"] for m in self.m.all_shows())
+
+    # Closest existing case: test_old_shows_are_pruned, which is the stage
+    # dropping the oldest shows by count.  This is a person removing a chosen
+    # show, whose own failures are a crafted id reaching outside the shows
+    # folder and "clear stopped" taking a show that still runs.
+    def test_a_show_can_be_removed_and_stopped_ones_cleared(self):
+        made = self.three_shows()
+        origin = self.serve()
+        listed = {s["title"]: s for s in json.loads(self.get(f"{origin}/api/shows")[1])}
+        self.assertEqual({t: s.get("stopped") for t, s in listed.items()},
+                         {"files": None, "running": False, "stopped": True})
+        for bad in ("nope", "%2e%2e", "%2e%2e%2f%2e%2e", ""):
+            self.assertEqual(self.delete(f"{origin}/api/shows/{bad}")[0], 404, bad)
+        self.assertEqual(self.delete(f"{origin}/api/shows")[0], 404)
+        self.assertEqual(self.titles(), ["files", "running", "stopped"])
+        self.assertEqual(self.delete(f"{origin}/api/shows?stopped=1"), (200, {"removed": [made["stopped"]]}))
+        self.assertEqual(self.titles(), ["files", "running"])
+        self.assertEqual(self.delete(f"{origin}/api/shows?stopped=1"), (200, {"removed": []}))
+        self.assertEqual(self.delete(f"{origin}/api/shows/{made['files']}"), (200, {"removed": [made["files"]]}))
+        self.assertEqual(self.titles(), ["running"])
+        self.assertFalse((self.m.SHOWS / made["files"]).exists())
+        # The command line does the same.
+        self.assertEqual(self.m.main(["clear", "nope"]), 1)
+        self.assertEqual(self.m.main(["clear", "--all"]), 0)
+        self.assertEqual(self.titles(), [])
+
+    # Closest existing case: test_a_full_pool_takes_a_port_from_a_stopped_show_then_the_oldest,
+    # where a stopped show loses its port.  Here it loses its place on the
+    # stage, on a timer, and the distinct failure is removing a server that
+    # was only restarting.
+    def test_a_stopped_live_show_is_removed_after_the_wait(self):
+        made = self.three_shows()
+        self.m.STOPPED_MINUTES = 30
+        self.assertEqual(self.m.sweep(now=1000), [])
+        self.assertEqual(self.m.sweep(now=1000 + 29 * 60), [])
+        self.assertEqual(self.titles(), ["files", "running", "stopped"])
+        # It comes back: the wait starts over the next time it stops.
+        with patch.object(self.m, "target_up", return_value=True):
+            self.assertEqual(self.m.sweep(now=1000 + 29 * 60), [])
+        self.assertEqual(self.m.sweep(now=5000), [])
+        self.assertEqual(self.m.sweep(now=5000 + 29 * 60), [])
+        self.assertEqual(self.m.sweep(now=5000 + 30 * 60), [made["stopped"]])
+        self.assertEqual(self.titles(), ["files", "running"])
+
+    # Closest existing case: test_a_local_url_is_served_through_its_own_port,
+    # which proves the proxy hands the dev server the Host and Origin it
+    # trusts.  That rewriting is why this exists: a page on another site, or
+    # a DNS name pointed at 127.0.0.1, must be turned away before it.
+    def test_requests_under_an_unknown_host_or_origin_are_refused(self):
+        (port,) = self.live()
+        _, netloc = self.upstream()
+        self.m.create_show(f"http://{netloc}/", title="Live")
+        origin = self.serve()
+        stage_port = int(origin.rsplit(":", 1)[1])
+
+        def status(url, **headers):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=3) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+
+        tailnet = {stage_port: "https://box.example.ts.net:8795", port: "https://box.example.ts.net:8830"}
+        with patch.object(self.m, "tailnet_origin", side_effect=lambda p=None: tailnet.get(p)):
+            for base, own, name in ((origin, f"127.0.0.1:{stage_port}", "box.example.ts.net:8795"),
+                                    (f"http://127.0.0.1:{port}", f"127.0.0.1:{port}", "box.example.ts.net:8830")):
+                page = f"{base}/api/shows" if base == origin else f"{base}/"
+                self.assertEqual(status(page), 200, base)
+                self.assertEqual(status(page, Host=name, Origin=f"https://{name}"), 200, name)
+                self.assertEqual(status(page, Origin=f"http://{own}"), 200, own)
+                self.assertEqual(status(page, Host="evil.example"), 403, base)
+                self.assertEqual(status(page, Host=f"evil.example:{own.rsplit(':', 1)[1]}"), 403, base)
+                self.assertEqual(status(page, Origin="https://evil.example"), 403, base)
+                self.assertEqual(status(page, Origin="null"), 403, base)
+            # The live port does not take the stage's own tailnet name, or the other way round.
+            self.assertEqual(status(f"http://127.0.0.1:{port}/", Host="box.example.ts.net:8795"), 403)
+            self.assertEqual(self.delete(f"{origin}/api/shows?stopped=1", Origin="https://evil.example")[0], 403)
+            claim = urllib.request.Request(f"{origin}/api/live/x", data=b"", method="POST",
+                                           headers={"Origin": "https://evil.example"})
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(claim, timeout=3)
+            self.assertEqual(refused.exception.code, 403)
+
+
 if __name__ == "__main__":
     unittest.main()
