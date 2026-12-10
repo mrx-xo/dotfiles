@@ -596,6 +596,13 @@ STAGE_PAGE = """<!doctype html>
   .card { height: 100%; display: grid; place-items: center; padding: 24px; text-align: center; }
   .card a { color: var(--accent); font-size: 16px; word-break: break-all; }
   .card p { color: var(--dim); max-width: 40ch; }
+  .card.empty svg { width: 76px; height: 76px; color: var(--accent); }
+  .card.empty h1 { margin: 12px 0 8px; font-size: 20px; font-weight: 600; }
+  .card.empty p { margin: 0 auto 18px; font-size: 15px; line-height: 1.45; }
+  .card.empty code { display: inline-block; margin-top: 10px; padding: 7px 11px; white-space: nowrap;
+          border: 1px solid var(--line); border-radius: 8px; background: var(--bar); color: var(--text);
+          font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  a.icon[aria-disabled="true"] { color: #4a4a4a; pointer-events: none; }
   nav { position: absolute; inset: 0; background: var(--bg); overflow: auto; padding: 8px; }
   nav[hidden] { display: none; }
   nav button.row { width: 100%; height: auto; display: block; text-align: left;
@@ -623,7 +630,7 @@ STAGE_PAGE = """<!doctype html>
   <button id="older" aria-label="Older show" title="Older show">&#8249;</button>
   <button id="newer" aria-label="Newer show" title="Newer show">&#8250;</button>
   <button id="latest" hidden></button>
-  <div class="what"><div class="title" id="title">Nothing shown yet</div>
+  <div class="what"><div class="title" id="title">Stage</div>
     <div class="when" id="when"></div></div>
   <select id="live" hidden aria-label="Live shows" title="Live shows: each runs on its own port"></select>
   <div id="ctl" hidden></div>
@@ -646,6 +653,7 @@ const latest = document.getElementById('latest'), live = document.getElementById
 // waits behind the `latest` button instead of replacing it under your hands.
 let shows = [], current = null, following = true;
 let lastActivity = 0, idleMs = 60000;
+let loaded = false;  // the server has answered at least once
 
 function touched() { lastActivity = Date.now(); }
 function busy() { return !document.hidden && Date.now() - lastActivity < idleMs; }
@@ -848,6 +856,20 @@ function twoPress(button, key, ask, plain, act) {
     }
   };
 }
+// What the stage shows when there is nothing on it: that this is expected,
+// that the next show arrives by itself, and how one gets here.  The screen
+// in the drawing is an outline, the app icon's lit screen switched off.
+function emptyState() {
+  const box = document.createElement('div'); box.className = 'card empty';
+  box.innerHTML = '<div><svg viewBox="0 0 100 100" aria-hidden="true">' +
+    '<rect x="22" y="26" width="56" height="36" rx="3" fill="none" stroke="currentColor" stroke-width="3"/>' +
+    '<rect x="47" y="62" width="6" height="10" fill="currentColor"/>' +
+    '<rect x="35" y="72" width="30" height="4" rx="2" fill="currentColor"/></svg>' +
+    '<h1>Nothing on the stage</h1>' +
+    '<p>The next thing an agent shows appears here by itself, on every device that has the stage open.</p>' +
+    '<p>Ask an agent to show you its work, or run<br><code>agent-show &lt;file | folder | url&gt;</code></p></div>';
+  return box;
+}
 function removeShow(id) { return fetch('/api/shows/' + encodeURIComponent(id), {method: 'DELETE'}); }
 function clearStopped() { return fetch('/api/shows?stopped=1', {method: 'DELETE'}); }
 function render() {
@@ -856,7 +878,18 @@ function render() {
   const show = shows[i];
   older.disabled = i < 0 || i >= shows.length - 1;
   newer.disabled = i <= 0;
-  if (!show) { title.textContent = 'Nothing shown yet'; when.textContent = ''; view.replaceChildren(); return; }
+  history_.disabled = !show;
+  if (!show) {
+    // Before the first answer from the server the stage is not known to be
+    // empty, so nothing is claimed yet.
+    title.textContent = 'Stage'; when.textContent = loaded ? 'Nothing shown' : '';
+    latest.hidden = true; following = true;
+    pop.removeAttribute('href'); pop.setAttribute('aria-disabled', 'true');
+    list.replaceChildren(); toggle(false);
+    if (loaded && view.dataset.id !== 'empty') { view.dataset.id = 'empty'; view.replaceChildren(emptyState()); }
+    return;
+  }
+  pop.removeAttribute('aria-disabled');
   title.textContent = show.title;
   when.textContent = label(show);
   latest.hidden = i <= 0;
@@ -915,7 +948,7 @@ async function poll(force) {
     const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
     const mark = list => JSON.stringify(list.map(s => [s.id, s.port, s.up, s.stopped]));
     const changed = force === true || mark(next) !== mark(shows);
-    shows = next;
+    shows = next; loaded = true;
     watch(window); lift();
     const newest = shows.length ? shows[0].id : null;
     const gone = !shows.some(s => s.id === current);
