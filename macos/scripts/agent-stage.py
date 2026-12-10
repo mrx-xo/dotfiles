@@ -5,15 +5,16 @@
   agent-stage.py serve
   agent-stage.py list
 
-`show` copies a file or folder into the stage (or records a live URL),
+`show` copies a file or folder into the stage, or gives a local URL (a dev
+server) a port from the live pool that `serve` forwards to it; either way it
 makes it the current show, and puts the stage on the agent desktop with
 agent-open unless a stage tab is already there.  `serve` is the launchd
 job behind it.  The stage page follows the newest show by itself, so a
 tab left open, on the desktop or a phone, always has the latest.
 
 State lives in ~/.local/state/agent-stage and is per machine.  The server
-binds to loopback only; reaching it from another device is a matter of
-`tailscale serve`, never of binding wider.
+binds to loopback only, the live pool included; reaching it from another
+device is a matter of `tailscale serve`, never of binding wider.
 """
 
 import argparse
@@ -22,9 +23,13 @@ import json
 import mimetypes
 import os
 import re
+import select
 import shutil
+import socket
+import socketserver
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -36,6 +41,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("AGENT_STAGE_PORT", "8795"))
+# The live pool: each shown local URL (a dev server) is reached through one of
+# these ports, so several live shows work at once, in the stage's frame and
+# from the phone.  Away from Casa's dev ranges (5180-5199, 8800-8819).
+_first, _, _last = os.environ.get("AGENT_STAGE_LIVE_PORTS", "8830-8839").partition("-")
+LIVE_PORTS = list(range(int(_first), int(_last or _first) + 1))
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
 STATE = Path(os.environ.get("AGENT_STAGE_DIR", Path.home() / ".local/state/agent-stage"))
 SHOWS = STATE / "shows"
 BROWSER_PORT = int(os.environ.get("AGENT_BROWSER_PORT", "9333"))
@@ -132,7 +143,69 @@ def all_shows():
     for meta in shows:  # shows made before the project was recorded
         if "project" not in meta:
             meta["project"] = project_name(meta.get("cwd", ""))
-    return sorted(shows, key=lambda m: m["id"], reverse=True)
+    shows.sort(key=lambda m: m["id"], reverse=True)
+    held = set()
+    for meta in shows:  # a port has one holder, the newest show that names it
+        if "port" in meta and (meta["port"] in held or meta["port"] not in LIVE_PORTS):
+            del meta["port"]
+        held.add(meta.get("port"))
+    return shows
+
+
+def live_target(meta):
+    """(host, port) of the local server a link show points at, else None."""
+    if meta.get("kind") != "link":
+        return None
+    try:
+        url = urllib.parse.urlsplit(meta["url"])
+        port = url.port or 80
+    except ValueError:
+        return None
+    if url.scheme != "http" or url.hostname not in LOOPBACK:
+        return None
+    return url.hostname, port
+
+
+def target_up(target):
+    try:
+        with socket.create_connection(target, timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def write_meta(meta):
+    path = SHOWS / meta["id"] / "meta.json"
+    scratch = path.with_name("meta.json.new")
+    scratch.write_text(json.dumps(meta, indent=2))
+    scratch.replace(path)
+
+
+def give_port(show_id):
+    """Give the show a port from the live pool and return it, else None.
+
+    A free port first; with none free, the port of a show whose server has
+    stopped; with every server running, the oldest holder's.
+    """
+    shows = all_shows()
+    meta = next((m for m in shows if m["id"] == show_id), None)
+    if not meta or not live_target(meta):
+        return None
+    if "port" in meta:
+        return meta["port"]
+    holders = sorted((m for m in shows if "port" in m), key=lambda m: m["id"])
+    free = [p for p in LIVE_PORTS if p not in {m["port"] for m in holders}]
+    if free:
+        port = free[0]
+    elif holders:
+        loser = next((m for m in holders if not target_up(live_target(m))), holders[0])
+        port = loser.pop("port")
+        write_meta(loser)
+    else:
+        return None
+    meta["port"] = port
+    write_meta(meta)
+    return port
 
 
 def show_path(meta):
@@ -197,6 +270,10 @@ def create_show(target, title=None, entry=None):
     )
     (show_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     prune()
+    if live_target(meta):
+        port = give_port(show_id)
+        if port:
+            meta["port"] = port
     return meta
 
 
@@ -224,8 +301,9 @@ def stage_tab_open():
     )
 
 
-def tailnet_origin():
-    """The https origin other devices use, when `tailscale serve` has one."""
+def tailnet_origin(port=None):
+    """The https origin other devices use for PORT (default: the stage's),
+    when `tailscale serve` has one."""
     tailscale = shutil.which("tailscale") or "/usr/local/bin/tailscale"
     try:
         out = subprocess.run(
@@ -235,7 +313,7 @@ def tailnet_origin():
         config = json.loads(out or "{}")
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    target = f"http://127.0.0.1:{PORT}"
+    target = f"http://127.0.0.1:{port or PORT}"
     for host_port, site in (config.get("Web") or {}).items():
         for handler in (site.get("Handlers") or {}).values():
             if handler.get("Proxy", "").rstrip("/") == target:
@@ -310,10 +388,15 @@ def cmd_show(args):
     print(f"Shown: {meta['title']}")
     print(f"{local_origin()}/")
     remote = tailnet_origin()
-    if remote and meta["kind"] == "files":
+    port = meta.get("port")
+    if remote and (meta["kind"] == "files" or (port and tailnet_origin(port))):
         print(f"{remote}/")
-    if meta["kind"] == "link":
-        print(f"(live link, this machine only: {meta['url']})")
+    if port:
+        print(f"(live on port {port}, from {meta['url']}; keep that server running)")
+        if remote and not tailnet_origin(port):
+            print(f"(not on the phone until: tailscale serve --bg --https={port} http://127.0.0.1:{port})")
+    elif meta["kind"] == "link":
+        print(f"(a link, not embedded: {meta['url']})")
     if not up:
         print("agent-show: the stage server is not running; start it with "
               "`launchctl kickstart gui/$(id -u)/com.marx.agent-stage`", file=sys.stderr)
@@ -374,11 +457,13 @@ STAGE_PAGE = """<!doctype html>
           text-overflow: ellipsis; }
   #ctl { display: flex; gap: 6px; flex: none; align-items: center; }
   #ctl[hidden] { display: none; }
-  #ctl select { appearance: none; -webkit-appearance: none; height: 32px; max-width: 18ch;
+  #live { flex: none; margin-right: 2px; }
+  #live[hidden] { display: none; }
+  #ctl select, #live { appearance: none; -webkit-appearance: none; height: 32px; max-width: 18ch;
           padding: 0 26px 0 12px; border: 1px solid var(--line); border-radius: 16px;
           background: #232323 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a857c' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center;
           color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; cursor: pointer; }
-  #ctl select:hover { border-color: #4a4a4a; }
+  #ctl select:hover, #live:hover { border-color: #4a4a4a; }
   @media (max-width: 640px) {
     header { flex-wrap: wrap; }
     #ctl { order: 9; flex: 1 1 100%; min-width: 0; padding: 2px 0 4px; }
@@ -404,6 +489,7 @@ STAGE_PAGE = """<!doctype html>
   <button id="latest" hidden></button>
   <div class="what"><div class="title" id="title">Nothing shown yet</div>
     <div class="when" id="when"></div></div>
+  <select id="live" hidden aria-label="Live shows" title="Live shows: each runs on its own port"></select>
   <div id="ctl" hidden></div>
   <button id="history" aria-label="History" title="History" aria-pressed="false">&#9776;</button>
   <a class="icon" id="pop" aria-label="Open this show in its own tab"
@@ -418,7 +504,7 @@ const view = document.getElementById('view'), list = document.getElementById('li
 const title = document.getElementById('title'), when = document.getElementById('when');
 const older = document.getElementById('older'), newer = document.getElementById('newer');
 const history_ = document.getElementById('history'), pop = document.getElementById('pop');
-const latest = document.getElementById('latest');
+const latest = document.getElementById('latest'), live = document.getElementById('live');
 // `following` is the wish to see whatever is newest.  It is honoured only
 // while the page is idle: a show that arrives while you are using this one
 // waits behind the `latest` button instead of replacing it under your hands.
@@ -554,10 +640,48 @@ function choose(n, i) {
 }
 function label(show) { return (show.project ? show.project + ' \\u00b7 ' : '') + show.created; }
 
+// A live show is reached through its own port on whatever host this page
+// came from, so it frames here and loads on the phone alike.
 function src(show) {
+  if (show.port) {
+    const u = new URL(show.url);
+    return location.protocol + '//' + location.hostname + ':' + show.port + u.pathname + u.search + u.hash;
+  }
   return show.kind === 'link' ? show.url : '/s/' + show.id + '/' + encodeURIComponent(show.entry || '');
 }
+function card(url, text) {
+  const box = document.createElement('div'); box.className = 'card';
+  const inner = document.createElement('div');
+  const a = document.createElement('a'); a.href = url; a.textContent = url;
+  a.target = '_blank'; a.rel = 'noopener';
+  const p = document.createElement('p'); p.textContent = text;
+  inner.append(a, p); box.append(inner); view.replaceChildren(box);
+}
+// A live show that lost its port to a newer one asks for a port again.
+const refused = new Set();
+async function claim(show) {
+  try {
+    const reply = await fetch('/api/live/' + encodeURIComponent(show.id), {method: 'POST'});
+    if (!reply.ok) refused.add(show.id);
+  } catch (e) { refused.add(show.id); }
+  delete view.dataset.id; poll(true);
+}
+// The live menu: every show that holds a port, to move between them.
+function liveMenu() {
+  const lives = shows.filter(s => s.port);
+  live.hidden = !lives.length || (lives.length === 1 && lives[0].id === current);
+  const group = document.createElement('optgroup'); group.label = 'Live shows';
+  if (!lives.some(s => s.id === current)) {
+    const none = new Option('Live \u00b7 ' + lives.length, '', true, true); none.hidden = true; group.append(none);
+  }
+  for (const s of lives)
+    group.append(new Option((s.up ? '\u25cf ' : '\u25cb ') + s.title + (s.up ? '' : ' (stopped)') + ' \u00b7 ' + s.port,
+                            s.id, false, s.id === current));
+  live.replaceChildren(group);
+}
+live.onchange = () => { if (live.value) go(live.value); };
 function render() {
+  liveMenu();
   const i = shows.findIndex(s => s.id === current);
   const show = shows[i];
   older.disabled = i < 0 || i >= shows.length - 1;
@@ -570,16 +694,15 @@ function render() {
   const hint = i > 0 ? 'Jump to the newest show: ' + shows[0].title + ' (' + i + ' newer)' : '';
   latest.title = hint; latest.setAttribute('aria-label', hint);
   pop.href = src(show);
-  if (view.dataset.id !== show.id) {
-    view.dataset.id = show.id;
-    if (show.kind === 'link') {
-      const card = document.createElement('div'); card.className = 'card';
-      const inner = document.createElement('div');
-      const a = document.createElement('a'); a.href = show.url; a.textContent = show.url;
-      a.target = '_blank'; a.rel = 'noopener';
-      const p = document.createElement('p');
-      p.textContent = 'A live page on the machine that showed it. It opens only there.';
-      inner.append(a, p); card.append(inner); view.replaceChildren(card);
+  const shown = show.id + ':' + (show.port || '');
+  if (view.dataset.id !== shown) {
+    view.dataset.id = shown;
+    if (show.kind === 'link' && !show.live) {
+      card(show.url, 'A page outside this machine. It opens in its own tab.');
+    } else if (show.kind === 'link' && !show.port && refused.has(show.id)) {
+      card(show.url, 'No live port is free for this show. It opens on the machine that showed it.');
+    } else if (show.kind === 'link' && !show.port) {
+      card(show.url, 'Bringing this live show back\u2026'); claim(show);
     } else {
       const frame = document.createElement('iframe'); frame.src = src(show);
       frame.title = show.title; frame.addEventListener('load', lift); view.replaceChildren(frame);
@@ -604,10 +727,11 @@ older.onclick = () => { const i = shows.findIndex(s => s.id === current); if (sh
 newer.onclick = () => { const i = shows.findIndex(s => s.id === current); if (shows[i - 1]) go(shows[i - 1].id); };
 history_.onclick = () => toggle(list.hidden);
 latest.onclick = () => { if (shows.length) go(shows[0].id); };
-async function poll() {
+async function poll(force) {
   try {
     const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
-    const changed = JSON.stringify(next.map(s => s.id)) !== JSON.stringify(shows.map(s => s.id));
+    const mark = list => JSON.stringify(list.map(s => [s.id, s.port, s.up]));
+    const changed = force === true || mark(next) !== mark(shows);
     shows = next;
     watch(window); lift();
     const newest = shows.length ? shows[0].id : null;
@@ -653,7 +777,13 @@ class Handler(BaseHTTPRequestHandler):
         if icon and int(icon.group(1)) in ICON_SIZES:
             return self.send_body(icon_png(int(icon.group(1))), "image/png")
         if path == "/api/shows":
-            return self.send_body(json.dumps(all_shows()).encode(), "application/json")
+            shows = all_shows()
+            for meta in shows:
+                if live_target(meta):
+                    meta["live"] = True
+                    if "port" in meta:
+                        meta["up"] = target_up(live_target(meta))
+            return self.send_body(json.dumps(shows).encode(), "application/json")
         if path == "/latest":
             shows = all_shows()
             self.send_response(HTTPStatus.FOUND)
@@ -665,6 +795,13 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             return self.serve_show(match.group(1), match.group(2))
         return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
+
+    def do_POST(self):
+        """POST /api/live/<id>: give that show a live port (it had lost its own)."""
+        match = re.fullmatch(r"/api/live/([^/]+)", urllib.parse.unquote(urllib.parse.urlparse(self.path).path))
+        port = give_port(match.group(1)) if match else None
+        status = HTTPStatus.OK if port else HTTPStatus.CONFLICT
+        return self.send_body(json.dumps({"port": port}).encode(), "application/json", status)
 
     def serve_show(self, show_id, rest):
         root = (SHOWS / show_id / "files").resolve()
@@ -705,8 +842,109 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(page.encode(), "text/html; charset=utf-8")
 
 
+LIVE_NOTE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">%s<title>%s</title>
+<style>html { color-scheme: dark; background: #141414; color: #e4e0d8;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; }
+body { min-height: 90vh; display: grid; place-items: center; text-align: center; padding: 24px; margin: 0; }
+h1 { font-size: 18px; margin: 0 0 8px; } p { color: #8a857c; max-width: 44ch; margin: 0 auto; }
+code { color: #d4a85a; word-break: break-all; }</style></head>
+<body><div><h1>%s</h1><p>%s</p></div></body></html>"""
+
+
+def rewrite_head(head, netloc):
+    """A request head as the dev server expects it: its own Host and Origin.
+
+    Dev servers refuse hosts and origins they do not know, and the stage (or
+    the tailnet name on the phone) is one.  A plain request is also made the
+    only one on its connection, so each request passes through here; an
+    upgrade (hot reload's socket) keeps its Connection header and stays open.
+    """
+    lines = head.split(b"\r\n")
+    names = [line.partition(b":")[0].strip().lower() for line in lines[1:]]
+    upgrade = b"upgrade" in names
+    origin = b"http://" + netloc
+    out = [lines[0]]
+    for name, line in zip(names, lines[1:]):
+        if name == b"host":
+            line = b"Host: " + netloc
+        elif name == b"origin":
+            line = b"Origin: " + origin
+        elif name == b"referer":
+            line = b"Referer: " + re.sub(rb"^https?://[^/]+", origin, line.partition(b":")[2].strip())
+        elif name == b"connection" and not upgrade:
+            continue
+        out.append(line)
+    if not upgrade:
+        out.append(b"Connection: close")
+    return b"\r\n".join(out) + b"\r\n\r\n"
+
+
+class LiveProxy(socketserver.BaseRequestHandler):
+    """One live port: forwards to the server of the show that holds it."""
+
+    def note(self, status, heading, detail, refresh=False):
+        again = '<meta http-equiv="refresh" content="3">' if refresh else ""
+        body = (LIVE_NOTE % (again, heading, heading, detail)).encode()
+        self.request.sendall(
+            f"HTTP/1.1 {status.value} {status.phrase}\r\nContent-Type: text/html; charset=utf-8\r\n"
+            f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + body)
+
+    def handle(self):
+        client = self.request
+        client.settimeout(30)
+        try:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = client.recv(65536)
+                if not chunk or len(data) > 1 << 20:
+                    return
+                data += chunk
+            head, _, rest = data.partition(b"\r\n\r\n")
+            port = self.server.server_address[1]
+            meta = next((m for m in all_shows() if m.get("port") == port), None)
+            if not meta:
+                return self.note(HTTPStatus.NOT_FOUND, "No show on this port",
+                                 "The show that used it has moved on. Pick a show from the stage.")
+            try:
+                upstream = socket.create_connection(live_target(meta), timeout=3)
+            except OSError:
+                return self.note(
+                    HTTPStatus.BAD_GATEWAY, "This show's server has stopped",
+                    "It ran at <code>%s</code>%s. Start it again and this page reloads itself." % (
+                        html.escape(meta["url"]),
+                        " from <code>%s</code>" % html.escape(meta["cwd"]) if meta.get("cwd") else ""),
+                    refresh=True)
+            with upstream:
+                netloc = urllib.parse.urlsplit(meta["url"]).netloc.encode()
+                upstream.sendall(rewrite_head(head, netloc) + rest)
+                while True:
+                    ready, _, _ = select.select([client, upstream], [], [], 600)
+                    if not ready:
+                        return
+                    for source in ready:
+                        chunk = source.recv(65536)
+                        if not chunk:
+                            return
+                        (upstream if source is client else client).sendall(chunk)
+        except OSError:
+            return
+
+
+class LiveServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def cmd_serve(_args):
     SHOWS.mkdir(parents=True, exist_ok=True)
+    for port in LIVE_PORTS:
+        try:
+            live = LiveServer(("127.0.0.1", port), LiveProxy)
+        except OSError as error:
+            print(f"agent-stage: live port {port} is unavailable: {error}", file=sys.stderr)
+            continue
+        threading.Thread(target=live.serve_forever, daemon=True).start()
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True

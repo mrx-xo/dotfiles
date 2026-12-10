@@ -175,6 +175,8 @@ sed "s|__HOME__|$HOME|g" "$DOTDIR/launchd/com.marx.agent-inbox.plist" \
 # agent-stage (the fixed address agents show work at; `agent-show` feeds it).
 # Loopback only. To reach it from the phone, once per machine:
 #   tailscale serve --bg --https=8795 http://127.0.0.1:8795
+# and the live pool (shown dev servers, one port each):
+#   for p in $(seq 8830 8839); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
 mkdir -p "$HOME/Library/Logs/agent-stage"
 rm -f "$HOME/Library/LaunchAgents/com.marx.agent-stage.plist"
 sed "s|__HOME__|$HOME|g" "$DOTDIR/launchd/com.marx.agent-stage.plist" \

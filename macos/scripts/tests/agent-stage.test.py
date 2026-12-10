@@ -7,16 +7,37 @@ Nothing here opens a browser or touches the real stage.
 import importlib.util
 import json
 from pathlib import Path
+import socket
+import socketserver
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "agent-stage.py"
 HIDDEN = "." + "env"
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Echo(BaseHTTPRequestHandler):
+    """A stand-in dev server: answers with what it was asked."""
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"path": self.path, **{k.lower(): v for k, v in self.headers.items()}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 def stamp(value):
@@ -43,6 +64,26 @@ class StageTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def upstream(self):
+        """A running stand-in dev server; returns it and its address."""
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, f"127.0.0.1:{server.server_address[1]}"
+
+    def live(self, count=1):
+        """COUNT live proxies on free ports, set as the whole pool."""
+        ports = []
+        for _ in range(count):
+            server = self.m.LiveServer(("127.0.0.1", 0), self.m.LiveProxy)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            ports.append(server.server_address[1])
+        self.m.LIVE_PORTS = ports
+        return ports
 
     def get(self, url):
         with urllib.request.urlopen(url, timeout=3) as response:
@@ -100,6 +141,12 @@ class StageTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in shows], [second["id"], first["id"]])
         self.assertEqual(shows[0]["kind"], "link")
         self.assertEqual(self.m.show_path(shows[0]), "http://127.0.0.1:5181/movies")
+        # A local URL takes a port from the live pool; an outside page does not.
+        self.assertEqual(shows[0]["port"], self.m.LIVE_PORTS[0])
+        self.assertTrue(shows[0]["live"])
+        outside = self.m.create_show("https://example.com/page", title="Outside")
+        self.assertNotIn("port", outside)
+        self.assertNotIn("live", json.loads(self.get(f"{origin}/api/shows")[1])[0])
         self.assertEqual(self.m.show_path(shows[1]), f"/s/{first['id']}/index.html")
 
     def test_old_shows_are_pruned(self):
@@ -213,6 +260,102 @@ class StageTest(unittest.TestCase):
         del legacy["project"]
         (self.m.SHOWS / meta["id"] / "meta.json").write_text(json.dumps(legacy))
         self.assertEqual(self.m.all_shows()[0]["project"], "agent-workshop")
+
+    # Closest existing case: test_newest_show_is_first_and_a_url_is_kept_as_a_link,
+    # which asserts what is stored for a URL.  This is the forwarding itself:
+    # its failures are a dev server refusing the stage's Host or Origin, and a
+    # stopped or missing server leaving a blank frame.
+    def test_a_local_url_is_served_through_its_own_port(self):
+        port, spare = self.live(2)
+        server, netloc = self.upstream()
+        meta = self.m.create_show(f"http://{netloc}/app#request/recommend", title="Live")
+        self.assertEqual(meta["port"], port)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/movies?x=1",
+            headers={"Origin": f"http://127.0.0.1:{port}", "Referer": f"http://127.0.0.1:{port}/page"})
+        with urllib.request.urlopen(request, timeout=3) as response:
+            seen = json.loads(response.read())
+        self.assertEqual(seen["path"], "/movies?x=1")
+        self.assertEqual(seen["host"], netloc)
+        self.assertEqual(seen["origin"], f"http://{netloc}")
+        self.assertEqual(seen["referer"], f"http://{netloc}/page")
+        self.assertEqual(seen["connection"], "close")
+        with self.assertRaises(urllib.error.HTTPError) as unused:
+            self.get(f"http://127.0.0.1:{spare}/")
+        self.assertEqual(unused.exception.code, 404)
+        server.shutdown()
+        server.server_close()
+        with self.assertRaises(urllib.error.HTTPError) as stopped:
+            self.get(f"http://127.0.0.1:{port}/")
+        self.assertEqual(stopped.exception.code, 502)
+        page = stopped.exception.read().decode()
+        self.assertIn("stopped", page)
+        self.assertIn(netloc, page)
+
+    # Closest existing case: test_a_local_url_is_served_through_its_own_port.
+    # An upgraded connection is not one request and one reply: it must keep its
+    # Connection header and stay open both ways, which is what hot reload needs.
+    def test_an_upgraded_connection_stays_open_both_ways(self):
+        heads = []
+
+        class Upgrading(socketserver.BaseRequestHandler):
+            def handle(self):
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += self.request.recv(4096)
+                heads.append(data.decode())
+                self.request.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                self.request.sendall(self.request.recv(4096).upper())
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Upgrading)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        netloc = f"127.0.0.1:{server.server_address[1]}"
+        (port,) = self.live()
+        self.m.create_show(f"http://{netloc}/")
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+            client.sendall(f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n".encode())
+            reply = b""
+            while b"\r\n\r\n" not in reply:
+                reply += client.recv(4096)
+            self.assertTrue(reply.startswith(b"HTTP/1.1 101"))
+            client.sendall(b"ping")
+            self.assertEqual(client.recv(4096), b"PING")
+        self.assertIn(f"Host: {netloc}", heads[0])
+        self.assertIn("Connection: Upgrade", heads[0])
+        self.assertNotIn("Connection: close", heads[0])
+
+    # Closest existing case: test_old_shows_are_pruned, which bounds how many
+    # shows are kept.  The pool is a second, smaller limit with its own order:
+    # a stopped server gives up its port before a running one, however old.
+    def test_a_full_pool_takes_a_port_from_a_stopped_show_then_the_oldest(self):
+        self.m.LIVE_PORTS = [free_port(), free_port()]
+        _, running = self.upstream()
+        stopped = f"127.0.0.1:{free_port()}"
+        made = {}
+        for n, (name, netloc) in enumerate((("a", running), ("b", stopped), ("c", running), ("d", running))):
+            with patch.object(self.m.time, "strftime", side_effect=stamp(f"20261209-10000{n}")):
+                made[name] = self.m.create_show(f"http://{netloc}/", title=name)["id"]
+            if name == "c":
+                ports = {m["title"]: m.get("port") for m in self.m.all_shows()}
+                self.assertEqual(ports, {"a": self.m.LIVE_PORTS[0], "b": None, "c": self.m.LIVE_PORTS[1]})
+        ports = {m["title"]: m.get("port") for m in self.m.all_shows()}
+        self.assertEqual(ports, {"a": None, "b": None, "c": self.m.LIVE_PORTS[1], "d": self.m.LIVE_PORTS[0]})
+        origin = self.serve()
+        shows = {s["title"]: s for s in json.loads(self.get(f"{origin}/api/shows")[1])}
+        self.assertTrue(shows["d"]["up"])
+        self.assertTrue(shows["a"]["live"])
+        self.assertNotIn("up", shows["a"])
+        # Going back to a show that lost its port gives it one again.
+        claim = urllib.request.Request(f"{origin}/api/live/{made['a']}", data=b"", method="POST")
+        with urllib.request.urlopen(claim, timeout=3) as response:
+            self.assertEqual(json.loads(response.read())["port"], self.m.LIVE_PORTS[1])
+        ports = {m["title"]: m.get("port") for m in self.m.all_shows()}
+        self.assertEqual(ports, {"a": self.m.LIVE_PORTS[1], "b": None, "c": None, "d": self.m.LIVE_PORTS[0]})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(urllib.request.Request(f"{origin}/api/live/nope", data=b"", method="POST"), timeout=3)
+        self.assertEqual(refused.exception.code, 409)
 
 
 if __name__ == "__main__":

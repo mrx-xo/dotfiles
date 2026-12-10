@@ -276,9 +276,18 @@ agent showed and lists the earlier ones.
   Logs in `~/Library/Logs/agent-stage/`.
 - Storage: `~/.local/state/agent-stage/shows/<id>/`. A file or folder is
   copied (an `.html` file brings its folder; dot-files, `node_modules` and the
-  like are left out; 300 MB limit). The newest 50 shows are kept. A URL is
-  stored as a link, not copied, so its server has to stay up, and a
-  `127.0.0.1` link does not load on the phone.
+  like are left out; 300 MB limit). The newest 50 shows are kept.
+- Live shows: a local URL (`http://localhost:...`, a dev server) is not copied.
+  It takes a port from the live pool, 8830 to 8839, and the stage forwards that
+  port to the server, with the Host and Origin the server expects, so the app
+  runs inside the stage frame, sign-in and hot reload included. Ten can be
+  live at once; the `Live shows` menu in the bar moves between them and marks
+  a stopped server. When the pool is full, a show whose server has stopped
+  gives up its port first, then the oldest; going back to a show that lost its
+  port takes one again. The server has to stay up: a stopped one shows as a
+  notice that reloads itself. `AGENT_STAGE_LIVE_PORTS=first-last` moves the
+  pool. An outside URL (`https://...`) stays a link that opens in its own tab.
+  The view switchers below reach copied shows only.
 - A copied page must use relative paths. One that loads `/assets/...` from the
   site root will not find them on the stage; show its dev-server URL instead.
 
@@ -311,7 +320,8 @@ If the stage does not answer:
 launchctl kickstart -k gui/$(id -u)/com.marx.agent-stage
 ```
 
-If the phone cannot reach it, check that port 8795 is listed:
+If the phone cannot reach it, check that port 8795 is listed, and 8830 to
+8839 for live shows (`agent-show` prints the missing command for a live port):
 
 ```bash
 tailscale serve status
@@ -321,4 +331,8 @@ and publish it again if not:
 
 ```bash
 tailscale serve --bg --https=8795 http://127.0.0.1:8795
+```
+
+```bash
+for p in $(seq 8830 8839); do tailscale serve --bg --https=$p http://127.0.0.1:$p; done
 ```
