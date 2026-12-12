@@ -10102,7 +10102,9 @@ Bound to o in the symbol tree only; the file tree keeps its o prefix."
         web-mode-css-indent-offset 2
         web-mode-code-indent-offset 2
         web-mode-enable-auto-pairing t
-        web-mode-enable-css-colorization t))
+        web-mode-enable-css-colorization t)
+  ;; Preserve rainbow-delimiters in embedded JS: /[^/]+/ must be one token.
+  (require 'mr-x-web-mode))
 
 ;; Optional: Tailwind CSS LSP support
 (use-package lsp-tailwindcss
