@@ -331,7 +331,7 @@ forgejo package is not loaded nothing is known, and the host is asked."
           :title (alist-get 'title row)
           :number number
           :updated (mr-x/review-inbox--time (alist-get 'updated_at row))
-          :state 'waiting
+          :state (if (eq (alist-get 'draft (alist-get 'pull_request row)) t) 'draft 'waiting)
           :recipe recipe
           :body (and (stringp (alist-get 'body row)) (alist-get 'body row))
           :discussion-count (mr-x/review-inbox--number (alist-get 'comments row)))))
@@ -511,7 +511,7 @@ USER nil, the login being unknown, every pull request is."
           :title (mr-x/review-inbox--slot pullreq 'title)
           :number number
           :updated (mr-x/review-inbox--time (mr-x/review-inbox--slot pullreq 'updated))
-          :state 'waiting
+          :state (if (mr-x/review-inbox--slot pullreq 'draft-p) 'draft 'waiting)
           :recipe recipe
           :body (and (stringp body) body))))
 

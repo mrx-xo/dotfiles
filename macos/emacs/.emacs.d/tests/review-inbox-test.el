@@ -100,7 +100,12 @@ The real `forgejo-api-get-paged' drives it, page by page."
       (should (equal (plist-get item :title) (alist-get 'title row)))
       (should (eql (plist-get item :number) (alist-get 'number row)))
       (should (equal (plist-get item :updated)
-                     (parse-iso8601-time-string (alist-get 'updated_at row)))))))
+                     (parse-iso8601-time-string (alist-get 'updated_at row))))
+      ;; The same row marked draft reads as a draft, not as waiting.
+      (let* ((pr (copy-alist (alist-get 'pull_request row)))
+             (draft (cons (cons 'pull_request (cons '(draft . t) pr)) row)))
+        (should (eq (plist-get (mr-x/review-inbox--forgejo-item review-inbox-test--host draft) :state)
+                    'draft))))))
 
 (ert-deftest review-inbox-forgejo-list-publishes-each-host-as-it-arrives ()
   ;; A slow host never hides a fast one: the first answer already has the
@@ -524,6 +529,10 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
               ;; The action waits for the PR view: a retry is scheduled.
               (approve page-a)
               (should (= (length timers) 1))
+              ;; The retry carries the frame that asked: a timer runs with
+              ;; whatever frame is selected then, and a compose prompt
+              ;; opened on another terminal's frame locks every other one.
+              (should (eq (car (last (car timers))) (selected-frame)))
               (setq page-b (diff-haven-inbox--page b))
               (should-not (eq page-a page-b))
               ;; Each page answers with what it shows; nothing stays behind.
@@ -631,7 +640,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                                          :githost "github.com" :apihost "api.github.com"
                                          :owner "owner" :name "repo"))
           (pr (forge-pullreq :id "pr-id" :repository "repo-id" :number 5
-                             :title "Count the widgets" :state 'open :author "owner"
+                             :title "Count the widgets" :state 'open :author "owner" :draft-p nil
                              :updated "2026-12-02T12:00:00Z" :body "Counts them."
                              :base-ref "main" :head-ref "count")))
      (unwind-protect
@@ -674,6 +683,10 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
         (should (equal (plist-get item :title) "Count the widgets"))
         (should (eq (plist-get item :state) 'waiting))
         (should (equal (plist-get item :updated) (parse-iso8601-time-string "2026-12-02T12:00:00Z")))))
+    ;; The same pull request marked draft reads as a draft.
+    (eieio-oset pr 'draft-p t)
+    (should (eq (plist-get (car (car (mr-x/review-inbox--github-read))) :state) 'draft))
+    (eieio-oset pr 'draft-p nil)
     ;; Read from the database only: nothing is known closed yet.
     (should-not (mr-x/review-inbox--github-covers
                  (list :kind 'github :directory dir :owner "owner" :name "repo" :number 9)))
@@ -693,13 +706,13 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
 (ert-deftest review-inbox-github-foreign-repository-lists-only-the-users-pull-requests ()
   (review-inbox-test--with-github
     (let* ((mine (forge-pullreq :id "pr-mine" :repository "repo-id" :number 6
-                                :title "Mine" :state 'open :body "b" :author "Me"
+                                :title "Mine" :state 'open :body "b" :draft-p nil :author "Me"
                                 :updated "2026-12-02T12:00:00Z"))
            (asked (forge-pullreq :id "pr-asked" :repository "repo-id" :number 7
-                                 :title "Asked of me" :state 'open :body "b" :author "stranger"
+                                 :title "Asked of me" :state 'open :body "b" :draft-p nil :author "stranger"
                                  :updated "2026-12-02T12:00:00Z"))
            (theirs (forge-pullreq :id "pr-theirs" :repository "repo-id" :number 8
-                                  :title "Theirs" :state 'open :body "b" :author "stranger"
+                                  :title "Theirs" :state 'open :body "b" :draft-p nil :author "stranger"
                                   :updated "2026-12-02T12:00:00Z"))
            (user "me"))
       (cl-letf (((symbol-function 'mr-x/review-inbox--github-open-pullreqs)
