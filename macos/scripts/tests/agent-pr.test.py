@@ -28,6 +28,27 @@ class Remote(unittest.TestCase):
             ap.parse_remote("not a url")
 
 
+class RemoteChoice(unittest.TestCase):
+    # Closest existing case is Remote.test_forms, which parses URL strings; this
+    # one needs a real repository to prove the named remote is the one read.
+    def test_named_remote_is_used(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/up/proj.git"],
+                         ["remote", "add", "forge", "ssh://git@forge.example:2222/me/proj.git"]):
+                subprocess.run(["git", "-C", d, *args], check=True)
+            facts = {"root": d}
+            self.assertEqual(ap.remote_target(facts, "origin"), ("github.com", "up", "proj"))
+            self.assertEqual(ap.remote_target(facts, "forge"), ("forge.example", "me", "proj"))
+            with self.assertRaises(ap.Fail):
+                ap.remote_target(facts, "missing")
+
+    def test_github_pin_only_when_named(self):
+        facts = {"root": "."}
+        self.assertEqual(ap.GitHub(facts, "o", "r").pin, [])
+        self.assertEqual(ap.GitHub(facts, "o", "r", pinned=True).pin, ["-R", "o/r"])
+
+
 class Handoff(unittest.TestCase):
     def test_ok(self):
         self.assertTrue(ap.check_handoff(HANDOFF).startswith("## Intent"))

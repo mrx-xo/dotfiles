@@ -181,10 +181,15 @@ def record(pr=None, head=None, notes=None):
 # --- forges
 
 class GitHub:
-    def __init__(self, facts, owner, repo):
+    def __init__(self, facts, owner, repo, pinned=False):
         self.facts, self.owner, self.repo = facts, owner, repo
+        # An explicit --remote pins gh to that repository; otherwise gh resolves
+        # it, which keeps the fork-of-upstream flow working.
+        self.pin = ["-R", f"{owner}/{repo}"] if pinned else []
 
     def gh(self, *args, check=True, input=None):
+        if args and args[0] in ("pr", "repo"):
+            args = (args[0], args[1], *self.pin, *args[2:])
         return run(["gh", *args], cwd=self.facts["root"], check=check, input=input)
 
     def default_branch(self):
@@ -260,10 +265,18 @@ class Forgejo:
         self.call("PATCH", f"/pulls/{number}", {"body": body})
 
 
-def forge_for(facts):
-    host, owner, repo = parse_remote(git("remote", "get-url", "origin", cwd=facts["root"]))
+def remote_target(facts, remote):
+    """(host, owner, repo) of the named git remote."""
+    url = git("remote", "get-url", "--", remote, cwd=facts["root"], check=False)
+    if not url:
+        raise Fail(f"no git remote named {remote!r}")
+    return parse_remote(url)
+
+
+def forge_for(facts, remote="origin"):
+    host, owner, repo = remote_target(facts, remote)
     if host == "github.com":
-        return GitHub(facts, owner, repo)
+        return GitHub(facts, owner, repo, pinned=remote != "origin")
     return Forgejo(facts, host, owner, repo)
 
 
@@ -293,11 +306,11 @@ def cmd_open(args):
     facts = repo_facts()
     upstream = git("rev-parse", "@{u}", cwd=facts["root"], check=False)
     if upstream != facts["head"]:
-        raise Fail(f"push first: git push -u origin {facts['branch']}")
-    forge = forge_for(facts)
+        raise Fail(f"push first: git push -u {args.remote} {facts['branch']}")
+    forge = forge_for(facts, args.remote)
     base = args.base or forge.default_branch()
-    git("fetch", "-q", "origin", base, cwd=facts["root"], check=False)
-    changed = set(filter(None, git("diff", "--name-only", f"origin/{base}...HEAD",
+    git("fetch", "-q", args.remote, base, cwd=facts["root"], check=False)
+    changed = set(filter(None, git("diff", "--name-only", f"{args.remote}/{base}...HEAD",
                                    cwd=facts["root"], check=False).splitlines())) or None
     with open(args.handoff) as fh:
         handoff = check_handoff(fh.read())
@@ -346,6 +359,8 @@ def main(argv=None):
     o.add_argument("--title")
     o.add_argument("--summary")
     o.add_argument("--base")
+    o.add_argument("--remote", default="origin",
+                   help="git remote naming the repository that receives the PR (default: origin)")
     o.add_argument("--draft", action="store_true")
     args = ap.parse_args(argv)
     try:
