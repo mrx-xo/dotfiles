@@ -157,9 +157,23 @@ class WorkspaceTest(unittest.TestCase):
             return ""
         patch.object(self.m, "run", side_effect=run).start()
         patch.object(self.m, "browser_ready", return_value=True).start()
+        patch.object(self.m, "stage_open_status", return_value="ordinary").start()
         with self.assertRaises(subprocess.CalledProcessError):
             self.m.open_url("https://example.com")
         self.assertFalse(any(c[0] == "open" or "/json/new" in str(c) for c in calls))
+
+    # Closest: failure/fallback case above. Stage reuse must avoid starting a
+    # visible window before the lower-level tab guard can even inspect it.
+    def test_stage_reuse_or_unknown_does_not_launch_or_touch_desktop(self):
+        for status in ['present', 'unknown']:
+            with self.subTest(status=status), patch.object(self.m, 'stage_open_status', return_value=status), patch.object(self.m, 'launch_browser') as launch, patch.object(self.m, 'background_launch') as desktop:
+                if status == 'unknown':
+                    with self.assertRaises(RuntimeError):
+                        self.m.open_url('http://127.0.0.1:8795/')
+                else:
+                    self.m.open_url('http://127.0.0.1:8795/')
+                launch.assert_not_called()
+                desktop.assert_not_called()
 
 
 if __name__ == "__main__":

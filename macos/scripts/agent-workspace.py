@@ -15,6 +15,8 @@ they appear and hands focus back to where it was.
 import argparse
 from contextlib import contextmanager
 import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -303,9 +305,24 @@ def ensure_browser():
             time.sleep(0.1)
 
 
+def stage_open_status(url):
+    """Check before launch_browser can create a window; reuse the tab policy."""
+    loader = importlib.machinery.SourceFileLoader('agent_browser_newtab', str(HERE / 'agent-browser-newtab'))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    if module.stage_destination(url) is None:
+        return 'ordinary'
+    return {True: 'present', False: 'absent', None: 'unknown'}[module.stage_present()]
+
+
 def open_url(url):
     if not url.startswith(("http://", "https://", "file://")):
         raise ValueError("Expected an http, https, or file URL")
+    status = stage_open_status(url)
+    if status == 'present':
+        return
+    if status == 'unknown':
+        raise RuntimeError('Cannot verify Stage tabs; browser and desktop were left unchanged.')
     with background_launch():
         run(HERE / "agent-space-ensure")
         launch_browser()

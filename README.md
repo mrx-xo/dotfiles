@@ -135,6 +135,12 @@ as a fallback. An ordinary macOS activation of an already-running app may still
 visit its existing window; removing the routing rule does not change that
 native behavior.
 
+Browser verification through `agent-devtools-mcp` uses a separate shared
+headless Brave profile on port 9334. Visible Stage stays on port 9333;
+direct Stage links reuse its existing tab. Existing MCP clients need to
+reconnect to pick up a wrapper change. Setup, recovery and cutover limits:
+`AGENTS.md`, "Headless verification and visible handoffs".
+
 If routing stops working after a display change, run `agent-space-ensure`.
 If `agent-open` reports a DevTools failure, resolve that error and retry; do not
 fall back to a foreground browser launch. The routing/focus regression suite is

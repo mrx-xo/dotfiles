@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Ensure the shared verification Brave is headless and separate from Stage."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+PORT = int(os.environ.get('AGENT_HEADLESS_BROWSER_PORT', '9334'))
+VISIBLE_PORT = int(os.environ.get('AGENT_BROWSER_PORT', '9333'))
+PROFILE = Path.home() / '.local/share/agent-headless-browser'
+STATE = Path.home() / '.local/state/agent-headless-browser'
+BRAVE = '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'
+
+
+def run(*args):
+    return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout.strip()
+
+
+def ready():
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json/version', timeout=1) as response:
+            if not json.load(response).get('webSocketDebuggerUrl'):
+                return False
+    except (OSError, ValueError):
+        return False
+    listeners = run('lsof', '-t', '-nP', f'-iTCP:{PORT}', '-sTCP:LISTEN').splitlines()
+    if not listeners:
+        raise RuntimeError('Cannot verify the headless browser listener.')
+    for pid in listeners:
+        if not pid.isdigit():
+            raise RuntimeError('Invalid headless browser listener PID.')
+        command = run('ps', '-ww', '-p', pid, '-o', 'command=')
+        owned = re.search(r'(?:^| )--user-data-dir=' + re.escape(str(PROFILE)) + r'(?: |$)', command)
+        headless = re.search(r'(?:^| )--headless(?:=new)?(?: |$)', command)
+        if not (command.startswith(BRAVE + ' ') and owned and headless):
+            raise RuntimeError('Verification port is not owned by the headless profile; refusing to connect.')
+    return True
+
+
+def ensure():
+    if PORT in (9333, VISIBLE_PORT) or not 1024 <= PORT <= 65535:
+        raise RuntimeError('Verification requires a separate, valid headless browser port.')
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / 'launch.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if ready():
+            return
+        PROFILE.mkdir(parents=True, exist_ok=True)
+        with (STATE / 'browser.log').open('ab') as log:
+            process = subprocess.Popen([
+                BRAVE, '--headless=new', f'--remote-debugging-port={PORT}',
+                '--remote-debugging-address=127.0.0.1', f'--user-data-dir={PROFILE}',
+                '--no-first-run', '--no-default-browser-check', 'about:blank',
+            ], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(60):
+            if ready():
+                return
+            if process.poll() is not None:
+                raise RuntimeError('Headless Brave exited; inspect its browser.log. Visible Brave was not used.')
+            time.sleep(0.1)
+        raise RuntimeError('Headless Brave did not expose DevTools. Visible Brave was not used.')
+
+
+if __name__ == '__main__':
+    try:
+        ensure()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f'agent-headless-browser: {error}', file=sys.stderr)
+        sys.exit(1)

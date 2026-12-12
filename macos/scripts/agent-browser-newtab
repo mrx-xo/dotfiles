@@ -10,18 +10,91 @@ with background=true creates the tab without focusing it.
 That command is websocket-only, hence this file. Stdlib only: a minimal RFC 6455
 client is cheaper than a dependency for one request/response.
 
-Exit 0 on success; any failure exits nonzero so agent-open can fall back.
+Stage links reuse the existing Stage shell without navigating it. Any failure
+exits nonzero; callers must not fall back to an activating URL handler.
 """
 import base64
+import fcntl
+import functools
+import importlib.util
 import json
 import os
+from pathlib import Path
 import socket
 import struct
 import sys
+import threading
+import urllib.parse
 import urllib.request
 
 PORT = int(os.environ.get("AGENT_BROWSER_PORT", "9333"))
 TIMEOUT = 5
+STATE = Path.home() / '.local/state/agent-stage'
+_OPEN_LOCK = threading.Lock()
+
+
+@functools.lru_cache(maxsize=1)
+def stage_module():
+    spec = importlib.util.spec_from_file_location('agent_stage', Path(__file__).resolve().with_name('agent-stage.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stage_present():
+    return stage_module().stage_tab_open()
+
+
+def stage_destination(url):
+    """Return a shell URL for Stage/preview links, or None for ordinary URLs."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ('http', 'https'):
+        return None
+    stage = stage_module()
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    shell_origin = port == stage.PORT
+    if parsed.hostname in stage.LOOPBACK:
+        matches = parsed.scheme == 'http' and port in [stage.PORT, *stage.LIVE_PORTS]
+    else:
+        # Tailscale Serve uses the tailnet's ts.net name. Ordinary web URLs
+        # don't depend on Tailscale being available. Treat discovery failure
+        # for a possible Stage address as unknown, never as an ordinary link.
+        if not (parsed.hostname or '').endswith('.ts.net') and port not in [stage.PORT, *stage.LIVE_PORTS]:
+            return None
+        def same_origin(remote):
+            if not remote:
+                return False
+            other = urllib.parse.urlsplit(remote)
+            return (parsed.scheme, parsed.hostname, port) == (other.scheme, other.hostname, other.port or 443)
+        shell_origin = same_origin(stage.tailnet_origin(strict=True))
+        matches = shell_origin or (port in stage.LIVE_PORTS and same_origin(stage.tailnet_origin(port, strict=True)))
+    if not matches:
+        return None
+    root = stage.local_origin() + '/'
+    if shell_origin and parsed.path in ('', '/'):
+        return root + ('?' + parsed.query if parsed.query else '') + ('#' + parsed.fragment if parsed.fragment else '')
+    parts = parsed.path.split('/')
+    if shell_origin and len(parts) > 2 and parts[1] == 's':
+        return root + '#show=' + urllib.parse.quote(urllib.parse.unquote(parts[2]), safe='')
+    return root
+
+
+def open_url(url):
+    destination = stage_destination(url)
+    if destination is None:
+        return create_page(url)
+    # Separate from registry.lock: agent-show holds that lock while it invokes
+    # agent-open. This lock covers direct helper callers as well as agent-show.
+    STATE.mkdir(parents=True, exist_ok=True)
+    with _OPEN_LOCK, (STATE / 'browser-tab.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        present = stage_present()
+        if present is None:
+            raise RuntimeError('Cannot verify Stage tabs; no tab was opened.')
+        if present:
+            print('Stage is already open; existing tabs and selection were left unchanged.')
+            return 0
+        return create_page(destination)
 
 
 def ws_connect(port, path):
@@ -92,12 +165,7 @@ def create_target(sock, msg_id, url, new_window):
     return ws_recv(sock)
 
 
-def main():
-    if len(sys.argv) != 2:
-        print("usage: agent-browser-newtab <url>", file=sys.stderr)
-        return 2
-    url = sys.argv[1]
-
+def create_page(url):
     version = json.load(
         urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=TIMEOUT)
     )
@@ -122,9 +190,16 @@ def main():
     return 0
 
 
+def main():
+    if len(sys.argv) != 2:
+        print("usage: agent-browser-newtab <url>", file=sys.stderr)
+        return 2
+    return open_url(sys.argv[1])
+
+
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # any failure -> agent-open falls back
+    except Exception as exc:
         print(f"agent-browser-newtab: {exc}", file=sys.stderr)
         sys.exit(1)

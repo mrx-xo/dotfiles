@@ -261,59 +261,210 @@ those steal focus and break the working layout. Verify your own work headless
 through the Chrome DevTools MCP. When and how to show work to Marcos is in
 `~/docs/agents/core.md`, "Showing work and opening URLs".
 
+### Headless verification and visible handoffs
+
+`macos/scripts/agent-devtools-mcp` connects browser tools to a shared **headless**
+Brave on loopback port 9334, using `~/.local/share/agent-headless-browser`.
+`agent-headless-browser` starts it on demand under a launch lock and verifies
+that the listener belongs to that profile and is running with `--headless`.
+It never opens or falls back to a visible window. Browser connection overrides
+are refused by the MCP wrapper. `AGENT_HEADLESS_BROWSER_PORT` can select a
+different port, but it must differ from the visible browser port.
+
+Visible handoffs still use `agent-show` / `agent-open`, the agent Brave profile
+on port 9333. The low-level `agent-browser-newtab` helper recognizes Stage
+shell, copied-page and live-preview URLs. If Stage is open it returns without
+creating or navigating a tab; if inspection is uncertain it refuses to open.
+If Stage is absent it opens one Stage shell, converting a copied-page URL to
+its show link. A separate file lock serializes direct helper callers too.
+Ordinary non-Stage URLs retain their existing `agent-open` behavior.
+
+After changing the MCP wrapper, **existing MCP processes must reconnect**;
+editing the file does not migrate a live browser connection. In installed
+Codex ACP, `/mcp reconnect` reloads failed or changed connections, but keeps
+healthy unchanged ones. Installed Claude ACP has no browser-only reconnect
+command; a resumed agent session loads the new wrapper. Never restart Emacs
+to apply this change. Until reconnected, older tool processes can still reach
+the visible browser. Disconnecting those tools interrupts their browser work,
+so coordinate that cutover with Marcos rather than killing agent sessions.
+
+For headless startup failures, inspect
+`~/.local/state/agent-headless-browser/browser.log` and run
+`python3 ~/.dotfiles/macos/scripts/agent-headless-browser`. An ownership error
+means inspect the process listening on the configured port; do not bypass the
+check or point verification back to port 9333. If the headless browser exits,
+the next tool call starts it again. To roll back, restore the MCP wrapper and
+tab helper together and reconnect affected MCP clients; the old wrapper
+restores visible verification, so it also restores the original tab risk.
+Neither rollout nor rollback requires closing existing visible tabs.
+
+Regression checks: `tests/agent-headless-browser.test.py`,
+`tests/agent-browser-newtab.test.py`, `tests/agent-stage.test.py`, and
+`tests/agent-workspace.test.py` under `macos/scripts/`; run each with Python.
+Run the MCP routing tests with
+`node --test macos/scripts/tests/agent-devtools-mcp.test.cjs`.
+
 ## Showing work: the stage
 
-`agent-show <file|folder|url> [--title T] [--entry FILE] [--no-open]` puts
-something on the stage: one fixed page that always shows the newest thing an
-agent showed and lists the earlier ones.
+`agent-show <file|folder|url> [--title T] [--entry FILE] [--key KEY]
+[--manifest FILE] [--agent-label LABEL] [--no-open]` registers work in the Stage's persistent library.
+The top-right **Shows** picker searches every saved copy, live app and outside
+link by title, project, animal or color. Named views appear below their show;
+older snapshots are under **Earlier versions**. The selected view stays put
+when new work arrives. The **Jump to the newest show** arrow-to-bar icon button
+explicitly opens the latest submission; its tooltip names the show and count.
+Reload and browser Back/Forward preserve the selection through the URL.
 
-- Code: `macos/scripts/agent-stage.py` (server and CLI), `macos/scripts/agent-show`
-  (wrapper), tests in `macos/scripts/tests/agent-stage.test.py`.
-- Address: `http://127.0.0.1:8795/` on the machine, and
-  `https://<machine>.<tailnet>.ts.net:8795/` from the phone. The server listens
-  on loopback only; `tailscale serve` publishes it to the tailnet only.
-- Service: launchd job `com.marx.agent-stage`, installed by `macos/bootstrap.sh`.
-  Logs in `~/Library/Logs/agent-stage/`.
-- Storage: `~/.local/state/agent-stage/shows/<id>/`. A file or folder is
-  copied (an `.html` file brings its folder; dot-files, `node_modules` and the
-  like are left out; 300 MB limit). The newest 50 shows are kept.
-- Live shows: a local URL (`http://localhost:...`, a dev server) is not copied.
-  It takes a port from the live pool, 8830 to 8839, and the stage forwards that
-  port to the server, with the Host and Origin the server expects, so the app
-  runs inside the stage frame, sign-in and hot reload included. Ten can be
-  live at once; the `Live shows` menu in the bar moves between them and marks
-  a stopped server. When the pool is full, a show whose server has stopped
-  gives up its port first, then the oldest; going back to a show that lost its
-  port takes one again. The server has to stay up: a stopped one shows as a
-  notice that reloads itself. `AGENT_STAGE_LIVE_PORTS=first-last` moves the
-  pool. An outside URL (`https://...`) stays a link that opens in its own tab.
-  The view switchers below reach copied shows only.
-- A copied page must use relative paths. One that loads `/assets/...` from the
-  site root will not find them on the stage; show its dev-server URL instead.
+Each show and named view row also displays **Agent: <conversation label>**.
+`agent-show` captures the publishing agent's major-pane label through a
+read-only Emacs lookup using process ancestry, so agents sharing a working
+directory are distinguished. The label is saved per publication, inherited
+by its named view rows, and searchable. It remains the label at publication;
+renaming a conversation later does not rewrite older submissions. Outside
+agent-shell, pass `--agent-label "Conversation title"` or set
+`AGENT_STAGE_AGENT_LABEL`; the explicit flag takes precedence. An unavailable
+Emacs times out after two seconds and does not block publishing. Older entries
+without verified attribution display **Agent: Not recorded**; never infer an
+author from the project directory alone.
 
-A show can hand its view switchers (device, screen, variant) to the stage
-bar. Put `data-stage-controls` on the element that holds them. Each labelled
-group of toggle buttons inside it (`role="group"` or a `fieldset`, buttons
-carrying `aria-pressed`), and each labelled `<select>`, becomes a compact menu
-in the bar, and that element is hidden while the page is on the stage. Opened
-on its own, the page keeps its controls. Only copied shows can do this; a
-live link is another origin.
+Each show with named views has a chevron to expand or collapse its children.
+The picker header's **Expand all** and **Collapse all** icon buttons control
+both view lists and **Earlier versions**. These actions only change the picker;
+they do not navigate, delete, or modify work. Browsing choices survive polling
+and reloads in the browser's `stage-library-expansion` local-storage entry.
+Search temporarily reveals matches and supports its own expand/collapse state;
+clearing the query restores the saved browsing choices.
 
-A show with several parts to compare (drafts, directions, screens) marks each
-one `data-stage-section="Name"`. The bar gets a menu that displays one part at
-a time; a phone starts on the first part, a wide screen on all of them.
-`data-stage-sections="Label"` on their parent names the menu. Hiding a part is
-`display: none`, so a page that sizes things to their container should
-re-measure on `resize`; the stage sends that event after each switch.
+Adding work must not create another tab or window when Stage is already open.
+Use `agent-show` alone; do not follow it with `agent-open` or a browser tool
+to open the printed Stage link. The link is for the handoff message.
+The launcher recognizes the Stage shell in any tab of the agent browser,
+using loopback aliases or its configured Tailscale Serve address, and leaves
+the browser and selected view unchanged. Concurrent submissions serialize
+the check and opening so only one caller opens a missing Stage.
+If browser inspection fails or returns malformed data, work is still saved
+and the launcher reports that it left the browser unchanged. This also
+applies when the agent browser is stopped: visit Stage manually when ready;
+do not retry through another URL opener. `--no-open` skips inspection entirely.
 
-Removing shows: in the stage, the history menu has a bin on every row (two
-presses: the first arms it, the second removes), and a `N stopped` button
-that removes every live show whose server has stopped; the `Live shows` menu
-has the same as `Remove N stopped`. A live show whose server has been stopped
-for 30 minutes is removed by the stage itself
-(`AGENT_STAGE_STOPPED_MINUTES`). From a shell, `agent-stage.py clear` removes
-the stopped ones, `clear <id>` one show (ids from `list`), `clear --all`
-everything. Removal is for good; a copied show's files go with it.
+- Code: `macos/scripts/agent-stage.py`, `agent_stage_registry.py`,
+  `agent-stage.html`; CLI wrapper `agent-show`; tests `tests/agent-stage.test.py`.
+- Server: launchd `com.marx.agent-stage`, loopback port 8795; live proxy pool
+  8830–8839. Logs: `~/Library/Logs/agent-stage/`.
+- Storage: `~/.local/state/agent-stage/shows/<id>/`, each copied snapshot in
+  `files/` with `meta.json`. `identities.json` keeps assigned names, including
+  retired names. `registry.lock` serializes writers across agent processes.
+- Each show and named view has a permanent color-and-animal code, e.g.
+  **Amber Cobra**, plus a matching swatch. Do not invent or reassign codes.
+  New identities draw from 32 colors and 255 animals (8,160 combinations).
+  Vocabulary additions preserve all assigned names and swatches, including
+  retired names; revisions keep their existing identifier.
+  `agent-show` and `agent-stage.py list` print them. **Every agent must announce
+  the printed identifier and exact Stage show/view link after every submission**
+  in its next user-facing message, and repeat them in the final handoff.
+  Updates, revisions, `--no-open`, an already-open Stage, and an identifier
+  mentioned earlier are not exceptions. Name and link each submission when
+  publishing several; use the view's own code and link when pointing to a
+  named view. A title, timestamp, local path, or bare Stage root URL does not
+  replace the identifier and exact link. The global handoff rule lives in
+  `~/docs/agents/core.md`, "Showing work and opening URLs".
+- Repeating a source and entry creates a revision of the same show. Use a stable
+  `--key` to preserve identity across source moves or to distinguish different
+  studies sharing one source; keys are scoped by project. Keep named-view ids
+  stable. A changed title is not a new identity.
+- A file/folder is copied, skipping hidden files and dependency trees, with a
+  300 MB limit. Copied pages need relative assets. A shown HTML file brings its
+  folder. A live local URL gets a proxy port and runs inside the frame; an
+  outside URL stays a link. Live view paths resolve relative to the target URL.
+- Offline apps remain listed. Neither an age/count limit nor a stopped server
+  deletes work. Explicit removal takes two presses on the row's bin. The main
+  show row removes the whole show and all saved versions; bins inside **Earlier
+  versions** remove only that individual revision. Confirmation names the scope,
+  removal shows progress, and errors stay visible. Repeat presses while removing
+  send only one request. Group deletion holds the registry writer lock; deleting
+  Stage snapshots never deletes the original source folder. `agent-stage.py clear` explicitly removes stopped apps;
+  `clear <id>` removes selected snapshots; `clear --all` removes everything.
+  Snapshot storage grows until explicitly cleaned up.
+
+### Mobile previews and agent notes
+
+On phones, Stage uses one compact bar with the current identifier and icons
+for **All shows**, **Agent notes**, and **Preview settings**. Direction and
+screen controls live in Preview settings. For adapted previews, the device
+selector stays on desktop because the phone supplies its own viewport.
+Unsupported wrappers retain their device selector on mobile. Mobile form text stays at least
+16px to avoid Safari focus zoom. Desktop keeps its inline selectors.
+
+For presentation pages that wrap a prototype, mark the explanation with
+`data-stage-notes` and the prototype iframe with `data-stage-preview`:
+
+```html
+<aside data-stage-notes><h1>What changed</h1><p>The agent's explanation.</p></aside>
+<iframe data-stage-preview title="Interactive prototype" src="app.html"></iframe>
+```
+
+Put notes outside the prototype iframe. Stage presents their text in Agent
+notes and hides them from the preview; it does not copy executable HTML into
+its own UI. On phones the selected preview fills the remaining viewport and
+its wrapper does not scroll. The iframe stays loaded when notes or settings
+open, preserving interactive state and existing control handlers. On desktop,
+framed comparisons keep their authored sizes. Escape or the panel's close
+button returns to the preview; focus returns to the opener.
+
+Existing snapshots also work when every `data-stage-section` contains one
+direct iframe and only heading/paragraph siblings. Stage recognizes the
+wrapper's direct header/footer and each section's prose as notes. Other page
+structures keep their original layout unless explicitly marked; arbitrary app
+headers are not stripped. Cross-origin live apps retain their existing direct
+frame behavior. Adapting a snapshot does not rewrite its saved files or IDs.
+
+Browser regressions: `node --test macos/scripts/tests/agent-stage-preview.test.cjs`
+and `node --test macos/scripts/tests/agent-stage-library.test.cjs`. The preview
+fixture covers mobile scrolling, notes, control forwarding, focus, resize,
+explicit markers and direct-app fallback. Before publishing HTML, back up Stage
+state under its registry lock and restart only `com.marx.agent-stage`. HTML is
+loaded at server startup; existing pages adopt it through the idle build check.
+Reverting just this presentation trial requires restoring the previous HTML
+and restarting Stage; the trial makes no registry schema or snapshot changes.
+
+### Register multiple views
+
+Prefer a `stage.json` beside the entry page (or pass `--manifest` for a live
+app). It is validated before the show is published:
+
+```json
+{
+  "key": "movie-study",
+  "title": "Movie recommendations",
+  "views": [
+    {"id": "connections", "title": "Connections", "section": "Connections"},
+    {"id": "taste", "title": "Taste setup", "path": "app.html?screen=taste"}
+  ]
+}
+```
+
+Each view needs a unique stable `id`, readable `title`, and exactly one of:
+- `path`: a relative file/route, optionally with query and fragment. A copied
+  file must exist inside the shown folder. Absolute/external/traversal paths
+  are refused; live paths remain on the application's origin.
+- `section`: the exact name on a copied entry's `data-stage-section` element.
+
+Existing copied pages with `data-stage-section` are discovered automatically
+and receive codes without a manifest. Each distinct section becomes a view.
+Dynamic sections and live app routes need a manifest to be globally listed.
+
+`data-stage-controls` still lifts labeled selects or groups of toggle buttons
+into the Stage bar. `data-stage-sections="Label"` names the section selector.
+These controls apply to the current show; **Shows** always reaches all work.
+Only copied pages support lifted DOM controls. For several directions or
+screens, mark each with `data-stage-section="Name"`; a phone initially shows
+one, while a wide screen can show all. A resize event follows section changes.
+
+Existing snapshots are migrated in place when the library is read, without
+moving or replacing their files. Back up the state directory before a service
+upgrade. A rollback uses the previous script, HTML and registry module and the
+matching state backup; do not resume an old auto-pruning server against work
+that is expected to remain retained.
 
 The stage and its live ports answer only under their own names
 (`127.0.0.1`, `localhost`, and the tailnet name `tailscale serve` gives that
@@ -323,14 +474,9 @@ without that check any web page open in a browser on this machine could
 reach the dev server through them. A new name for the stage has to be added
 to `known_host` in `agent-stage.py`.
 
-Several agents can show at once. Each show is its own entry, labelled with
-the project it came from (the repository of the directory `agent-show` ran
-in). The page moves to a newer show only when it has been idle for a minute;
-while it is in use the newer show waits behind the `»` button in the bar.
-Choosing an older show holds it only until a newer one arrives and the page
-is idle. If an agent says something is on the stage and it is not on screen,
-look for the `»` button; if the bar has none, the page is not reaching the
-server (Tailscale off, or the machine asleep).
+Several agents can show at once. The picker groups their work by project.
+New arrivals never replace a chosen view. Use **Jump to the newest show** or **Shows** to
+switch. Each machine still has its own Stage, not a shared cross-machine index.
 
 An open stage page reloads itself when the server has a newer build of the
 page (the `X-Stage-Version` header on every answer), once it is idle. A

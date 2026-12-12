@@ -5,6 +5,9 @@ covers where the agent browser's windows go, not what is served.
 Nothing here opens a browser or touches the real stage.
 """
 import importlib.util
+import argparse
+import contextlib
+import io
 import json
 from pathlib import Path
 import socket
@@ -94,6 +97,39 @@ class StageTest(unittest.TestCase):
             self.get(url)
         self.assertEqual(caught.exception.code, 404, url)
 
+    # Closest: copied-show serving below. Attribution is captured once for each
+    # publication, so a later agent must not overwrite earlier revision authors.
+    def test_publisher_is_saved_per_revision_and_reaches_library_api(self):
+        (self.work / "index.html").write_text('<section data-stage-section="One"></section><section data-stage-section="Two"></section>')
+        first = self.m.create_show(str(self.work), publisher="Film recommendations")
+        second = self.m.create_show(str(self.work), publisher="Mobile follow-up")
+        legacy = self.m.create_show("https://example.com")
+        listed = {m["id"]: m for m in json.loads(self.get(self.serve() + "/api/shows")[1])}
+        self.assertEqual(listed[first["id"]]["publisher"], {"label": "Film recommendations"})
+        self.assertEqual(listed[second["id"]]["publisher"], {"label": "Mobile follow-up"})
+        self.assertEqual(len(listed[first["id"]]["views"]), 2)
+        self.assertNotIn("publisher", listed[legacy["id"]])
+        self.assertEqual(first["identity"], second["identity"])
+
+    # No existing case resolves the agent-shell caller. The external Emacs
+    # boundary is stubbed here; a live read-only lookup verifies PID routing.
+    def test_publisher_lookup_is_bounded_and_explicit_label_takes_precedence(self):
+        with patch.dict(self.m.os.environ, {}, clear=True), patch.object(self.m.subprocess, "run") as run:
+            run.return_value = __import__('subprocess').CompletedProcess([], 0, json.dumps(json.dumps("STAGE UPGRADE")), "")
+            self.assertEqual(self.m.publisher_label(), "STAGE UPGRADE")
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 3)
+            run.reset_mock()
+            self.assertEqual(self.m.publisher_label("  Named agent  "), "Named agent")
+            run.assert_not_called()
+            run.side_effect = self.m.subprocess.TimeoutExpired("emacsclient", 2)
+            self.assertIsNone(self.m.publisher_label())
+            run.side_effect = None
+            run.return_value.stdout = "nil"
+            self.assertIsNone(self.m.publisher_label())
+        with patch.dict(self.m.os.environ, {"AGENT_STAGE_AGENT_LABEL": "Terminal agent"}):
+            self.assertEqual(self.m.publisher_label(), "Terminal agent")
+            self.assertEqual(self.m.publisher_label("Explicit agent"), "Explicit agent")
+
     def test_folder_is_copied_and_served_without_hidden_files(self):
         site = self.work / "study"
         (site / "posters").mkdir(parents=True)
@@ -149,14 +185,62 @@ class StageTest(unittest.TestCase):
         self.assertNotIn("live", json.loads(self.get(f"{origin}/api/shows")[1])[0])
         self.assertEqual(self.m.show_path(shows[1]), f"/s/{first['id']}/index.html")
 
-    def test_old_shows_are_pruned(self):
+    def test_old_shows_remain_in_the_library(self):
         (self.work / "index.html").write_text("x")
         self.m.KEEP = 2
         ids = []
         for n in range(4):
             with patch.object(self.m.time, "strftime", side_effect=stamp(f"20261209-10000{n}")):
                 ids.append(self.m.create_show(str(self.work))["id"])
-        self.assertEqual([s["id"] for s in self.m.all_shows()], [ids[3], ids[2]])
+        self.assertEqual([s["id"] for s in self.m.all_shows()], list(reversed(ids)))
+
+    def test_manifest_views_and_revisions_keep_their_identity(self):
+        (self.work / "index.html").write_text('<section data-stage-section="First">one</section><section data-stage-section="Second">two</section>')
+        first = self.m.create_show(str(self.work), title="A study")
+        self.assertEqual([v['title'] for v in first['views']], ['First', 'Second'])
+        self.assertNotEqual(first['identity']['name'], first['views'][0]['identity']['name'])
+        (self.work / "stage.json").write_text(json.dumps({'views': [
+            {'id': first['views'][0]['id'], 'title': 'Renamed', 'section': 'First'},
+            {'id': 'detail', 'title': 'Details', 'path': 'index.html?mode=detail#here'}]}))
+        second = self.m.create_show(str(self.work), title="Updated study")
+        self.assertNotEqual(first['id'], second['id'])
+        self.assertEqual(first['group'], second['group'])
+        self.assertEqual(first['identity'], second['identity'])
+        # Keep the discovered id when adopting a manifest; labels may change.
+        self.assertEqual(first['views'][0]['identity'], second['views'][0]['identity'])
+        again = next(s for s in self.m.all_shows() if s['id'] == second['id'])
+        self.assertEqual(second['views'], again['views'])
+        self.assertTrue((self.m.SHOWS / first['id'] / 'files/index.html').exists())
+
+    def test_manifest_validation_precedes_publication(self):
+        (self.work / 'index.html').write_text('safe')
+        for path in ['../outside.html', 'https://example.com/', '//example.com/', '%2e%2e/outside', 'missing.html']:
+            with self.subTest(path=path):
+                (self.work / 'stage.json').write_text(json.dumps({'views':[{'id':'bad','title':'Bad','path':path}]}))
+                with self.assertRaises(SystemExit):
+                    self.m.create_show(str(self.work))
+                self.assertEqual(self.m.all_shows(), [])
+
+    def test_parallel_registration_and_legacy_migration_are_stable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        (self.work / 'index.html').write_text('safe')
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            entries = list(pool.map(lambda n: self.m.create_show(str(self.work), key='study-'+str(n)), range(12)))
+        self.assertEqual(len({m['id'] for m in entries}), 12)
+        self.assertEqual(len({m['identity']['name'] for m in entries}), 12)
+        import subprocess, sys, os
+        command = 'import runpy,sys; m=runpy.run_path(sys.argv[1]); m["create_show"](sys.argv[2], key=sys.argv[3])'
+        env = dict(os.environ, AGENT_STAGE_DIR=str(self.m.STATE))
+        processes = [subprocess.Popen([sys.executable, '-c', command, str(SCRIPT), str(self.work), 'process-'+str(n)], env=env) for n in range(6)]
+        for process in processes:
+            self.assertEqual(process.wait(timeout=10), 0)
+        self.assertEqual(len({m['identity']['name'] for m in self.m.all_shows()}), 18)
+        legacy = entries[0].copy()
+        legacy.pop('identity'); legacy.pop('views'); legacy.pop('group')
+        self.m.write_meta(legacy)
+        loaded = self.m.all_shows()
+        self.assertEqual(len(loaded), 18)
+        self.assertEqual([m['identity'] for m in loaded], [m['identity'] for m in self.m.all_shows()])
 
     def test_oversized_and_missing_targets_are_refused(self):
         (self.work / "big.bin").write_bytes(b"x" * 2048)
@@ -165,6 +249,10 @@ class StageTest(unittest.TestCase):
             self.m.create_show(str(self.work / "big.bin"))
         with self.assertRaises(SystemExit):
             self.m.create_show(str(self.work / "nope.html"))
+        outside = self.root / 'outside.html'
+        outside.write_text('outside')
+        with self.assertRaises(SystemExit):
+            self.m.create_show(str(self.work), entry='../outside.html')
         self.assertEqual(self.m.all_shows(), [])
 
     def test_stage_tab_detection_ignores_a_show_opened_on_its_own(self):
@@ -185,12 +273,81 @@ class StageTest(unittest.TestCase):
 
         for tabs, expected in (
             ([{"type": "page", "url": stage}], True),
+            ([{"type": "page", "url": stage + "#show=abc&view=one"}], True),
+            ([{"type": "page", "url": f"http://localhost:{self.m.PORT}/#show=abc"}], True),
+            ([{"type": "page", "url": f"http://[::1]:{self.m.PORT}"}], True),
+            ([{"type": "page", "url": "https://stage.example:8795/#show=abc"}], True),
+            ([{"type": "page", "url": stage + "?source=/s/abc"}], True),
             ([{"type": "page", "url": stage + "s/abc/index.html"}], False),
+            ([{"type": "page", "url": stage + "api/shows"}], False),
+            ([{"type": "page", "url": "http://localhost:9999/"}], False),
+            ([{"type": "page", "url": "https://stage.example:8796/"}], False),
+            ([{"type": "iframe", "url": stage}], False),
             ([{"type": "page", "url": "https://example.com/"}], False),
         ):
-            with patch.object(self.m.urllib.request, "urlopen", return_value=Tabs(tabs)):
+            with self.subTest(tabs=tabs), patch.object(self.m, "tailnet_origin", return_value="https://stage.example:8795"), patch.object(self.m.urllib.request, "urlopen", return_value=Tabs(tabs)):
                 self.assertEqual(self.m.stage_tab_open(), expected, tabs)
 
+    # Closest: tab detection above. Exercise publication as well: a failed
+    # inspection must still save the work without any browser mutation.
+    def test_show_only_opens_when_stage_is_confirmed_absent(self):
+        (self.work / 'index.html').write_text('new work')
+        for payload, no_open, expected_opens in (
+            (b'[]', False, 1),
+            (json.dumps([{'type': 'page', 'url': self.m.local_origin() + '/#show=chosen'}, {'type': 'page', 'id': 'blank', 'url': 'about:blank'}]).encode(), False, 0),
+            (OSError('browser unavailable'), False, 0),
+            (b'not json', False, 0),
+            (b'{}', False, 0),
+            (b'[null]', False, 0),
+            (b'[{"type":"page"}]', False, 0),
+            (b'[]', True, 0),
+        ):
+            with self.subTest(payload=payload, no_open=no_open):
+                opened = []
+                def browser_read(url, timeout=None):
+                    self.assertTrue(url.endswith('/json/list'), url)
+                    if isinstance(payload, Exception):
+                        raise payload
+                    return io.BytesIO(payload)
+                def launch(command, **kwargs):
+                    if command[0] == 'emacsclient':
+                        return self.m.subprocess.CompletedProcess(command, 0, json.dumps(json.dumps('Test agent')))
+                    opened.append(command)
+                    return self.m.subprocess.CompletedProcess(command, 0)
+                args = argparse.Namespace(target=str(self.work), title=None, entry=None,
+                                          key=None, manifest=None, no_open=no_open)
+                before = len(self.m.all_shows())
+                with patch.object(self.m, 'server_up', return_value=True), patch.object(self.m, 'tailnet_origin', return_value=None), patch.object(self.m.urllib.request, 'urlopen', side_effect=browser_read), patch.object(self.m.subprocess, 'run', side_effect=launch), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.m.cmd_show(args), 0)
+                self.assertEqual(len(self.m.all_shows()), before + 1)
+                self.assertEqual(self.m.all_shows()[0]['publisher']['label'], 'Test agent')
+                self.assertEqual(opened, [[str(self.m.HERE / 'agent-open'), self.m.local_origin() + '/']] * expected_opens)
+
+
+    # Closest: sequential cmd_show coverage above. Concurrent callers expose
+    # the separate check-then-open race, even when every inspection succeeds.
+    def test_simultaneous_submissions_open_only_one_stage(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        (self.work / 'index.html').write_text('new work')
+        tabs, opened = [], []
+        def browser_read(url, timeout=None):
+            self.assertTrue(url.endswith('/json/list'), url)
+            return io.BytesIO(json.dumps(tabs).encode())
+        def launch(command, **kwargs):
+            if command[0] == 'emacsclient':
+                return self.m.subprocess.CompletedProcess(command, 0, json.dumps(json.dumps('Test agent')))
+            opened.append(command)
+            time.sleep(0.1)  # browser target isn't visible until creation finishes
+            tabs.append({'type': 'page', 'url': self.m.local_origin() + '/'})
+            return self.m.subprocess.CompletedProcess(command, 0)
+        args = argparse.Namespace(target=str(self.work), title=None, entry=None,
+                                  key=None, manifest=None, no_open=False)
+        with patch.object(self.m, 'server_up', return_value=True), patch.object(self.m, 'tailnet_origin', return_value=None), patch.object(self.m.urllib.request, 'urlopen', side_effect=browser_read), patch.object(self.m.subprocess, 'run', side_effect=launch), contextlib.redirect_stdout(io.StringIO()):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertEqual(list(pool.map(self.m.cmd_show, [args] * 6)), [0] * 6)
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(len(self.m.all_shows()), 6)
 
     # Closest existing case: test_stage_tab_detection_ignores_a_show_opened_on_its_own.
     # That one only reads the tab list; this one closes tabs, and its distinct
@@ -406,11 +563,37 @@ class StageTest(unittest.TestCase):
         self.assertEqual(self.m.main(["clear", "--all"]), 0)
         self.assertEqual(self.titles(), [])
 
+    # Closest case above removes individual revisions; this catches an older
+    # revision resurfacing after the whole show was explicitly removed.
+    def test_remove_whole_show_includes_all_revisions_and_preserves_other_groups(self):
+        (self.work / "index.html").write_text("preview")
+        versions = []
+        for n in range(3):
+            with patch.object(self.m.time, "strftime", side_effect=stamp(f"20261209-11000{n}")):
+                versions.append(self.m.create_show(str(self.work), title="Study"))
+        with patch.object(self.m.time, "strftime", side_effect=stamp("20261209-110010")):
+            other = self.m.create_show("https://example.com", title="Other")
+        origin = self.serve()
+        group = self.m.all_shows()[-1]["group"]
+        self.assertEqual(self.delete(f"{origin}/api/groups/{group}", Origin="https://evil.example")[0], 403)
+        self.assertEqual(len(self.m.all_shows()), 4)
+        # A request arriving from an older browser may still remove one version.
+        self.assertEqual(self.delete(f"{origin}/api/shows/{versions[1]['id']}")[0], 200)
+        status, body = self.delete(f"{origin}/api/groups/{group}")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body["removed"]), {versions[0]["id"], versions[2]["id"]})
+        self.assertEqual([m["id"] for m in self.m.all_shows()], [other["id"]])
+        self.assertEqual(self.delete(f"{origin}/api/groups/{group}")[0], 404)
+        self.assertEqual(self.delete(f"{origin}/api/groups/%2e%2e")[0], 404)
+        with patch.object(self.m.shutil, "rmtree", side_effect=PermissionError("denied")):
+            self.assertEqual(self.delete(f"{origin}/api/groups/{other['group']}")[0], 500)
+        self.assertEqual([m["id"] for m in self.m.all_shows()], [other["id"]])
+
     # Closest existing case: test_a_full_pool_takes_a_port_from_a_stopped_show_then_the_oldest,
     # where a stopped show loses its port.  Here it loses its place on the
     # stage, on a timer, and the distinct failure is removing a server that
     # was only restarting.
-    def test_a_stopped_live_show_is_removed_after_the_wait(self):
+    def test_a_stopped_live_show_remains_after_the_wait(self):
         made = self.three_shows()
         self.m.STOPPED_MINUTES = 30
         self.assertEqual(self.m.sweep(now=1000), [])
@@ -421,8 +604,8 @@ class StageTest(unittest.TestCase):
             self.assertEqual(self.m.sweep(now=1000 + 29 * 60), [])
         self.assertEqual(self.m.sweep(now=5000), [])
         self.assertEqual(self.m.sweep(now=5000 + 29 * 60), [])
-        self.assertEqual(self.m.sweep(now=5000 + 30 * 60), [made["stopped"]])
-        self.assertEqual(self.titles(), ["files", "running"])
+        self.assertEqual(self.m.sweep(now=5000 + 30 * 60), [])
+        self.assertEqual(self.titles(), ["files", "running", "stopped"])
 
     # Closest existing case: test_a_local_url_is_served_through_its_own_port,
     # which proves the proxy hands the dev server the Host and Origin it
