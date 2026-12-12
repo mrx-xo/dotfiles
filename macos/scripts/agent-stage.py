@@ -19,6 +19,7 @@ device is a matter of `tailscale serve`, never of binding wider.
 
 import argparse
 import html
+import hashlib
 import json
 import mimetypes
 import os
@@ -652,6 +653,16 @@ const latest = document.getElementById('latest'), live = document.getElementById
 // while the page is idle: a show that arrives while you are using this one
 // waits behind the `latest` button instead of replacing it under your hands.
 let shows = [], current = null, following = true;
+// Choosing an older show pins it, but only against the shows that existed
+// then: `pinnedAgainst` is the newest id at that moment.  A show that
+// arrives later takes the screen once the page is idle, like any other.
+// Without this a pin lasted for the life of the page, and a stage left on
+// an old show stayed there for days while agents kept showing new work.
+let pinnedAgainst = null;
+// This page's build.  The server names its own on every answer; when they
+// differ the page is stale (a phone keeps a home-screen app alive for days)
+// and reloads itself once it is idle.
+const VERSION = '__STAGE_VERSION__';
 let lastActivity = 0, idleMs = 60000;
 let loaded = false;  // the server has answered at least once
 
@@ -935,7 +946,11 @@ function render() {
   }));
   lift();
 }
-function go(id) { current = id; following = shows.length > 0 && shows[0].id === id; render(); }
+function go(id) {
+  current = id; following = shows.length > 0 && shows[0].id === id;
+  pinnedAgainst = shows.length ? shows[0].id : null;
+  render();
+}
 function toggle(open) {
   list.hidden = !open; history_.setAttribute('aria-pressed', open);
 }
@@ -945,15 +960,23 @@ history_.onclick = () => toggle(list.hidden);
 latest.onclick = () => { if (shows.length) go(shows[0].id); };
 async function poll(force) {
   try {
-    const next = await (await fetch('/api/shows', {cache: 'no-store'})).json();
+    const answer = await fetch('/api/shows', {cache: 'no-store'});
+    const build = answer.headers.get('X-Stage-Version');
+    if (build && build !== VERSION && !busy() && sessionStorage.getItem('stage-reloaded') !== build) {
+      sessionStorage.setItem('stage-reloaded', build);  // once per build: never a reload loop
+      location.reload(); return;
+    }
+    const next = await answer.json();
     const mark = list => JSON.stringify(list.map(s => [s.id, s.port, s.up, s.stopped]));
     const changed = force === true || mark(next) !== mark(shows);
     shows = next; loaded = true;
     watch(window); lift();
     const newest = shows.length ? shows[0].id : null;
     const gone = !shows.some(s => s.id === current);
-    const jump = gone || (following && current !== newest && !busy());
-    if (jump) current = newest;
+    // Ids begin with their timestamp, so a later show compares greater.
+    const arrived = !following && newest !== null && pinnedAgainst !== null && newest > pinnedAgainst;
+    const jump = gone || ((following || arrived) && current !== newest && !busy());
+    if (jump) { current = newest; following = true; }
     if (jump || changed) render();
   } catch (e) {}
 }
@@ -963,6 +986,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) poll
 </body>
 </html>
 """
+
+
+# Names this build of the page, so an open page can tell it has been replaced.
+PAGE_VERSION = hashlib.sha1(STAGE_PAGE.encode()).hexdigest()[:12]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -976,6 +1003,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Stage-Version", PAGE_VERSION)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -1013,7 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
         if path == "/":
-            return self.send_body(STAGE_PAGE.encode(), "text/html; charset=utf-8")
+            return self.send_body(STAGE_PAGE.replace("__STAGE_VERSION__", PAGE_VERSION).encode(),
+                                  "text/html; charset=utf-8")
         if path == "/manifest.webmanifest":
             return self.send_body(json.dumps(MANIFEST).encode(), "application/manifest+json")
         icon = re.fullmatch(r"/icon-(\d+)\.png", path)

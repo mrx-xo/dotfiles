@@ -464,5 +464,21 @@ class StageTest(unittest.TestCase):
             self.assertEqual(refused.exception.code, 403)
 
 
+    # Closest existing case: test_stage_installs_as_a_full_screen_app, which
+    # asserts what the page carries for a phone.  This is how an open page
+    # learns it is out of date; its failure is a phone running old code for
+    # days, or reloading forever because the two versions never agree.
+    def test_the_page_and_the_server_name_the_same_build(self):
+        origin = self.serve()
+        with urllib.request.urlopen(f"{origin}/", timeout=3) as response:
+            page, served = response.read().decode(), response.headers["X-Stage-Version"]
+        with urllib.request.urlopen(f"{origin}/api/shows", timeout=3) as response:
+            polled = response.headers["X-Stage-Version"]
+        self.assertRegex(served, r"^[0-9a-f]{12}$")
+        self.assertEqual(served, polled)
+        self.assertIn(f"const VERSION = '{served}';", page)
+        self.assertNotIn("__STAGE_VERSION__", page)
+
+
 if __name__ == "__main__":
     unittest.main()

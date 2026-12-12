@@ -327,6 +327,15 @@ Several agents can show at once. Each show is its own entry, labelled with
 the project it came from (the repository of the directory `agent-show` ran
 in). The page moves to a newer show only when it has been idle for a minute;
 while it is in use the newer show waits behind the `»` button in the bar.
+Choosing an older show holds it only until a newer one arrives and the page
+is idle. If an agent says something is on the stage and it is not on screen,
+look for the `»` button; if the bar has none, the page is not reaching the
+server (Tailscale off, or the machine asleep).
+
+An open stage page reloads itself when the server has a newer build of the
+page (the `X-Stage-Version` header on every answer), once it is idle. A
+phone keeps a home-screen app alive for days, so without this it ran old
+code until someone closed it.
 
 Each machine has its own stage. An agent on another machine shows on that
 machine's stage.
