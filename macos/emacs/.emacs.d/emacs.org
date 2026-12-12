@@ -8498,6 +8498,10 @@ count; stderr is kept apart.  Nil on any failure; never signals."
   (with-eval-after-load 'diff-haven-author-agent
     (require 'review-author-agent))
 
+  ;; Personal cold-cache guard recovery; the reusable viewer has no such policy.
+  (with-eval-after-load 'diff-haven-thread-agent
+    (require 'mr-x-review-cold-cache))
+
   (with-eval-after-load 'diff-haven-session
     (add-hook 'diff-haven-session-fontify-hook
               (lambda () (when (fboundp 'rainbow-delimiters-mode) (rainbow-delimiters-mode 1)))))
