@@ -132,7 +132,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 99adf70 (fleet step 3: every machine-scoped route forwards to the owning machine through fleetRoute; projects, history and search merge across machines with fleet=1; Emacs replies travel through a temp file; the phone names the machine on every action, New chat follows the project's machine, History opens and resumes on the entry's machine)
 # + local 5f22baf (a Windows transcript path under the home folder is allowed whatever its drive-letter case: History lists on a Windows node)
 # + local 6d35c17 (Orrery title cycles Projects, Sessions, Machines; selection persists on reload)
-ACP_MOBILE_COMMIT="6d35c17929178d1b38dc3a667157f222146a5c5b"
+# + local 0d2156e (cached conversation previews, recent-first replay pages, preserved reading anchors and responsive live controls)
+ACP_MOBILE_COMMIT="0d2156e780f53f9c4bc541f42b3e26391d3fe753"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).
