@@ -40,6 +40,9 @@ Claude and Codex cards share terminal output, exit status and MCP result renderi
 Tap the header to expand or collapse; selecting output keeps the card open. The
 header supports Enter/Space, and expansion survives a same-conversation reconnect.
 Loading earlier history preserves the current card and its live update target.
+Expanded details show complete labeled inputs and outputs, with multiline values,
+syntax colors and source-copy controls. Large content scrolls without truncation;
+JSON escapes are decoded only when doing so preserves the data.
 Cached conversation previews remain read-only while syncing. Implementation and
 regression commands live in `~/src/acp-mobile/README.md`, "Tool details".
 

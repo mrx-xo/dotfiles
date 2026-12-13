@@ -134,7 +134,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 6d35c17 (Orrery title cycles Projects, Sessions, Machines; selection persists on reload)
 # + local 0d2156e (cached conversation previews, recent-first replay pages, preserved reading anchors and responsive live controls)
 # + local bbc7874 (Claude/Codex terminal output, reliable disclosure, MCP details and replay/live tool identity)
-ACP_MOBILE_COMMIT="bbc7874ad461b59fb911660456eff93412b9e990"
+# + local 56bd194 (complete readable tool inputs and outputs, safe multiline JSON, syntax colors and source copy)
+ACP_MOBILE_COMMIT="56bd1940442f9a7334a5b7596160ddec81552111"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).
