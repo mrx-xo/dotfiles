@@ -2369,6 +2369,7 @@ Does nothing unless the sync is kept in this daemon."
   ;; sync helper, which carries the change to the server; a removed heading's
   ;; ID is named to the helper so it may delete it there.
   (when (require 'arca-task nil t)
+    (require 'arca-task-document nil t)
     (setq arca-task-enabled-function #'mr-x/arca-caldav-on-sync-machine-p
           arca-task-removed-function #'mr-x/arca-sync-kick
           arca-task-silenced-functions '(mr-x/prompt-for-next-action)))
