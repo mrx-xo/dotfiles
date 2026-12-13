@@ -135,7 +135,9 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 0d2156e (cached conversation previews, recent-first replay pages, preserved reading anchors and responsive live controls)
 # + local bbc7874 (Claude/Codex terminal output, reliable disclosure, MCP details and replay/live tool identity)
 # + local 56bd194 (complete readable tool inputs and outputs, safe multiline JSON, syntax colors and source copy)
-ACP_MOBILE_COMMIT="56bd1940442f9a7334a5b7596160ddec81552111"
+# + local e630eff (bounded syntax highlighting for identifiable completed tool output)
+# + local f4b1cc7 (Emacs code palette, lexical token roles and darker code backgrounds)
+ACP_MOBILE_COMMIT="f4b1cc7038be2bdc4611f86f4196548e8083fc07"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).
