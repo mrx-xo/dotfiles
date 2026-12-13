@@ -133,7 +133,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 5f22baf (a Windows transcript path under the home folder is allowed whatever its drive-letter case: History lists on a Windows node)
 # + local 6d35c17 (Orrery title cycles Projects, Sessions, Machines; selection persists on reload)
 # + local 0d2156e (cached conversation previews, recent-first replay pages, preserved reading anchors and responsive live controls)
-ACP_MOBILE_COMMIT="0d2156e780f53f9c4bc541f42b3e26391d3fe753"
+# + local bbc7874 (Claude/Codex terminal output, reliable disclosure, MCP details and replay/live tool identity)
+ACP_MOBILE_COMMIT="bbc7874ad461b59fb911660456eff93412b9e990"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).

@@ -34,6 +34,15 @@ With the app open, pushes about other chats show as an in-app banner
 only if you leave within 20s without opening that chat. Trace any push
 problem with `grep -E "webpush|push-trace" ~/Library/Logs/acp-mobile/acp-mobile.err.log`.
 
+## Tool call details
+
+Claude and Codex cards share terminal output, exit status and MCP result rendering.
+Tap the header to expand or collapse; selecting output keeps the card open. The
+header supports Enter/Space, and expansion survives a same-conversation reconnect.
+Loading earlier history preserves the current card and its live update target.
+Cached conversation previews remain read-only while syncing. Implementation and
+regression commands live in `~/src/acp-mobile/README.md`, "Tool details".
+
 ## Occult reader integration
 
 Occult and the shared SYZYGY reader are implemented locally
