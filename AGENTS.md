@@ -327,6 +327,27 @@ Emacs times out after two seconds and does not block publishing. Older entries
 without verified attribution display **Agent: Not recorded**; never infer an
 author from the project directory alone.
 
+On desktop, Stage shows the **server address, worktree name and branch**
+directly beneath the selected view's title in the top header, replacing the
+project/date line when checkout or server information is available. Hover
+that line for the full path. Long lines truncate to preserve the controls.
+Stage also shows the **server address, worktree path and branch** in Shows
+and in the selected view's information panel. These fields are searchable. Named views share their
+show's server and checkout because their routes stay on that server.
+Live mappings come from the current listener's working directory, resolved
+through Git, and refresh with library polling. A reused port follows its new
+checkout. Stage's proxy port is not the source server port shown here.
+An unavailable or ambiguous mapping says **Worktree: Unknown**; stopped
+servers say **Worktree: Server stopped**. Stage never substitutes the publishing
+agent's directory. Containerized servers or processes launched outside their
+source checkout may therefore remain unknown. Saved copies capture **Saved
+from** and branch from the original file's checkout at publication; older
+copies without this metadata omit it. No editor-opening actions are provided.
+If a mapping is missing, check the source port's listener with `lsof` and its
+working directory; a missing Git checkout is expected to remain unknown.
+Revert the Python and HTML together and restart only Stage to roll back;
+added snapshot metadata is optional and can remain in place.
+
 Each show with named views has a chevron to expand or collapse its children.
 The picker header's **Expand all** and **Collapse all** icon buttons control
 both view lists and **Earlier versions**. These actions only change the picker;

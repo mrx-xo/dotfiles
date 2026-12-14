@@ -9,7 +9,7 @@ const {execFileSync} = require('node:child_process');
 const scripts = path.resolve(__dirname, '..');
 const identity = {name:'Amber Cobra', animal:'Cobra', color:'Amber', swatch:'#e6b75a'};
 const shows = [
-  {id:'new', publisher:{label:'Film recommendations'}, group:'one', title:'First study', created:'2026-12-12', project:'test', kind:'link', url:'https://example.com', identity,
+  {id:'new', publisher:{label:'Film recommendations'}, group:'one', title:'First study', created:'2026-12-12', project:'test', kind:'files', entry:'index.html', worktree:{path:'/worktrees/example/feature-topic',branch:'feature/topic'}, identity,
     views:[{id:'detail', title:'Unique detail', path:'detail', identity}]},
   {id:'old', publisher:{label:'Earlier agent'}, group:'one', title:'Earlier study', created:'2026-12-11', project:'test', kind:'link', url:'https://example.com', identity,
     views:[{id:'old-detail', title:'Old detail', path:'detail', identity}]},
@@ -25,6 +25,7 @@ test('library disclosures preserve navigation, browsing choices and search resul
     if (req.method !== 'GET') mutations++;
     res.setHeader('X-Stage-Version', '__STAGE_VERSION__');
     if(req.url === '/api/shows') {res.setHeader('Content-Type','application/json');res.end(JSON.stringify(shows));}
+    else if(req.url.startsWith('/s/')) {res.setHeader('Content-Type','text/html');res.end('<p>Saved preview</p>');}
     else {res.setHeader('Content-Type','text/html');res.end(fs.readFileSync(path.join(scripts,'agent-stage.html')));}
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -56,6 +57,21 @@ test('library disclosures preserve navigation, browsing choices and search resul
     await evaluate(`search.value='Film recommendations';search.dispatchEvent(new Event('input',{bubbles:true}))`);
     assert.equal(await evaluate(`!!document.querySelector('[data-focus-key="new:detail"]') && !document.querySelector('[data-focus-key="other:"]')`),true,'publisher search includes its named views');
     await evaluate(`search.value='';search.dispatchEvent(new Event('input',{bubbles:true}))`);
+    assert.match(await evaluate(`document.querySelector('[data-focus-key="new:detail"]').textContent`), /feature-topic/);
+    await evaluate(`(document.querySelector('#info-toggle') || document.querySelector('#notes-button')).click()`);
+    assert.match(await evaluate(`document.querySelector('#worktree-context').textContent`), /feature\/topic/);
+    assert.match(await evaluate(`document.querySelector('#worktree-context').textContent`), /Saved from/);
+    await evaluate(`(document.querySelector('#info-toggle') || document.querySelector('#notes-button')).click();document.querySelector('#history').click()`);
+    await evaluate(`search.value='feature/topic';search.dispatchEvent(new Event('input',{bubbles:true}))`);
+    assert.equal(await evaluate(`!!document.querySelector('[data-focus-key="new:detail"]') && !document.querySelector('[data-focus-key="other:"]')`),true,'worktree search includes named views');
+    await evaluate(`search.value='';search.dispatchEvent(new Event('input',{bubbles:true}))`);
+    await evaluate(`shows.find(s=>s.id==='new').live=true;shows.find(s=>s.id==='new').url='http://127.0.0.1:5199/app';shows.find(s=>s.id==='new').server_worktree={path:'/worktrees/example/current-server',branch:'current-branch'};updateIdentity();renderLibrary()`);
+    assert.match(await evaluate(`document.querySelector('#worktree-context').textContent`), /Server: 127\.0\.0\.1:5199/);
+    assert.match(await evaluate(`document.querySelector('#worktree-context').textContent`), /current-server/);
+    assert.doesNotMatch(await evaluate(`document.querySelector('#worktree-context').textContent`), /feature-topic/,'current server ownership overrides saved context');
+    await evaluate(`shows.find(s=>s.id==='new').server_worktree=null;updateIdentity()`);
+    assert.match(await evaluate(`document.querySelector('#worktree-context').textContent`), /Worktree: Unknown/);
+    await evaluate(`delete shows.find(s=>s.id==='new').live;updateIdentity();renderLibrary()`);
     const original=await evaluate('location.hash');
     await evaluate(`document.querySelector('[data-disclosure="views:new"]').focus();document.querySelector('[data-disclosure="views:new"]').click()`);
     assert.equal(await evaluate(`document.querySelector('#views-new').hidden`),true);
@@ -86,6 +102,14 @@ test('library disclosures preserve navigation, browsing choices and search resul
     assert.equal(await evaluate(`new URLSearchParams(location.hash.slice(1)).get('view')`),'detail','child navigation still works');
     assert.equal(await evaluate(`document.querySelector('#list').hidden`),true);
     assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`),false);
+    await run('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await wait(`!narrow.matches`);
+    assert.match(await evaluate(`document.querySelector('header #when').innerText`),/feature-topic.*feature\/topic/,'desktop header identifies checkout and branch');
+    assert.match(await evaluate(`document.querySelector('header #when').title`),/\/worktrees\/example\/feature-topic/,'full path remains available');
+    await run('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await wait(`narrow.matches`);
+    assert.equal(await evaluate(`document.querySelector('header #when').getClientRects().length`),0,'mobile keeps worktree details in its disclosure');
+    assert.equal(await evaluate(`(()=>{shows=[];render();return document.querySelector('#worktree-context').hidden;})()`),true,'removing the last show clears worktree information');
     assert.equal(mutations,0,'disclosures must not modify the show registry');
   } finally {
     if(targetId) await send('Target.closeTarget',{targetId});

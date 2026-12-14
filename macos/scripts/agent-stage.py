@@ -239,6 +239,53 @@ def live_target(meta):
     return url.hostname, port
 
 
+def checkout_context(directory):
+    """Resolve an actual checkout, independent of the publishing conversation."""
+    if not directory:
+        return None
+    try:
+        def git(*args):
+            result = subprocess.run(["git", "-C", str(directory), *args],
+                                    capture_output=True, text=True, timeout=2)
+            return result.stdout.strip() if result.returncode == 0 else ""
+        root = git("rev-parse", "--show-toplevel")
+        if not root:
+            return None
+        branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
+        if not branch:
+            head = git("rev-parse", "--short", "HEAD")
+            branch = "Detached at " + head if head else "Unknown branch"
+        return {"path": str(Path(root).resolve()), "branch": branch}
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def server_checkout(port):
+    """Read current local listener ownership; never infer it from a show cwd.
+
+    Ambiguous/missing process information remains unknown. Results are shared
+    only within an API response so port reuse cannot preserve stale ownership.
+    """
+    try:
+        listeners = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-iTCP:" + str(port),
+                                    "-sTCP:LISTEN", "-Fp"], capture_output=True, text=True, timeout=1)
+        pids = {line[1:] for line in listeners.stdout.splitlines()
+                if line.startswith("p") and line[1:].isdigit()}
+        if listeners.returncode or not pids:
+            return None
+        directories = subprocess.run(["/usr/sbin/lsof", "-a", "-p", ",".join(sorted(pids)),
+                                      "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=1)
+        paths = [line[1:] for line in directories.stdout.splitlines() if line.startswith("n")]
+        if directories.returncode or len(paths) != len(pids):
+            return None
+        contexts = [checkout_context(path) for path in set(paths)]
+        if contexts and contexts[0] and all(c == contexts[0] for c in contexts):
+            return contexts[0]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def target_up(target):
     try:
         with socket.create_connection(target, timeout=0.5):
@@ -449,6 +496,10 @@ def create_show(target, title=None, entry=None, key=None, manifest=None, publish
         cwd=os.getcwd(),
         project=project_name(os.getcwd()),
     )
+    if root:
+        context = checkout_context(root)
+        if context:
+            meta['worktree'] = context
     meta['views'] = views
     if publisher:
         meta['publisher'] = {'label': publisher}
@@ -733,10 +784,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(icon_png(int(icon.group(1))), "image/png")
         if path == "/api/shows":
             shows = all_shows()
+            checkouts = {}
             for meta in shows:
                 if live_target(meta):
                     meta["live"] = True
+                    target_port = live_target(meta)[1]
                     up = target_up(live_target(meta))
+                    if up and target_port not in checkouts:
+                        checkouts[target_port] = server_checkout(target_port)
+                    meta["server_worktree"] = checkouts.get(target_port) if up else None
                     meta["stopped"] = not up
                     if "port" in meta:
                         meta["up"] = up

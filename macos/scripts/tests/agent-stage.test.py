@@ -12,6 +12,9 @@ import json
 from pathlib import Path
 import socket
 import socketserver
+import subprocess
+import sys
+import time
 import tempfile
 import threading
 import unittest
@@ -96,6 +99,55 @@ class StageTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.get(url)
         self.assertEqual(caught.exception.code, 404, url)
+
+    def git_worktrees(self):
+        repo = self.root / "repository"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.DEVNULL, text=True)
+        git("init", "-b", "main")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "init")
+        topic = self.root / "topic checkout"
+        git("worktree", "add", "-b", "feature/topic", str(topic))
+        return repo, topic
+
+    # Closest: publisher metadata API test. A real listener in a different
+    # checkout catches attribution to the publisher and stale reused ports.
+    def test_live_worktree_follows_server_not_publisher(self):
+        repo, topic = self.git_worktrees()
+        port = free_port()
+        def start(cwd):
+            process = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], cwd=cwd,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(lambda: (process.terminate(), process.wait()) if process.poll() is None else None)
+            for _ in range(100):
+                if self.m.target_up(("127.0.0.1", port)):
+                    return process
+                time.sleep(.02)
+            self.fail("fixture server failed to start")
+        process = start(topic)
+        meta = self.m.create_show(f"http://127.0.0.1:{port}/")
+        origin = self.serve()
+        def context():
+            return json.loads(self.get(origin + "/api/shows")[1])[0].get("server_worktree")
+        self.assertEqual(context(), {"path": str(topic.resolve()), "branch": "feature/topic"})
+        process.terminate(); process.wait()
+        process = start(repo)
+        self.assertEqual(context(), {"path": str(repo.resolve()), "branch": "main"})
+        with patch.object(self.m, "target_up", return_value=False):
+            self.assertIsNone(context(), "an unreachable source must not claim another interface listener")
+        process.terminate(); process.wait()
+        self.assertIsNone(context(), "stopped servers must not retain a claimed current checkout")
+
+    # Closest: live ownership above; saved copies need frozen source provenance.
+    def test_saved_copy_records_source_worktree(self):
+        repo, topic = self.git_worktrees()
+        (topic / "index.html").write_text("<p>Preview</p>")
+        meta = self.m.create_show(str(topic / "index.html"))
+        self.assertEqual(meta.get("worktree"), {"path": str(topic.resolve()), "branch": "feature/topic"})
+        subprocess.check_call(["git", "-C", str(topic), "checkout", "-b", "changed"], stderr=subprocess.DEVNULL)
+        self.assertEqual(self.m.all_shows()[0]["worktree"]["branch"], "feature/topic")
+        self.assertNotIn("worktree", self.m.create_show("https://example.com"))
 
     # Closest: copied-show serving below. Attribution is captured once for each
     # publication, so a later agent must not overwrite earlier revision authors.
@@ -309,7 +361,10 @@ class StageTest(unittest.TestCase):
                     if isinstance(payload, Exception):
                         raise payload
                     return io.BytesIO(payload)
+                real_run = subprocess.run
                 def launch(command, **kwargs):
+                    if command[0] == "git":
+                        return real_run(command, **kwargs)
                     if command[0] == 'emacsclient':
                         return self.m.subprocess.CompletedProcess(command, 0, json.dumps(json.dumps('Test agent')))
                     opened.append(command)
@@ -334,7 +389,10 @@ class StageTest(unittest.TestCase):
         def browser_read(url, timeout=None):
             self.assertTrue(url.endswith('/json/list'), url)
             return io.BytesIO(json.dumps(tabs).encode())
+        real_run = subprocess.run
         def launch(command, **kwargs):
+            if command[0] == "git":
+                return real_run(command, **kwargs)
             if command[0] == 'emacsclient':
                 return self.m.subprocess.CompletedProcess(command, 0, json.dumps(json.dumps('Test agent')))
             opened.append(command)
