@@ -40,6 +40,7 @@
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .when { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
+  #when.has-worktree { color:#bab6af; }
   #ctl { display: flex; gap: 6px; flex: none; align-items: center; }
   #ctl[hidden] { display: none; }
   #live { flex: none; margin-right: 2px; }
@@ -126,6 +127,9 @@
   .panel-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .panel h1 { font-size:22px; margin:8px 0; }
   .panel .context { color:#bab6af; margin:12px 0 24px; line-height:1.6; }
+  .worktree-context { color:#bab6af; font-size:13px; line-height:1.5; white-space:pre-line; overflow-wrap:anywhere; }
+  #worktree-context { margin:0 0 18px; }
+  nav .worktree-context { display:block; margin-top:4px; }
   #notes-content { font-size:16px; line-height:1.65; white-space:pre-line; overflow-wrap:anywhere; }
   #notes-button, #settings-button { width:44px; height:44px; }
   #notes-button svg, #settings-button svg { width:20px; height:20px; fill:none;
@@ -168,7 +172,7 @@
   <div id="view" style="height:100%"></div>
   <section id="notes" class="panel" hidden role="dialog" aria-modal="true" aria-labelledby="notes-heading">
     <div class="panel-head"><h1 id="notes-heading">Agent notes</h1><button id="close-notes" aria-label="Close agent notes" title="Close agent notes">&#215;</button></div>
-    <p class="context" id="notes-context"></p><div id="notes-content"></div>
+    <p class="context" id="notes-context"></p><div id="worktree-context" class="worktree-context" hidden></div><div id="notes-content"></div>
   </section>
   <section id="settings" class="panel" hidden role="dialog" aria-modal="true" aria-labelledby="settings-heading">
     <div class="panel-head"><h1 id="settings-heading">Preview settings</h1><button id="close-settings" aria-label="Close preview settings" title="Close preview settings">&#215;</button></div>
@@ -181,7 +185,7 @@
       <button id="close-library" aria-label="Close show picker" title="Close show picker">&#215;</button>
     </div></div>
     <span id="expansion-status" class="sr-only" role="status"></span>
-    <label class="search"><span>Find by name, animal, color, project or agent</span><input id="search" type="search" placeholder="Try Cobra or recommendations" autocomplete="off"></label>
+    <label class="search"><span>Find by name, animal, color, project, agent, worktree or server</span><input id="search" type="search" placeholder="Try Cobra or recommendations" autocomplete="off"></label>
     <p id="delete-status" role="status" hidden></p>
     <div id="library"></div>
   </nav>
@@ -412,6 +416,36 @@ function choose(n, i) {
   } else if (g.items()[i]) g.items()[i].click();
   lift();
 }
+function worktreeText(show) {
+  if (!show) return '';
+  const context = show.live ? show.server_worktree : show.worktree;
+  const lines = [];
+  if (show.live) {
+    const server = new URL(show.url);
+    lines.push('Server: ' + server.host + (show.stopped ? ' · Offline' : ''));
+    if (!context) lines.push('Worktree: ' + (show.stopped ? 'Server stopped' : 'Unknown'));
+  }
+  if (context) {
+    lines.push((show.live ? 'Worktree: ' : 'Saved from: ') + context.path);
+    lines.push('Branch: ' + context.branch);
+  }
+  return lines.join('\n');
+}
+function worktreeSummary(show) {
+  const context = show.live ? show.server_worktree : show.worktree;
+  const parts = [];
+  if (show.live) parts.push(new URL(show.url).host);
+  if (context) {
+    parts.push((show.live ? 'Worktree: ' : 'Saved from: ') + context.path.split('/').filter(Boolean).slice(-2).join('/'));
+    parts.push('Branch: ' + context.branch);
+  } else if (show.live) parts.push(show.stopped ? 'Server stopped' : 'Worktree unknown');
+  return parts.join(' · ');
+}
+function updateWorktreeContext() {
+  const element = document.getElementById('worktree-context');
+  element.textContent = worktreeText(shows.find(s => s.id === current));
+  element.hidden = !element.textContent;
+}
 function label(show) { return (show.project ? show.project + ' \u00b7 ' : '') + show.created; }
 
 // A live show is reached through its own port on whatever host this page
@@ -498,6 +532,7 @@ async function removeShow(id, whole = false) {
 }
 function clearStopped() { return fetch('/api/shows?stopped=1', {method: 'DELETE'}); }
 function render() {
+  updateWorktreeContext();
   const i = shows.findIndex(s => s.id === current);
   const show = shows[i];
   older.disabled = i < 0 || i >= shows.length - 1;
@@ -507,6 +542,7 @@ function render() {
     // Before the first answer from the server the stage is not known to be
     // empty, so nothing is claimed yet.
     title.textContent = 'Stage'; when.textContent = loaded ? 'Nothing shown' : '';
+    when.title = ''; when.classList.remove('has-worktree');
     latest.hidden = true; identityBar.replaceChildren();
     pop.removeAttribute('href'); pop.setAttribute('aria-disabled', 'true');
     library.replaceChildren(); toggle(false);
@@ -515,7 +551,10 @@ function render() {
   }
   pop.removeAttribute('aria-disabled');
   title.textContent = show.title;
-  when.textContent = label(show);
+  const summary = worktreeSummary(show);
+  when.textContent = summary || label(show);
+  when.title = worktreeText(show);
+  when.classList.toggle('has-worktree', !!summary);
   latest.hidden = i <= 0;
   const hint = i > 0 ? 'Jump to the newest show: ' + shows[0].title + ' (' + i + ' newer)' : '';
   latest.title = hint; latest.setAttribute('aria-label', hint);
@@ -562,6 +601,7 @@ function badge(identity) {
   return span;
 }
 function updateIdentity() {
+  updateWorktreeContext();
   const show = shows.find(s => s.id === current);
   const named = show?.views?.find(v => v.id === selectedView);
   identityBar.replaceChildren(badge(named?.identity || show?.identity));
@@ -577,6 +617,11 @@ function libraryRow(show, named = null, whole = false) {
   const publisher = document.createElement('span'); publisher.className = 'publisher';
   publisher.textContent = 'Agent: ' + (show.publisher?.label || 'Not recorded');
   button.append(publisher);
+  const context = worktreeText(show);
+  if (context) {
+    const detail = document.createElement('span'); detail.className = 'worktree-context';
+    detail.textContent = context; button.append(detail);
+  }
   if (!named) {
     const detail = document.createElement('span'); detail.className = 'when';
     detail.textContent = show.created + ' · ' + (show.kind === 'files' ? 'Saved copy' : show.live ? (show.stopped ? 'Offline app' : 'Live app') : 'Link');
@@ -643,7 +688,7 @@ function renderLibrary() {
     const group = document.createElement('section'); group.className = 'show-group';
     let visible = false;
     for (const [index, show] of revisions.entries()) {
-      const whole = matchesText(show.title, show.project, show.identity?.name, show.publisher?.label);
+      const whole = matchesText(show.title, show.project, show.identity?.name, show.publisher?.label, worktreeText(show));
       const views = (show.views || []).filter(v => whole || matchesText(v.title, v.identity?.name));
       if (!whole && !views.length) continue;
       const content = revisionRows(show, views, index === 0);
@@ -674,7 +719,7 @@ function renderLibrary() {
   for (const [project, groups] of projects) {
     const heading = document.createElement('h2'); heading.textContent = project; nodes.push(heading, ...groups);
   }
-  if (!matches) { const empty = document.createElement('p'); empty.className = 'no-matches'; empty.textContent = 'No shows match. Try another title, animal, color, project or agent.'; nodes.push(empty); }
+  if (!matches) { const empty = document.createElement('p'); empty.className = 'no-matches'; empty.textContent = 'No shows match. Try another title, animal, color, project, agent, worktree or server.'; nodes.push(empty); }
   library.replaceChildren(...nodes);
   const canExpand = shows.some(s => s.views?.length) || groups.size < shows.length;
   document.getElementById('expand-all').disabled = !canExpand;
