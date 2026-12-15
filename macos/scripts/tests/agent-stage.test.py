@@ -237,6 +237,72 @@ class StageTest(unittest.TestCase):
         self.assertNotIn("live", json.loads(self.get(f"{origin}/api/shows")[1])[0])
         self.assertEqual(self.m.show_path(shows[1]), f"/s/{first['id']}/index.html")
 
+    # Closest: test_newest_show_is_first_and_a_url_is_kept_as_a_link.
+    # Browser writes need separate HTTP validation and retry coverage.
+    def post_link(self, origin, body, **headers):
+        request = urllib.request.Request(origin + '/api/shows',
+            data=json.dumps(body).encode(), method='POST',
+            headers={'Content-Type': 'application/json', **headers})
+        try:
+            response = urllib.request.urlopen(request, timeout=5)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status, json.loads(response.read())
+
+    def test_browser_adds_live_link_and_retries_without_another_revision(self):
+        (port,) = self.live()
+        _, address = self.upstream()
+        origin = self.serve()
+        url = f'http://{address}/app?screen=one#detail'
+        status, result = self.post_link(origin, {'url': '  ' + url + '  '})
+        self.assertEqual(status, 201)
+        meta, = self.m.all_shows()
+        self.assertEqual(meta['id'], result['id'])
+        self.assertEqual(meta['url'], url)
+        self.assertEqual(meta['port'], port)
+        self.assertEqual(meta['cwd'], '')
+        self.assertEqual(meta['project'], '')
+        self.assertEqual(meta['lifecycle']['retire_after'], 'manual')
+        self.assertNotIn('runtime', meta)
+        self.assertEqual(self.post_link(origin, {'url': url}),
+                         (200, {'id': meta['id'], 'existing': True}))
+        self.assertEqual(len(self.m.all_shows()), 1)
+        self.assertEqual(self.get(f'http://127.0.0.1:{port}/app')[0], 200)
+        status, result = self.post_link(origin, {'url': 'https://example.com'})
+        self.assertEqual(status, 201)
+        self.assertEqual(self.m.all_shows()[0]['url'], 'https://example.com/')
+        self.assertNotIn('port', self.m.all_shows()[0])
+        legacy = self.m.create_show('https://legacy.example')
+        self.assertEqual(self.post_link(origin, {'url': 'https://legacy.example/'}),
+                         (200, {'id': legacy['id'], 'existing': True}))
+
+    def test_browser_add_refuses_invalid_or_unsafe_inputs_without_writing(self):
+        origin = self.serve()
+        cases = [None, [], {}, {'url': 5}, {'url': str(self.work)},
+            {'url': 'file:///tmp/app.html'}, {'url': 'javascript:alert(1)'},
+            {'url': 'http://'}, {'url': 'http://localhost:bad'},
+            {'url': 'http://localhost:0'}, {'url': 'http://localhost:99999'},
+            {'url': 'http://user:pass@localhost:5180'},
+            {'url': 'http://example.com/a\nheader'}, {'url': 'http://example.com/a b'},
+            {'url': 'https://example.com', 'runtime': {}},
+            {'url': 'http://127.0.0.1:' + str(self.m.PORT)},
+            {'url': 'http://127.0.0.1:' + str(self.m.LIVE_PORTS[0])},
+            {'url': 'http://127.0.0.1:' + str(free_port())},
+            {'url': 'https://example.com/' + 'x' * 8200}]
+        with patch.object(self.m, 'tailnet_netloc', return_value=None):
+            for body in cases:
+                with self.subTest(body=str(body)[:80]):
+                    status, result = self.post_link(origin, body)
+                    self.assertEqual(status, 400)
+                    self.assertIn('error', result)
+        self.assertEqual(self.m.all_shows(), [])
+        request = urllib.request.Request(origin + '/api/shows', data=b'{}',
+            headers={'Origin': 'https://evil.example', 'Content-Type': 'application/json'})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(caught.exception.code, 403)
+
     def test_old_shows_remain_in_the_library(self):
         (self.work / "index.html").write_text("x")
         self.m.KEEP = 2

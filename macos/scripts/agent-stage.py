@@ -495,7 +495,7 @@ def prune():
 
 
 @serialized
-def create_show(target, title=None, entry=None, key=None, manifest=None, publisher=None):
+def create_show(target, title=None, entry=None, key=None, manifest=None, publisher=None, cwd=None):
     """Put TARGET on the stage and return its meta."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     is_url = re.match(r"^https?://", target) is not None
@@ -555,8 +555,8 @@ def create_show(target, title=None, entry=None, key=None, manifest=None, publish
         title=name,
         created=time.strftime("%Y-%m-%d %H:%M"),
         published_ns=time.time_ns(),
-        cwd=os.getcwd(),
-        project=project_name(os.getcwd()),
+        cwd=os.getcwd() if cwd is None else cwd,
+        project=project_name(os.getcwd() if cwd is None else cwd),
     )
     if root:
         context = checkout_context(root)
@@ -577,6 +577,36 @@ def create_show(target, title=None, entry=None, key=None, manifest=None, publish
         if port:
             meta["port"] = port
     return meta
+
+
+@serialized
+def add_link(target):
+    """Register a browser-supplied URL, never a local file or process recipe."""
+    if not isinstance(target, str) or not target.strip() or len(target) > 4096:
+        raise ValueError('Enter an http:// or https:// app URL.')
+    target = target.strip()
+    if re.search(r'[\s\\\x00-\x1f\x7f]', target):
+        raise ValueError('Use a URL without spaces or control characters.')
+    url = urllib.parse.urlsplit(target)
+    if url.scheme not in ('http', 'https') or not url.hostname or url.port == 0:
+        raise ValueError('Enter an http:// or https:// app URL.')
+    if url.username is not None or url.password is not None:
+        raise ValueError('Use a URL without a username or password.')
+    stage_name = urllib.parse.urlsplit('//' + (tailnet_netloc(PORT) or '')).hostname
+    if url.hostname in (*LOOPBACK, stage_name) and url.port in (PORT, *LIVE_PORTS):
+        raise ValueError('Paste the app server URL, rather than a Stage URL.')
+    target = urllib.parse.urlunsplit((url.scheme, url.netloc, url.path or '/', url.query, url.fragment))
+    for meta in all_shows():
+        saved = urllib.parse.urlsplit(meta.get('url', ''))
+        if urllib.parse.urlunsplit((saved.scheme, saved.netloc, saved.path or '/', saved.query, saved.fragment)) == target:
+            return {'id': meta['id'], 'existing': True}
+    local = live_target({'kind': 'link', 'url': target})
+    if local and not target_up(local):
+        raise ValueError('That server is not running. Start it, then try again.')
+    meta = create_show(target, publisher='Added in Stage', cwd='')
+    meta['lifecycle'] = {'purpose': 'App link added in Stage', 'retire_after': 'manual', 'retain': False}
+    write_meta(meta)
+    return {'id': meta['id'], 'existing': False}
 
 
 def server_up():
@@ -910,6 +940,23 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/live/<id>: give that show a live port (it had lost its own)."""
         if self.stranger():
             return None
+        if urllib.parse.urlparse(self.path).path == '/api/shows':
+            try:
+                if self.headers.get_content_type() != 'application/json':
+                    raise ValueError('Send the app URL as JSON.')
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 8192:
+                    raise ValueError('The URL request is empty or too large.')
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict) or set(body) != {'url'}:
+                    raise ValueError('Provide only the app URL.')
+                result = add_link(body['url'])
+                status = HTTPStatus.OK if result['existing'] else HTTPStatus.CREATED
+            except (ValueError, UnicodeError) as error:
+                result, status = {'error': str(error)}, HTTPStatus.BAD_REQUEST
+            except OSError:
+                result, status = {'error': 'Could not save this show. Try again.'}, HTTPStatus.INTERNAL_SERVER_ERROR
+            return self.send_body(json.dumps(result).encode(), 'application/json', status)
         route = re.fullmatch(r"/api/runtime/([^/]+)/(start|restart|stop)", urllib.parse.unquote(urllib.parse.urlparse(self.path).path))
         if route:
             try:

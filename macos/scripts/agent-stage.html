@@ -93,6 +93,22 @@
   .library-head { display:flex; justify-content:space-between; align-items:center; padding-top:12px; }
   .library-head h1 { font-size:22px; margin:8px 0; }
   .library-actions { display:flex; gap:4px; align-items:center; }
+  #add-show-form { position:fixed; inset:auto; margin:0; width:min(380px,calc(100vw - 24px));
+          max-height:calc(100dvh - 24px); overflow:auto; padding:18px; border:1px solid #55514a;
+          border-radius:12px; background:var(--bar); color:var(--text); box-shadow:0 12px 32px #0008; }
+  #add-show-form h2 { margin:0; font-size:18px; }
+  #add-show-form p { color:#bab6af; line-height:1.5; }
+  #add-show-form label { display:block; margin-bottom:8px; }
+  #show-url { width:100%; height:46px; padding:0 10px; border:1px solid #55514a; border-radius:8px;
+          background:#141414; color:var(--text); font:inherit; font-size:16px; }
+  #add-show-form .form-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+  #add-show-form button { width:44px; height:44px; border:1px solid #55514a; }
+  #add-show-form svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; }
+  #add-show-submit { color:var(--accent); background:#2d2518; }
+  #add-show-submit[aria-busy=true] svg { animation:runtime-pulse 1s ease-in-out infinite alternate; }
+  #add-show-status { margin:12px 0 0; min-height:21px; }
+  #add-show-dismiss { position:fixed; inset:0; z-index:20; }
+  @media(prefers-reduced-motion:reduce) { #add-show-submit[aria-busy=true] svg { animation:none; } }
   .library-actions button, nav button.disclosure { width:44px; height:44px; }
   .library-actions svg, nav button.disclosure svg { width:20px; height:20px; fill:none;
           stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
@@ -186,6 +202,7 @@
   </section>
   <nav id="list" hidden aria-label="All shows" role="dialog" aria-modal="true">
     <div class="library-head"><h1>All shows</h1><div class="library-actions">
+      <button id="add-show" type="button" aria-label="Add show" title="Add show" aria-expanded="false" aria-controls="add-show-form"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button>
       <button id="expand-all" type="button" aria-label="Expand all" title="Expand all"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8 4-4 4 4M4 12h16m-12 4 4 4 4-4"/></svg></button>
       <button id="collapse-all" type="button" aria-label="Collapse all" title="Collapse all"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4 4 4 4-4M4 12h16m-12 8 4-4 4 4"/></svg></button>
       <button id="close-library" aria-label="Close show picker" title="Close show picker">&#215;</button>
@@ -197,6 +214,18 @@
     <div id="library"></div>
   </nav>
 </main>
+<div id="add-show-dismiss" hidden aria-hidden="true"></div>
+<form id="add-show-form" popover="auto" aria-labelledby="add-show-heading">
+  <h2 id="add-show-heading">Add show</h2>
+  <p>Paste the link to an app that’s already running.</p>
+  <label for="show-url">App URL</label>
+  <input id="show-url" type="url" required maxlength="4096" placeholder="http://localhost:5180" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="add-show-status">
+  <p id="add-show-status" role="status" aria-live="polite"></p>
+  <div class="form-actions">
+    <button id="add-show-cancel" type="button" aria-label="Cancel adding show" title="Cancel">&#215;</button>
+    <button id="add-show-submit" type="submit" aria-label="Add show from URL" title="Add show"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button>
+  </div>
+</form>
 <script>
 const view = document.getElementById('view'), list = document.getElementById('list');
 const title = document.getElementById('title'), when = document.getElementById('when');
@@ -204,6 +233,52 @@ const older = document.getElementById('older'), newer = document.getElementById(
 const history_ = document.getElementById('history'), pop = document.getElementById('pop');
 const latest = document.getElementById('latest'), identityBar = document.getElementById('identity');
 const search = document.getElementById('search'), library = document.getElementById('library');
+const addShow = document.getElementById('add-show'), addForm = document.getElementById('add-show-form');
+const showUrl = document.getElementById('show-url'), addSubmit = document.getElementById('add-show-submit');
+const addStatus = document.getElementById('add-show-status');
+const addDismiss = document.getElementById('add-show-dismiss');
+let addingShow = false;
+function placeAddForm() {
+  const anchor = addShow.getBoundingClientRect();
+  const width = addForm.getBoundingClientRect().width;
+  addForm.style.left = Math.max(12, Math.min(anchor.right - width, innerWidth - width - 12)) + 'px';
+  addForm.style.top = Math.max(12, Math.min(anchor.bottom + 8, innerHeight - addForm.offsetHeight - 12)) + 'px';
+}
+addShow.onclick = () => {
+  if (addForm.matches(':popover-open')) { addForm.hidePopover(); return; }
+  addForm.showPopover(); placeAddForm(); showUrl.focus();
+};
+addForm.addEventListener('toggle', () => {
+  const open = addForm.matches(':popover-open');
+  addShow.setAttribute('aria-expanded', String(open));
+});
+addForm.addEventListener('beforetoggle', e => { addDismiss.hidden = e.newState !== 'open'; });
+addDismiss.onpointerdown = () => { addForm.hidePopover(); addShow.focus(); };
+window.addEventListener('resize', () => { if (addForm.matches(':popover-open')) placeAddForm(); });
+document.getElementById('add-show-cancel').onclick = () => { addForm.hidePopover(); addShow.focus(); };
+addForm.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); addForm.hidePopover(); addShow.focus(); }
+});
+addForm.onsubmit = async e => {
+  e.preventDefault();
+  if (addingShow) { addStatus.textContent = 'Still adding…'; return; }
+  addingShow = true; showUrl.readOnly = true;
+  addSubmit.setAttribute('aria-busy', 'true'); addStatus.textContent = 'Adding…';
+  try {
+    const response = await fetch('/api/shows', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url:showUrl.value.trim()})});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || 'Could not add this show. Try again.');
+    await poll(true);
+    if (!shows.some(s => s.id === result.id)) throw Error('Show saved. Reopen Shows or try again to load it.');
+    search.value = ''; searchExpansion.clear();
+    addStatus.textContent = result.existing ? 'Show already added. Opening it.' : 'Show added.';
+    addForm.hidePopover(); closePanel(); go(result.id); showUrl.value = '';
+  } catch (error) {
+    addStatus.textContent = error.message || 'Could not add this show. Try again.';
+  } finally {
+    addingShow = false; showUrl.readOnly = false; addSubmit.setAttribute('aria-busy', 'false');
+  }
+};
 const libraryExpansion = new Map(), searchExpansion = new Map();
 try {
   for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem('stage-library-expansion') || '{}'))) {
@@ -599,7 +674,7 @@ function emptyState() {
     '<rect x="35" y="72" width="30" height="4" rx="2" fill="currentColor"/></svg>' +
     '<h1>Nothing on the stage</h1>' +
     '<p>The next thing an agent shows appears here by itself, on every device that has the stage open.</p>' +
-    '<p>Ask an agent to show you its work, or run<br><code>agent-show &lt;file | folder | url&gt;</code></p></div>';
+    '<p>Open Shows and choose Add show to paste an app URL, or run<br><code>agent-show &lt;file | folder | url&gt;</code></p></div>';
   if (stageCleared) {
     const status = document.createElement('p'); status.setAttribute('role','status');
     status.textContent = 'Stage cleared.'; box.firstElementChild.prepend(status);
@@ -617,6 +692,7 @@ async function clearStage() {
   const result = await response.json();
   if (!response.ok || !Array.isArray(result.removed)) throw Error(result.error || 'Could not clear every show. Try again.');
   stageCleared = true; current = null; selectedView = ''; remember(); delete view.dataset.id;
+  closePanel();
 }
 function render() {
   updateWorktreeContext();
@@ -624,7 +700,7 @@ function render() {
   const show = shows[i];
   older.disabled = i < 0 || i >= shows.length - 1;
   newer.disabled = i <= 0;
-  history_.disabled = !shows.length;
+  history_.disabled = false;
   if (!show) {
     // Before the first answer from the server the stage is not known to be
     // empty, so nothing is claimed yet.
@@ -632,7 +708,7 @@ function render() {
     when.title = ''; when.classList.remove('has-worktree');
     latest.hidden = true; identityBar.replaceChildren();
     pop.removeAttribute('href'); pop.setAttribute('aria-disabled', 'true');
-    library.replaceChildren(); toggle(false);
+    library.replaceChildren();
     if (loaded && view.dataset.id !== 'empty') { view.dataset.id = 'empty'; view.replaceChildren(emptyState()); }
     return;
   }
@@ -828,6 +904,7 @@ const panels = [
 ];
 let activePanel = null;
 function closePanel() {
+  if (addForm.matches(':popover-open')) addForm.hidePopover();
   if (!activePanel) return;
   const previous = activePanel; activePanel = null;
   previous.panel.hidden = true; previous.button.setAttribute('aria-expanded', 'false');

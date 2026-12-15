@@ -415,6 +415,33 @@ do not retry through another URL opener. `--no-open` skips inspection entirely.
   `clear <id>` removes selected snapshots; `clear --all` removes everything.
   Snapshot storage grows until explicitly cleaned up.
 
+### Add a running app from Shows
+
+In **Shows**, press the plus icon (**Add show**), paste an `http://` or
+`https://` app URL, then press the plus in the form or Enter. Shows remains
+available with an empty library. The form opens beneath its button without
+moving the list; Escape, Cancel or a tap outside dismisses it.
+
+Adding opens the show and saves it in the existing library. Repeated submission
+of the same URL opens its existing entry, without creating another revision.
+The form reports progress, ignores duplicate presses while saving, and keeps
+the URL on errors so it can be retried. For a local HTTP app, start its server
+first; the existing live proxy makes it available inside Stage on the phone.
+Outside URLs retain Stage's link-card behavior. Use the app's original address,
+not a Stage show or proxy address. No startup recipe is inferred from a URL.
+
+`POST /api/shows` accepts only a JSON `url` field, with the existing Host/Origin
+checks. Filesystem paths, credential-bearing URLs and process recipes are
+refused. Browser submissions are labeled **Added in Stage**, have no assumed
+publishing checkout, and use manual retirement. Current local-server checkout
+information still comes from the listener. CLI publishing is unchanged.
+
+Verification: `python3 macos/scripts/tests/agent-stage.test.py` and
+`node --test macos/scripts/tests/agent-stage-add.test.cjs`, plus the existing
+Stage browser suites. Deploy the Python and HTML together; back up state under
+the registry lock before restarting only `com.marx.agent-stage`. Rollback uses
+the preceding Python and HTML; added links are ordinary existing-format shows.
+
 ### Managed preview lifetime
 
 Stage is the temporary workbench; dev and production are the destinations.
