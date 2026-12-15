@@ -491,6 +491,10 @@ disposable source after checking for other uses, and preserves shared dev server
 
 Verification: `python3 macos/scripts/tests/agent-stage-lifecycle.test.py`, the
 existing Stage Python suite, and `node --test macos/scripts/tests/agent-stage-runtime.test.cjs`.
+The rollout also verified real launchd lifetime after the launcher exited,
+restart through the installed UI, and retirement preserving an unrelated listener
+and the original source. Bootstrap has an eight-second scheduling grace; a still
+running process without a listener reports starting and can be restarted.
 Deploy Python/helper/HTML together and restart only `com.marx.agent-stage`.
 To roll back, stop each managed preview first using its recorded ID, restore the
 three code files, and reload Stage. Old Stage cannot manage the new launchd jobs.
