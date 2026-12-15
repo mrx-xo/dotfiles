@@ -20,6 +20,77 @@
   (arca-task-document-dispatch (append `((version . 1) (op . ,op) (uid . "root-1")) pairs)))
 (defun atd-doc () (alist-get 'document (alist-get 'body (atd-call "read"))))
 (defun atd-disk () (with-temp-buffer (insert-file-contents arca-task-file) (buffer-string)))
+(defun atd-fields (doc source fields)
+  (atd-call "edit_fields" `(revision . ,(alist-get 'revision doc)) `(source . ,source) `(fields . ,fields)))
+(ert-deftest structured-draft-preserves-metadata-and-has-no-write-effects ()
+  ;; Closest: preview-has-no-file-buffer-or-hook-effects; this also proves the
+  ;; transformation, not merely validation of caller-authored source.
+  (atd-fixture
+   (let* ((doc (atd-doc)) (disk (atd-disk)) (saved 0)
+          (source (string-replace "<2026-12-12 Sat>" "<2026-12-12 Sat 09:00 ++1w -2d>" atd-source))
+          (after-save-hook (list (lambda () (cl-incf saved))))
+          (result (atd-fields doc source '((title . "Garden") (scheduled . ((date . "2026-12-15") (time . "11:30"))))))
+          (preview (alist-get 'preview (alist-get 'body result))))
+     (should (= (alist-get 'status result) 200))
+     (should (equal (alist-get 'source preview)
+                    (string-replace "Sort out the garage :home:" "Garden :home:"
+                     (string-replace "2026-12-12 Sat 09:00" "2026-12-15 Tue 11:30" source))))
+     (should (equal (alist-get 'revision preview) (alist-get 'revision doc)))
+     (should (equal (alist-get 'raw (alist-get 'scheduled (alist-get 'form preview))) "<2026-12-15 Tue 11:30 ++1w -2d>"))
+     (should (eq (alist-get 'edit_source (alist-get 'capabilities preview)) :false))
+     (should (equal disk (atd-disk))) (should (= saved 0))
+     (should-not (buffer-modified-p (find-buffer-visiting arca-task-file)))
+     (should-not (file-exists-p (expand-file-name "var/arca-task-editor/backups" user-emacs-directory))))))
+(ert-deftest structured-root-controls-preserve-unchanged-planning ()
+  ;; Ports task-document-fields' byte-preservation/compact-priority assertions:
+  ;; these transformations now belong to Emacs, not the browser.
+  (atd-fixture
+   (let* ((doc (atd-doc))
+          (source (string-replace "TODO Sort out the garage :home:" "NEXT [#B]Garage :home: "
+                                  (string-replace "SCHEDULED: <2026-12-12 Sat>" "SCHEDULED: <2026-12-12 Sat 09:00-10:00 +1w> DEADLINE: <2026-12-18 Fri -2d>" atd-source)))
+          (unchanged (atd-fields doc source nil))
+          (changed (atd-fields doc source '((title . "Garden") (keyword . "TODO") (priority . "A")))))
+     (should (= (alist-get 'status unchanged) 200))
+     (should (equal (alist-get 'source (alist-get 'preview (alist-get 'body unchanged))) source))
+     (should (= (alist-get 'status changed) 200))
+     (let ((preview (alist-get 'preview (alist-get 'body changed))))
+       (should (equal (alist-get 'title (alist-get 'form preview)) "Garden"))
+       (should (equal (alist-get 'priority (alist-get 'form preview)) "A"))
+       (should (equal (substring (alist-get 'source preview) (string-match "\n" (alist-get 'source preview)))
+                      (substring source (string-match "\n" source))))))))
+(ert-deftest structured-dates-add-clear-and-protect-advanced-syntax ()
+  ;; Closest: valid-org-dates-and-literal-examples-survive-source-save; field
+  ;; edits must distinguish explicit clear from unsupported replacement.
+  (atd-fixture
+   (let* ((doc (atd-doc))
+          (result (atd-fields doc atd-source '((scheduled . ((date . "") (time . ""))) (deadline . ((date . "2026-12-25") (time . "14:30")))))))
+     (should (= (alist-get 'status result) 200))
+     (should (equal (alist-get 'source (alist-get 'preview (alist-get 'body result)))
+                    (string-replace "SCHEDULED: <2026-12-12 Sat>" "DEADLINE: <2026-12-25 Fri 14:30>" atd-source)))
+     (dolist (raw '("<2026-12-12 Sat 09:00-10:00 +1w>" "<2026-12-12 Sat>--<2026-12-15 Tue>" "<%%(diary-float t 4 2)>"))
+       (let* ((source (string-replace "<2026-12-12 Sat>" raw atd-source))
+              (unchanged (atd-fields doc source '((title . "Garden"))))
+              (form (alist-get 'form (alist-get 'preview (alist-get 'body unchanged)))))
+         (should (= (alist-get 'status unchanged) 200))
+         (should (equal (alist-get 'raw (alist-get 'scheduled form)) raw))
+         (should (eq (alist-get 'supported (alist-get 'scheduled form)) :false))
+         (should (= (alist-get 'status (atd-fields doc source '((scheduled . ((date . "2026-12-15") (time . "")))))) 422))
+         (let ((cleared (atd-fields doc source '((scheduled . ((date . "") (time . "")))))))
+           (should (= (alist-get 'status cleared) 200))
+           (should (equal (alist-get 'source (alist-get 'preview (alist-get 'body cleared)))
+                          (string-replace "SCHEDULED: <2026-12-12 Sat>\n" "" atd-source)))))))))
+(ert-deftest structured-draft-refuses-ambiguous-fields-and-stale-revisions ()
+  ;; Closest: invalid-source-dates-refuse-preview-and-save-without-side-effects;
+  ;; structured commands must not turn a title into hidden Org metadata.
+  (atd-fixture
+   (let ((doc (atd-doc)) (disk (atd-disk)))
+     (dolist (fields '(((title . "")) ((title . "COMMENT Hidden")) ((title . "[#A] Hidden")) ((title . "Name :tag:"))
+                       ((title . "New\n* TODO Root")) ((unknown . "x"))
+                       ((scheduled . ((date . "2026-02-30") (time . ""))))
+                       ((scheduled . ((date . "2026-12-12") (time . "25:99"))))))
+       (should (memq (alist-get 'status (atd-fields doc atd-source fields)) '(400 422))))
+     (should (= (alist-get 'status (atd-fields (cons '(revision . "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") doc) atd-source '((title . "Garden")))) 409))
+     (should (equal disk (atd-disk))))))
 (ert-deftest read-is-exact-and-includes-completed-descendants ()
   (atd-fixture
    (let* ((doc (atd-doc)) (root (alist-get 'root doc)) (child (aref (alist-get 'children root) 0)))
