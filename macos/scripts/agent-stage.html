@@ -119,6 +119,12 @@
   nav summary { min-height:44px; align-content:center; cursor:pointer; color:#bab6af; padding:8px; }
   #delete-status { position:sticky; top:0; z-index:1; margin:0; padding:12px; background:var(--bar); border-bottom:1px solid var(--line); line-height:1.5; }
   nav .item button.rm[aria-busy=true] { background:#2d2518; color:var(--accent); }
+  button.runtime-control { flex:none; width:44px; min-height:44px; align-self:center; }
+  button.runtime-control svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; }
+  button.runtime-control[aria-busy=true] { background:#2d2518; color:var(--accent); }
+  button.runtime-control[aria-busy=true] svg { animation:runtime-pulse 1s ease-in-out infinite alternate; }
+  @keyframes runtime-pulse { to { opacity:.35; } }
+  @media (prefers-reduced-motion:reduce) { button.runtime-control[aria-busy=true] svg { animation:none; } }
   .no-matches { color:#bab6af; padding:20px 0; line-height:1.6; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   #list button, header button, a.icon { min-height:44px; }
@@ -429,6 +435,13 @@ function worktreeText(show) {
     lines.push((show.live ? 'Worktree: ' : 'Saved from: ') + context.path);
     lines.push('Branch: ' + context.branch);
   }
+  if (show.lifecycle) {
+    lines.push('Purpose: ' + show.lifecycle.purpose);
+    if (show.lifecycle.feature) lines.push('Feature: ' + show.lifecycle.feature);
+    const conditions = {dev:'available in dev', production:'verified in production', superseded:'replaced by a newer direction', manual:'you decide it is finished'};
+    lines.push(show.lifecycle.retain ? 'Kept for comparison; milestone cleanup is paused.' : 'Retire when ' + conditions[show.lifecycle.retire_after] + '.');
+  }
+  if (show.runtime_status) lines.push(show.runtime_status.message);
   return lines.join('\n');
 }
 function worktreeSummary(show) {
@@ -459,6 +472,68 @@ function src(show) {
   }
   if (show.kind === 'link') return named?.path ? new URL(named.path, show.url).href : show.url;
   return '/s/' + show.id + '/' + (named?.path || (show.entry || '').split('/').map(encodeURIComponent).join('/'));
+}
+
+
+const runtimePending = new Map();
+const runtimeMessages = new Map();
+function runtimeKey(show) { return show.runtime_id || show.group || show.id; }
+function runtimeFeedback(show, text) {
+  runtimeMessages.set(runtimeKey(show), text);
+  deleteStatus(text);
+  const status = document.querySelector('#view [data-runtime-status]');
+  if (show.id === current && status) status.textContent = text;
+}
+function runtimeControl(show) {
+  const button = document.createElement('button'); button.className = 'runtime-control';
+  const key = runtimeKey(show), pending = runtimePending.get(key);
+  const running = ['running','starting'].includes(show.runtime_status.state);
+  const action = running ? 'restart' : 'start';
+  button.dataset.runtimeShow = show.id; button.dataset.runtimeAction = action;
+  button.dataset.focusKey = 'runtime:' + show.id;
+  button.setAttribute('aria-label', (running ? 'Restart' : 'Start') + ' preview server');
+  button.title = button.getAttribute('aria-label');
+  button.setAttribute('aria-busy', String(!!pending));
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (running ? '<path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 7l-3-3"/>' : '<path d="m8 5 11 7-11 7Z"/>') + '</svg>';
+  button.onclick = () => controlRuntime(show, action);
+  return button;
+}
+async function controlRuntime(show, action) {
+  const key = runtimeKey(show), pending = runtimePending.get(key);
+  if (pending) {
+    runtimeFeedback(show, 'Still ' + (pending === 'restart' ? 'restarting' : 'starting') + '…');
+    return;
+  }
+  runtimePending.set(key, action);
+  runtimeFeedback(show, action === 'restart' ? 'Restarting…' : 'Starting…');
+  renderLibrary();
+  document.querySelectorAll('[data-runtime-show]').forEach(button => {
+    if (button.dataset.runtimeShow === show.id) button.setAttribute('aria-busy','true');
+  });
+  try {
+    const response = await fetch('/api/runtime/' + encodeURIComponent(show.id) + '/' + action, {method:'POST'});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || 'Could not start this preview. Try again.');
+    runtimeFeedback(show, result.runtime_status?.message || 'Preview request completed.');
+    if (current === show.id) delete view.dataset.id;
+  } catch (error) {
+    runtimeFeedback(show, error.message || 'Could not reach Stage. Try again.');
+  } finally {
+    runtimePending.delete(key);
+    document.querySelectorAll('[data-runtime-show]').forEach(button => {
+      if (button.dataset.runtimeShow === show.id) button.setAttribute('aria-busy','false');
+    });
+    await poll(true);
+  }
+}
+function stoppedPreview(show) {
+  const box = document.createElement('div'); box.className = 'card';
+  const inner = document.createElement('div');
+  const heading = document.createElement('h1'); heading.textContent = show.title;
+  const status = document.createElement('p'); status.dataset.runtimeStatus = '';
+  status.setAttribute('role','status');
+  status.textContent = runtimeMessages.get(runtimeKey(show)) || show.runtime_status.message;
+  inner.append(heading, status, runtimeControl(show)); box.append(inner); view.replaceChildren(box);
 }
 
 function card(url, text) {
@@ -561,10 +636,12 @@ function render() {
   pop.href = src(show);
   const named = (show.views || []).find(v => v.id === selectedView);
   if (named?.section) picked[current] = named.section;
-  const shown = show.id + ':' + (show.port || '') + ':' + selectedView;
+  const shown = show.id + ':' + (show.port || '') + ':' + selectedView + ':' + (show.runtime_status?.state || '');
   if (view.dataset.id !== shown) {
     view.dataset.id = shown;
-    if (show.kind === 'link' && !show.live) {
+    if (show.runtime_status && show.runtime_status.state !== 'running') {
+      stoppedPreview(show);
+    } else if (show.kind === 'link' && !show.live) {
       card(src(show), 'A page outside this machine. It opens in its own tab.');
     } else if (show.kind === 'link' && !show.port && refused.has(show.id)) {
       card(src(show), 'No live port is free for this show. It opens on the machine that showed it.');
@@ -630,6 +707,7 @@ function libraryRow(show, named = null, whole = false) {
   button.onclick = () => { go(show.id, named?.id || ''); toggle(false); };
   wrapper.append(button);
   if (!named) {
+    if (show.runtime_status) wrapper.append(runtimeControl(show));
     const rm = document.createElement('button'); rm.className = 'rm'; rm.innerHTML = TRASH; rm.dataset.focusKey = 'remove:' + show.id;
     const name = show.identity?.name || show.title;
     const scope = whole ? ' and all saved versions' : ' — this saved version';
@@ -781,6 +859,10 @@ async function poll(force) {
     const next = await answer.json();
     const mark = list => JSON.stringify(list);
     const changed = force === true || mark(next) !== mark(shows);
+    for (const incoming of next) {
+      const previous = shows.find(s => s.id === incoming.id);
+      if (previous?.runtime_status?.state !== incoming.runtime_status?.state && !runtimePending.has(runtimeKey(incoming))) runtimeMessages.delete(runtimeKey(incoming));
+    }
     shows = next; loaded = true;
     watch(window); lift();
     const newest = shows.length ? shows[0].id : null;

@@ -46,6 +46,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import agent_stage_registry as registry
+import agent_stage_runtime as runtime
 PORT = int(os.environ.get("AGENT_STAGE_PORT", "8795"))
 # The live pool: each shown local URL (a dev server) is reached through one of
 # these ports, so several live shows work at once, in the stage's frame and
@@ -338,6 +339,10 @@ def remove_show(show_id):
     show_dir = SHOWS / show_id
     if not (show_dir / "meta.json").is_file():
         return False
+    meta = read_meta(show_dir)
+    recipe = meta.get('runtime') if meta else None
+    if recipe and not any(m['id'] != show_id and m.get('runtime', {}).get('id') == recipe['id'] for m in all_shows()):
+        runtime.cleanup(STATE, recipe)
     shutil.rmtree(show_dir)
     return True
 
@@ -349,6 +354,48 @@ def remove_group(group_id):
         return []
     members = [m["id"] for m in all_shows() if (m.get("group") or m["id"]) == group_id]
     return [show_id for show_id in members if remove_show(show_id)]
+
+
+@serialized
+def runtime_action(show_id, action):
+    meta = next((m for m in all_shows() if m['id'] == show_id), None)
+    if not meta or not meta.get('runtime'):
+        raise ValueError('This show has no managed preview server.')
+    result = runtime.action(STATE, meta['runtime'], action)
+    if action != 'stop':
+        give_port(show_id)
+    return result
+
+
+@serialized
+def retire_group(group_id, event, evidence):
+    if event not in ('dev','production','superseded') or not isinstance(evidence,str) or not evidence.strip():
+        raise ValueError('Retirement requires a milestone and nonempty verification evidence.')
+    members = [m for m in all_shows() if m.get('group',m['id']) == group_id]
+    if not members:
+        return []
+    for meta in members:
+        life = meta.get('lifecycle', {})
+        condition = life.get('retire_after','manual')
+        if life.get('retain') or not (condition == event or (condition == 'dev' and event == 'production')):
+            raise ValueError('This group includes a retained preview or a different retirement condition.')
+    # Stop all exclusive jobs before removing any references; a stop failure
+    # leaves the complete group available for diagnosis and retry.
+    ids = {m['id'] for m in members}
+    remaining = {m.get('runtime',{}).get('id') for m in all_shows() if m['id'] not in ids}
+    recipes = {m['runtime']['id']:m['runtime'] for m in members if m.get('runtime')}
+    for key, recipe in recipes.items():
+        if key not in remaining:
+            runtime.cleanup(STATE, recipe)
+    receipt = {'group':group_id,'event':event,'evidence':evidence.strip(),
+               'retired_at':time.strftime('%Y-%m-%d %H:%M:%S'), 'shows':members}
+    receipts = STATE / 'retired'
+    receipts.mkdir(parents=True, exist_ok=True)
+    pending = receipts / (uuid.uuid4().hex + '.pending')
+    pending.write_text(json.dumps(receipt, indent=2))
+    removed = remove_group(group_id)
+    pending.rename(pending.with_suffix('.json'))
+    return removed
 
 
 def stopped_shows():
@@ -462,6 +509,10 @@ def create_show(target, title=None, entry=None, key=None, manifest=None, publish
     if manifest and not manifest_path.is_file():
         raise SystemExit('agent-show: manifest file does not exist')
     specification, views = registry.read_manifest(manifest_path, root, actual_entry)
+    try:
+        lifecycle, recipe = runtime.validate(specification, target, {5173, 8774, PORT, *LIVE_PORTS})
+    except (ValueError, TypeError, OSError) as error:
+        raise SystemExit('agent-show: invalid lifecycle or runtime: ' + str(error))
     name = title or specification.get('title') or name
     key = key or specification.get('key')
     show_id = f"{stamp}-{slugify(name)}"
@@ -504,6 +555,10 @@ def create_show(target, title=None, entry=None, key=None, manifest=None, publish
     if publisher:
         meta['publisher'] = {'label': publisher}
     registry.enrich(meta, STATE, key)
+    if lifecycle is not None:
+        meta['lifecycle'] = lifecycle
+    if recipe is not None:
+        meta['runtime'] = runtime.identify(STATE, meta['group'], recipe)
     (pending / 'meta.json').write_text(json.dumps(meta, indent=2))
     pending.rename(show_dir)
     if live_target(meta):
@@ -675,7 +730,8 @@ def cmd_show(args):
         for view in meta['views']:
             print(f"  {view['identity']['name']}: {remote}/#show={meta['id']}&view={urllib.parse.quote(view['id'])}")
     if port:
-        print(f"(live on port {port}, from {meta['url']}; keep that server running)")
+        ownership = 'managed preview; start it with the Stage play control' if meta.get('runtime') else 'keep that server running'
+        print(f"(live on port {port}, from {meta['url']}; {ownership})")
         if remote and not tailnet_origin(port):
             print(f"(not on the phone until: tailscale serve --bg --https={port} http://127.0.0.1:{port})")
     elif meta["kind"] == "link":
@@ -688,11 +744,32 @@ def cmd_show(args):
 
 
 def cmd_list(_args):
+    if getattr(_args, 'json', False):
+        print(json.dumps(all_shows(), indent=2))
+        return 0
     for meta in all_shows():
         print(f"{meta['identity']['name']}  {meta['created']}  {meta['id']}  {meta['title']}  {show_path(meta)}")
         for view in meta['views']:
             print(f"  {view['identity']['name']}  {view['title']}")
     return 0
+
+
+def cmd_runtime(args):
+    try:
+        print(json.dumps({'runtime_status':runtime_action(args.id, args.action)}))
+        return 0
+    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+
+
+def cmd_retire(args):
+    try:
+        print(json.dumps({'removed':retire_group(args.group, args.event, args.evidence)}))
+        return 0
+    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        print(str(error), file=sys.stderr)
+        return 1
 
 
 def cmd_clear(args):
@@ -764,7 +841,7 @@ class Handler(BaseHTTPRequestHandler):
                 removed = clear_stopped()
             else:
                 return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
-        except OSError:
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             return self.send_body(json.dumps({"error": "Could not remove saved files. Try again."}).encode(),
                                   "application/json", HTTPStatus.INTERNAL_SERVER_ERROR)
         status = HTTPStatus.OK if removed or not (one or group) else HTTPStatus.NOT_FOUND
@@ -785,7 +862,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/shows":
             shows = all_shows()
             checkouts = {}
+            runtimes = {}
             for meta in shows:
+                recipe = meta.pop('runtime', None)
+                if recipe:
+                    if recipe['id'] not in runtimes:
+                        runtimes[recipe['id']] = runtime.status(STATE, recipe)
+                    meta['runtime_status'] = runtimes[recipe['id']]
+                    meta['runtime_id'] = recipe['id']
                 if live_target(meta):
                     meta["live"] = True
                     target_port = live_target(meta)[1]
@@ -813,6 +897,14 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/live/<id>: give that show a live port (it had lost its own)."""
         if self.stranger():
             return None
+        route = re.fullmatch(r"/api/runtime/([^/]+)/(start|restart|stop)", urllib.parse.unquote(urllib.parse.urlparse(self.path).path))
+        if route:
+            try:
+                result = {'runtime_status':runtime_action(*route.groups())}
+                status = HTTPStatus.OK
+            except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+                result, status = {'error':str(error)}, HTTPStatus.CONFLICT
+            return self.send_body(json.dumps(result).encode(), 'application/json', status)
         match = re.fullmatch(r"/api/live/([^/]+)", urllib.parse.unquote(urllib.parse.urlparse(self.path).path))
         port = give_port(match.group(1)) if match else None
         status = HTTPStatus.OK if port else HTTPStatus.CONFLICT
@@ -990,7 +1082,18 @@ def main(argv=None):
     show.add_argument("--no-open", action="store_true", help="do not open the stage in the agent browser")
     show.set_defaults(func=cmd_show)
     sub.add_parser("serve", help="run the stage server").set_defaults(func=cmd_serve)
-    sub.add_parser("list", help="list shows, newest first").set_defaults(func=cmd_list)
+    listing = sub.add_parser("list", help="list shows, newest first")
+    listing.add_argument('--json', action='store_true', help='include local recipes and lifecycle metadata')
+    listing.set_defaults(func=cmd_list)
+    control = sub.add_parser('runtime', help='control an explicitly owned preview server')
+    control.add_argument('id')
+    control.add_argument('action', choices=['start','restart','stop'])
+    control.set_defaults(func=cmd_runtime)
+    retire = sub.add_parser('retire', help='retire a group after a verified milestone')
+    retire.add_argument('group')
+    retire.add_argument('--event', required=True, choices=['dev','production','superseded'])
+    retire.add_argument('--evidence', required=True)
+    retire.set_defaults(func=cmd_retire)
     clear = sub.add_parser("clear", help="remove shows (default: live shows whose server has stopped)")
     clear.add_argument("ids", nargs="*", help="show ids from `list`")
     clear.add_argument("--all", action="store_true", help="remove every show")

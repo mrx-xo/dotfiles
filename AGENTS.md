@@ -407,6 +407,94 @@ do not retry through another URL opener. `--no-open` skips inspection entirely.
   `clear <id>` removes selected snapshots; `clear --all` removes everything.
   Snapshot storage grows until explicitly cleaned up.
 
+### Managed preview lifetime
+
+Stage is the temporary workbench; dev and production are the destinations.
+Add lifecycle context to every new `stage.json` (also for saved HTML). For a
+disposable local server, add a runtime recipe and publish its URL with
+`agent-show <url> --manifest <stage.json> --agent-label "<conversation>"`:
+
+```json
+{
+  "key": "feature-layout-study",
+  "lifecycle": {
+    "purpose": "Review the layout before implementing it in dev",
+    "feature": "feature-layout",
+    "retire_after": "dev",
+    "retain": false
+  },
+  "runtime": {
+    "argv": ["/absolute/path/to/executable", "argument"],
+    "cwd": "/absolute/path/to/preview-source"
+  }
+}
+```
+
+`argv` is a list, not a shell command. Use an absolute executable and working
+directory; the recipe must start a foreground server on the URL's port. No
+secrets in arguments/manifests. Jobs have a fixed tool PATH including Homebrew;
+use an explicit executable or a dedicated launcher script for other setup.
+Registration saves the recipe without starting it. In Shows, the play icon
+starts a managed preview; the circular arrow restarts it. A stopped selected
+preview also offers play. The nearest status reports progress and failures;
+repeat presses during a request do not launch duplicate servers. An unmanaged
+URL keeps its existing behavior and gets no process controls.
+
+Agents can start the saved recipe with:
+
+```sh
+python3 ~/.dotfiles/macos/scripts/agent-stage.py runtime <show-id> start
+```
+
+Use `restart` or `stop` for the same exact show. Stage launches each managed
+runtime as `com.marx.agent-stage.preview.<id>` under the user's `launchd` GUI
+domain. It survives the publishing command/conversation and a Stage reload.
+There is no automatic launch at login or crash restart: use the play control.
+Only a job's own listener or descendants count as running. A foreign listener
+causes a conflict; Stage never kills or adopts a process by port. Personal dev
+ports 5173/8774, Stage ports and privileged ports cannot be managed.
+
+Recipes and logs live in `~/.local/state/agent-stage/runtimes/<runtime-id>/`:
+`job.plist` and `server.log`. The local `list --json` includes full metadata for
+agents; `/api/shows` exposes status and lifecycle but omits the command recipe.
+HTTP controls accept only an existing show ID and start/restart/stop; recipe
+registration and retirement events are local CLI operations.
+
+After verifying integration/deployment, inspect the exact feature's groups:
+
+```sh
+python3 ~/.dotfiles/macos/scripts/agent-stage.py list --json
+```
+
+```sh
+python3 ~/.dotfiles/macos/scripts/agent-stage.py retire <group-id> --event dev --evidence "Verified this feature at its dev address"
+```
+
+Events are `dev`, `production`, `superseded`. `production` also satisfies a `dev`
+condition. Every revision must have a matching condition; any retained or
+unclassified/manual revision blocks milestone retirement. `retain: true` is for
+a continuing comparison, documented in `purpose`. A PR push/merge, age or a
+stopped server is not completion evidence. No background PR watcher/model is
+installed: the completing agent evaluates context and invokes retirement.
+Report any blocked retirement and its reason instead of bypassing retention.
+
+Retirement removes all revisions in that exact group and writes a receipt with
+verification evidence under `~/.local/state/agent-stage/retired/`. It stops jobs
+before removing references; stop failures keep the group for retry. A `.pending`
+receipt indicates interrupted file removal; inspect remaining group metadata
+and retry after resolving the filesystem error. Explicit bin/clear operations
+also stop a managed runtime on its last reference. Revisions with an identical
+recipe share a runtime; deleting an older revision preserves the shared process.
+Stage deletes only its snapshots, jobs and runtime files, never original source
+directories or worktrees. The completing agent separately removes its own
+disposable source after checking for other uses, and preserves shared dev servers.
+
+Verification: `python3 macos/scripts/tests/agent-stage-lifecycle.test.py`, the
+existing Stage Python suite, and `node --test macos/scripts/tests/agent-stage-runtime.test.cjs`.
+Deploy Python/helper/HTML together and restart only `com.marx.agent-stage`.
+To roll back, stop each managed preview first using its recorded ID, restore the
+three code files, and reload Stage. Old Stage cannot manage the new launchd jobs.
+
 ### Mobile previews and agent notes
 
 On phones, Stage uses one compact bar with the current identifier and icons
