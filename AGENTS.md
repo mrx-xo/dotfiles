@@ -315,6 +315,14 @@ when new work arrives. The **Jump to the newest show** arrow-to-bar icon button
 explicitly opens the latest submission; its tooltip names the show and count.
 Reload and browser Back/Forward preserve the selection through the URL.
 
+**Clear stage**, beneath the All shows heading, removes every show and saved
+version, including retained previews and entries hidden by the current search.
+The first press explains the scope; a second press within four seconds confirms.
+It stops Stage-owned preview jobs, preserves original source files and shared
+dev servers, and reports progress, errors or the cleared empty state. It is an
+explicit human override of retention, not a milestone-based retirement command.
+
+
 Each show and named view row also displays **Agent: <conversation label>**.
 `agent-show` captures the publishing agent's major-pane label through a
 read-only Emacs lookup using process ancestry, so agents sharing a working

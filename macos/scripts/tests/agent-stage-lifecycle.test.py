@@ -63,7 +63,7 @@ class LifecycleTest(unittest.TestCase):
             with self.assertRaises(OSError): self.m.remove_show(b['id'])
             self.assertEqual([m['id'] for m in self.m.all_shows()], [b['id']])
             cleanup.side_effect = None
-            self.m.remove_show(b['id'])
+            self.assertEqual(self.m.clear_all(), [b['id']])
         self.assertTrue(self.manifest.exists(), 'original source must survive')
 
     def test_milestone_requires_matching_condition_and_respects_any_retained_revision(self):

@@ -616,7 +616,21 @@ class StageTest(unittest.TestCase):
         self.assertEqual(self.delete(f"{origin}/api/shows/{made['files']}"), (200, {"removed": [made["files"]]}))
         self.assertEqual(self.titles(), ["running"])
         self.assertFalse((self.m.SHOWS / made["files"]).exists())
+        # Explicit clear-all includes live entries and all revisions, regardless
+        # of search/filter state. The bare DELETE above remains refused.
+        self.m.create_show(str(self.work), title='Another version')
+        self.assertEqual(self.delete(f"{origin}/api/shows?all=1", Origin="https://evil.example")[0], 403)
+        with patch.object(self.m.shutil, 'rmtree', side_effect=PermissionError('denied')):
+            self.assertEqual(self.delete(f"{origin}/api/shows?all=1")[0], 500)
+        self.assertEqual(len(self.m.all_shows()), 2)
+        status, result = self.delete(f"{origin}/api/shows?all=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(result['removed']), 2)
+        self.assertEqual(self.titles(), [])
+        self.assertTrue((self.work / 'index.html').exists())
+        self.assertEqual(self.delete(f"{origin}/api/shows?all=1"), (200, {'removed':[]}))
         # The command line does the same.
+        self.m.create_show('https://example.com', title='CLI check')
         self.assertEqual(self.m.main(["clear", "nope"]), 1)
         self.assertEqual(self.m.main(["clear", "--all"]), 0)
         self.assertEqual(self.titles(), [])

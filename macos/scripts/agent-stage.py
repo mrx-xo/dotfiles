@@ -407,6 +407,17 @@ def clear_stopped():
     return [m["id"] for m in stopped_shows() if remove_show(m["id"])]
 
 
+@serialized
+def clear_all():
+    """Explicit human removal of the entire library, including kept previews."""
+    shows = all_shows()
+    recipes = {m['runtime']['id']:m['runtime'] for m in shows if m.get('runtime')}
+    # Stop first so a failed job stop leaves every entry available for retry.
+    for recipe in recipes.values():
+        runtime.cleanup(STATE, recipe)
+    return [m['id'] for m in shows if remove_show(m['id'])]
+
+
 def sweep(now=None):
     """Offline entries remain in the library until explicitly removed."""
     return []
@@ -774,7 +785,7 @@ def cmd_retire(args):
 
 def cmd_clear(args):
     if args.all:
-        gone = [m["id"] for m in all_shows() if remove_show(m["id"])]
+        gone = clear_all()
     elif args.ids:
         gone = [i for i in args.ids if remove_show(i)]
         for missing in sorted(set(args.ids) - set(gone)):
@@ -839,6 +850,8 @@ class Handler(BaseHTTPRequestHandler):
                 removed = [one.group(1)] if remove_show(one.group(1)) else []
             elif path == "/api/shows" and urllib.parse.parse_qs(url.query).get("stopped") == ["1"]:
                 removed = clear_stopped()
+            elif path == "/api/shows" and urllib.parse.parse_qs(url.query).get("all") == ["1"]:
+                removed = clear_all()
             else:
                 return self.send_body(b"Not found", "text/plain", HTTPStatus.NOT_FOUND)
         except (OSError, ValueError, subprocess.TimeoutExpired):

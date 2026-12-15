@@ -118,7 +118,7 @@
   nav details { margin-left:12px; }
   nav summary { min-height:44px; align-content:center; cursor:pointer; color:#bab6af; padding:8px; }
   #delete-status { position:sticky; top:0; z-index:1; margin:0; padding:12px; background:var(--bar); border-bottom:1px solid var(--line); line-height:1.5; }
-  nav .item button.rm[aria-busy=true] { background:#2d2518; color:var(--accent); }
+  nav .item button.rm[aria-busy=true], nav button.sweep[aria-busy=true] { background:#2d2518; color:var(--accent); }
   button.runtime-control { flex:none; width:44px; min-height:44px; align-self:center; }
   button.runtime-control svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; }
   button.runtime-control[aria-busy=true] { background:#2d2518; color:var(--accent); }
@@ -190,6 +190,7 @@
       <button id="collapse-all" type="button" aria-label="Collapse all" title="Collapse all"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4 4 4 4-4M4 12h16m-12 8 4-4 4 4"/></svg></button>
       <button id="close-library" aria-label="Close show picker" title="Close show picker">&#215;</button>
     </div></div>
+    <div class="tools"><button id="clear-stage" class="sweep" type="button" aria-label="Clear stage" title="Clear stage">Clear stage</button></div>
     <span id="expansion-status" class="sr-only" role="status"></span>
     <label class="search"><span>Find by name, animal, color, project, agent, worktree or server</span><input id="search" type="search" placeholder="Try Cobra or recommendations" autocomplete="off"></label>
     <p id="delete-status" role="status" hidden></p>
@@ -561,6 +562,7 @@ const TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
   'M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M9 7V4h6v3"/></svg>';
 let armed = null;  // {key, timer}
 const removing = new Set();
+let stageCleared = false;
 function deleteStatus(text) {
   const status = document.getElementById('delete-status');
   status.textContent = text; status.hidden = !text;
@@ -598,6 +600,10 @@ function emptyState() {
     '<h1>Nothing on the stage</h1>' +
     '<p>The next thing an agent shows appears here by itself, on every device that has the stage open.</p>' +
     '<p>Ask an agent to show you its work, or run<br><code>agent-show &lt;file | folder | url&gt;</code></p></div>';
+  if (stageCleared) {
+    const status = document.createElement('p'); status.setAttribute('role','status');
+    status.textContent = 'Stage cleared.'; box.firstElementChild.prepend(status);
+  }
   return box;
 }
 async function removeShow(id, whole = false) {
@@ -606,6 +612,12 @@ async function removeShow(id, whole = false) {
   if (!response.ok || !result.removed?.length) throw Error(result.error || 'Could not remove this show. Try again.');
 }
 function clearStopped() { return fetch('/api/shows?stopped=1', {method: 'DELETE'}); }
+async function clearStage() {
+  const response = await fetch('/api/shows?all=1', {method:'DELETE'});
+  const result = await response.json();
+  if (!response.ok || !Array.isArray(result.removed)) throw Error(result.error || 'Could not clear every show. Try again.');
+  stageCleared = true; current = null; selectedView = ''; remember(); delete view.dataset.id;
+}
 function render() {
   updateWorktreeContext();
   const i = shows.findIndex(s => s.id === current);
@@ -625,6 +637,7 @@ function render() {
     return;
   }
   pop.removeAttribute('aria-disabled');
+  stageCleared = false;
   title.textContent = show.title;
   const summary = worktreeSummary(show);
   when.textContent = summary || label(show);
@@ -802,6 +815,10 @@ function renderLibrary() {
   const canExpand = shows.some(s => s.views?.length) || groups.size < shows.length;
   document.getElementById('expand-all').disabled = !canExpand;
   document.getElementById('collapse-all').disabled = !canExpand;
+  const clear = document.getElementById('clear-stage');
+  clear.innerHTML = TRASH + '<span>' + (removing.has('all') ? 'Clearing…' : armed?.key === 'all' ? 'Confirm clear' : 'Clear stage') + '</span>';
+  twoPress(clear, 'all', 'Press Clear stage again to remove all shows (' + shows.length + ' saved versions), including kept previews, and stop their managed servers. Original source files and shared dev servers stay.',
+    'Clear stage', clearStage, 'Stage cleared.');
   if (focusKey) (library.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]') || search).focus({preventScroll:true});
 }
 const panels = [
