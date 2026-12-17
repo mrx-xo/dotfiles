@@ -30,12 +30,13 @@ import urllib.request
 PORT = int(os.environ.get("AGENT_BROWSER_PORT", "9333"))
 TIMEOUT = 5
 STATE = Path.home() / '.local/state/agent-stage'
+STAGE_SCRIPT = Path.home() / 'src/stage/agent-stage.py'
 _OPEN_LOCK = threading.Lock()
 
 
 @functools.lru_cache(maxsize=1)
 def stage_module():
-    spec = importlib.util.spec_from_file_location('agent_stage', Path(__file__).resolve().with_name('agent-stage.py'))
+    spec = importlib.util.spec_from_file_location('agent_stage', STAGE_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -49,6 +50,9 @@ def stage_destination(url):
     """Return a shell URL for Stage/preview links, or None for ordinary URLs."""
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ('http', 'https'):
+        return None
+    # A fresh Mac may have browser tooling before the private checkout.
+    if not STAGE_SCRIPT.is_file():
         return None
     stage = stage_module()
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)

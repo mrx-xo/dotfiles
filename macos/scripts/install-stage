@@ -1,0 +1,18 @@
+#!/bin/bash
+# Install just the Stage integration. Reload the launchd job as documented
+# in ~/src/stage/RUNBOOK.md when the installed arguments change.
+set -euo pipefail
+stage="$HOME/src/stage"
+macos="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ ! -x "$stage/agent-show" || ! -f "$stage/agent-stage.py" ]]; then
+    echo "Install the private Stage checkout at $stage first." >&2
+    exit 1
+fi
+/usr/bin/python3 "$stage/agent-stage.py" --help >/dev/null
+mkdir -p "$HOME/.local/bin" "$HOME/Library/Logs/agent-stage" "$HOME/Library/LaunchAgents"
+plist="$HOME/Library/LaunchAgents/com.marx.agent-stage.plist"
+tmp="$(mktemp "$plist.XXXXXX")"
+sed "s|__HOME__|$HOME|g" "$macos/launchd/com.marx.agent-stage.plist" > "$tmp"
+plutil -lint "$tmp" >/dev/null
+mv "$tmp" "$plist"
+ln -sfn "$stage/agent-show" "$HOME/.local/bin/agent-show"
