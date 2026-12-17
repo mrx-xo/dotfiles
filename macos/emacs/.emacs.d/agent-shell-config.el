@@ -1254,6 +1254,11 @@ with  secret --cache \"gemini-api-token\"."
 
 
 
+        ;; Local Caveman opt-in applies after provider environments and MCPs.
+        ;; Batch checks and machines without the local marker stay unchanged.
+        (require 'caveman-trial)
+        (unless noninteractive (caveman-trial-initialize))
+
         ;; ── One prompt symbol for every agent ───────────────────
         ;; Upstream gives each provider its own verbose prompt ("Claude> ",
         ;; "Codex> ", "Gemini> ", "OpenCode> ", ...).  In a 30%-wide agent

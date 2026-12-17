@@ -343,6 +343,8 @@ a regression here would silently bring that back."
 
 (ert-deftest config-test-mr-x-agent-shell-functions ()
   "Critical agent-shell custom functions should be defined."
+  (should (fboundp 'caveman-trial-initialize))
+  (should (file-executable-p caveman-trial-codex-wrapper))
   (should (fboundp 'mr-x/agent-shell-toggle))
   (should (fboundp 'mr-x/agent-shell-new-smart))
   (should (fboundp 'mr-x/agent-shell-clone))

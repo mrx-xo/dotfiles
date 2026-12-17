@@ -84,6 +84,47 @@ they live in the private docs repo as `~/docs/agents/core.md` (every agent) and
 installed CLI agent is pointed at them by
 `macos/scripts/wire-agent-instructions.sh`, which `bootstrap.sh` runs.
 
+### Caveman compression in agent-shell
+
+`lisp/caveman-trial.el` in the macOS Emacs tree routes new Claude and Codex
+sessions through an existing local Caveman installation. It is opt-in per
+machine: `~/.local/share/caveman-trial/enabled` remembers the choice across
+Emacs starts. Batch checks do not start the proxy. Other machines without
+the marker remain unchanged.
+
+Prerequisites in `~/.local/share/caveman-trial/`: executable
+`bin/caveman-proxy`, `bin/caveman-mcp` and `start.sh`. The current trial uses
+Caveman v5.1.0, bound to loopback port 8787, with `CAVEMAN_MODE=compress`,
+`CAVEMAN_RECOVERY=mcp`, `CAVEMAN_OFFLINE=1`, `CAVEMAN_CACHE_WARM=off`,
+`CAVEMAN_TELEMETRY=0`, `DO_NOT_TRACK=1` and `CAVE_NO_KEYCHAIN=1`.
+These local binaries, launcher and recovery database are not distributed by
+dotfiles; enabling reports missing prerequisites before changing routing.
+
+- `M-x caveman-trial-enable` enables both providers and persists the choice.
+- `M-x caveman-trial-disable` restores owned settings and removes the marker.
+- `M-x caveman-trial-stats` shows aggregate local proxy statistics.
+
+Only newly started sessions take the changed route. Existing sessions keep
+their launch settings. Disabling does not stop the shared proxy or delete
+recovery data, because running sessions may still need them.
+
+Claude uses the Anthropic route. Codex selects `macos/scripts/codex-caveman`
+through `CODEX_PATH`; the wrapper adds a process-local provider using the
+existing ChatGPT login and HTTP Responses streaming. Model and effort remain
+selected by Codex/agent-shell. Terminal Codex configuration is unchanged.
+The native WebSocket route passed synthetic tool output through unchanged in
+testing; HTTP streaming compressed it and `caveman_retrieve` recovered the
+original line. The wrapper labels requests as Codex for stream completion
+handling and per-agent statistics. Both providers receive the recovery MCP.
+
+If startup warns or new sessions cannot connect, inspect
+`~/.local/share/caveman-trial/proxy.log` and run the installation's `start.sh`,
+then enable again or disable and start a fresh direct session. Do not restart
+Emacs or stop a proxy used by existing conversations. A successful enable
+checks executable availability and a listening port; it is not an upstream
+authentication check. Focused tests are `tests/caveman-trial-test.el` under
+the Emacs tree and `python3 macos/scripts/tests/codex-caveman.test.py`.
+
 ### agent-inbox (phone screenshots → Emacs)
 
 Telegram bot → local daemon → `~/agent-inbox/` → armed agent-shell buffer.
