@@ -23,7 +23,8 @@ SHOWN = re.compile(r"\bagent-(show|open)\b")
 
 REASON = (
     "Your final message asks Marcos to open a local page himself, and this "
-    "turn never showed it. Run `agent-show <file|folder|url> --title \"...\"` "
+    "turn never showed it. Prepare the required preview evidence per "
+    "~/src/stage/RUNBOOK.md, Dev-based previews. Run `agent-show <file|folder|url> --manifest <stage.json> --title \"...\"` "
     "(it puts the page on the stage and brings the stage up without taking "
     "focus), then give the stage URL it prints and one to three screenshots "
     "inline. Rule: ~/docs/agents/core.md, \"Showing work and opening URLs\". "
