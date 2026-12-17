@@ -70,13 +70,17 @@
     (should (= (point) (line-beginning-position)))
     (should (text-property-any (point) (line-end-position) 'diff-haven-ask-anim t))))
 
-(ert-deftest quick-ask-response-map-has-four-exits ()
-  ;; The answer is read in normal state, where the four exits live; the
+(ert-deftest quick-ask-response-map-keeps-the-answer-actions ()
+  ;; The answer is read in normal state, where the answer actions live; the
   ;; follow-up is typed in the input line, whose own map asks with the key
   ;; that asks the first question.
   (let ((normal (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal)))
-    (dolist (binding '(("q" . mr-x/quick-ask--dismiss)
-                       ("c" . mr-x/quick-ask--surface-session)
+    (dolist (map (list normal mr-x/quick-ask-response-map mr-x/quick-ask-waiting-map))
+      (dolist (key '("q" "<escape>"))
+        (should-not (memq (lookup-key map (kbd key))
+                          '(mr-x/quick-ask--dismiss mr-x/quick-ask--abort)))))
+    (should (eq (lookup-key mr-x/quick-ask-waiting-map (kbd "C-g")) #'mr-x/quick-ask--abort))
+    (dolist (binding '(("c" . mr-x/quick-ask--surface-session)
                        ("u" . mr-x/quick-ask--park)
                        ("y" . mr-x/quick-ask--copy)))
       (should (eq (lookup-key normal (kbd (car binding))) (cdr binding)))
@@ -225,16 +229,36 @@
 
 (ert-deftest quick-ask-dismiss-hides-child-frame-without-losing-panes ()
   (diff-haven-session-test--with s
-    (let ((buf (get-buffer-create "*quick-ask*")) hidden)
-      (with-current-buffer buf
-        (setq-local mr-x/quick-ask--posframe t
-                    mr-x/quick-ask--source-buffer (diff-haven-session-new-buffer s))
-        (cl-letf (((symbol-function 'posframe-hide) (lambda (b) (setq hidden b))))
-          (mr-x/quick-ask--dismiss)))
-      (should hidden)
-      (should-not (buffer-live-p buf))
-      (should (window-live-p (diff-haven-session-new-window s))))))
-
+    (select-window (diff-haven-session-new-window s))
+    (let* ((key (kbd "C-c C-k"))
+           (before (key-binding key))
+           (source (current-buffer))
+           (mr-x/quick-ask-notification nil)
+           hidden)
+      (cl-letf (((symbol-function 'mr-x/quick-ask--show)
+                 (lambda (buf) (with-current-buffer buf (setq mr-x/quick-ask--posframe t))))
+                ((symbol-function 'posframe-hide) (lambda (b) (setq hidden b))))
+        (unwind-protect
+            (progn
+              (mr-x/quick-ask)
+              (with-current-buffer "*quick-ask*"
+                (should (eq (key-binding key) #'mr-x/quick-ask--dismiss))
+                (should (string-match-p "C-c C-k +dismiss" (buffer-string))))
+              (should (eq (key-binding key) #'mr-x/quick-ask--dismiss))
+              (mr-x/quick-ask-hide)
+              (setq hidden nil mr-x/quick-ask-notification 'ready)
+              (with-current-buffer source
+                (should (eq (key-binding key) #'mr-x/quick-ask--dismiss))
+                (call-interactively (key-binding key)))
+              (should hidden)
+              (should-not mr-x/quick-ask-notification)
+              (should-not (get-buffer "*quick-ask*"))
+              (should (window-live-p (diff-haven-session-new-window s)))
+              (should (eq (key-binding key) before))
+              (mr-x/quick-ask)
+              (kill-buffer "*quick-ask*")
+              (should (eq (key-binding key) before)))
+          (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*")))))))
 
 (ert-deftest quick-ask-park-survives-source-navigation ()
   (diff-haven-session-test--with s

@@ -2664,11 +2664,9 @@ In a review a finished answer is (QUESTION ANSWER ID), ID its thread entry.")
           (define-key map (kbd "C-g") #'mr-x/quick-ask--abort)
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
-          (define-key map (kbd "q") #'mr-x/quick-ask--abort)
           (define-key map (kbd "C-c C-c") #'mr-x/quick-ask--abort)
-          (define-key map (kbd "<escape>") #'mr-x/quick-ask--abort)
           map)
-        "Keymap active while waiting for Claude response. All keys abort.")
+        "Keymap while waiting for an answer.  C-g aborts.")
 
       ;; Permission requests from the hidden agent: reads go through, the
       ;; rest ask in the box (lisp/quick-ask-permission.el).  The package's
@@ -2701,10 +2699,8 @@ In a review a finished answer is (QUESTION ANSWER ID), ID its thread entry.")
       (defvar mr-x/quick-ask-response-map
         (let ((map (make-keymap)))
           (suppress-keymap map t)
-          (define-key map (kbd "q") #'mr-x/quick-ask--dismiss)
           (define-key map (kbd "RET") #'mr-x/quick-ask--dismiss)
           (define-key map (kbd "<return>") #'mr-x/quick-ask--dismiss)
-          (define-key map (kbd "<escape>") #'mr-x/quick-ask--dismiss)
           (define-key map (kbd "C-g") #'mr-x/quick-ask--dismiss)
           (define-key map (kbd "j") #'next-line)
           (define-key map (kbd "k") #'previous-line)
@@ -2726,8 +2722,23 @@ In a review a finished answer is (QUESTION ANSWER ID), ID its thread entry.")
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
           map)
-        "Keymap for response viewing. q dismiss, r again, R reset+again, C surface agent-shell.
+        "Keymap for response viewing. C-c C-k dismiss, r again, R reset+again, C surface agent-shell.
 In a review, f makes a fix request from an answer.")
+
+      (define-minor-mode mr-x/quick-ask-open-mode
+        "Dismiss Quick Ask from any window while its box exists."
+        :global t
+        :group 'convenience
+        :keymap (let ((map (make-sparse-keymap)))
+                  (define-key map (kbd "C-c C-k") #'mr-x/quick-ask--dismiss)
+                  map))
+
+      (defun mr-x/quick-ask--closed ()
+        "Release the dismissal key and any pending hidden-box notice."
+        (mr-x/quick-ask-open-mode -1)
+        (when mr-x/quick-ask--thinking-timer
+          (cancel-timer mr-x/quick-ask--thinking-timer))
+        (when mr-x/quick-ask-notification (mr-x/quick-ask--notify nil)))
 
       ;; Major mode
       (define-derived-mode mr-x/quick-ask-mode fundamental-mode "QuickAsk"
@@ -2777,7 +2788,6 @@ In a review, f makes a fix request from an answer.")
       (with-eval-after-load 'evil
         (evil-set-initial-state 'mr-x/quick-ask-mode 'insert)
         (evil-define-key 'normal mr-x/quick-ask-response-map
-          (kbd "q") #'mr-x/quick-ask--dismiss
           (kbd "RET") #'mr-x/quick-ask--dismiss
           (kbd "r") #'mr-x/quick-ask--restart
           (kbd "R") #'mr-x/quick-ask--reset-and-restart
@@ -2877,7 +2887,7 @@ In a review, f makes a fix request from an answer.")
         (message "Quick Ask: aborted"))
 
       (defun mr-x/quick-ask--dismiss ()
-        "Close the response and restore focus to its source window."
+        "Close Quick Ask and restore focus to its source window."
         (interactive)
         (let ((buf (get-buffer "*quick-ask*")))
           (when (buffer-live-p buf)
@@ -4015,6 +4025,8 @@ The answer at point, else the box's latest finished answer: the chat's
                 (erase-buffer)
                 (remove-overlays)
                 (mr-x/quick-ask-mode)
+                (add-hook 'kill-buffer-hook #'mr-x/quick-ask--closed nil t)
+                (mr-x/quick-ask-open-mode 1)
                 (setq mr-x/quick-ask--phase 'input)
                 (setq buffer-read-only nil)
                 ;; Save source context
@@ -4073,7 +4085,8 @@ The answer at point, else the box's latest finished answer: the chat's
                 (let ((end (point)))
                   (insert "\n" (diff-haven-panel-ask-footer
                                 '(("RET" "ask" fg) ("S-RET" "newline" dim) ("C-c f" "file" dim)
-                                  ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim) ("C-g" "cancel" dim))))
+                                  ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim) ("C-g" "cancel" dim)
+                                  ("C-c C-k" "dismiss" dim))))
                   (mr-x/quick-ask--make-field mr-x/quick-ask--input-start end))))
 
             ;; A popup at point, or the bottom window (C-c C-t switches).
