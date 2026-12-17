@@ -487,6 +487,7 @@ that predates the catalogue."
 
 (ert-deftest syzygy-fork-json-probe ()
   "Probing reports support without trying to fork."
+  (dolist (renamed '(nil t))
   (let ((buffer (generate-new-buffer "syzygy-fork-test-probe")))
     (unwind-protect
         (progn
@@ -497,17 +498,18 @@ that predates the catalogue."
             (dolist (supported '(t nil))
               (with-current-buffer buffer
                 (setq-local agent-shell--state
-                            (list (cons :supports-session-fork supported)
+                            (list '(:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=syzygy-fork-startup"))))
+                                  (cons :supports-session-fork supported)
                                   '(:session . ((:id . "sess-1"))))))
               (let ((row (syzygy-recall-test--decode
                           (syzygy-fork-json
-                           (syzygy-recall-test--b64 (buffer-name buffer)) t))))
+                           (syzygy-recall-test--b64 (if renamed "syzygy-fork-startup" (buffer-name buffer))) t))))
                 (should (eq (alist-get 'ok row) t))
                 (should (eq (alist-get 'supported row)
                             (if supported t :false)))
                 (should (equal (alist-get 'bufferName row)
                                (buffer-name buffer)))))))
-      (kill-buffer buffer))))
+      (kill-buffer buffer)))))
 
 (ert-deftest syzygy-fork-json-unsupported ()
   "Unsupported forks return an error without creating a buffer."
@@ -552,6 +554,7 @@ that predates the catalogue."
 
 (ert-deftest syzygy-fork-json-round-trip ()
   "Fork natively in the new chat's own client, carry the label."
+  (dolist (renamed '(nil t))
   (syzygy-recall-test--without-rig
     (syzygy-recall-test--with-fake-major-pane ((source (generate-new-buffer "syzygy-fork-test-source"))
           (major-pane--labels (make-hash-table :test #'eq))
@@ -563,7 +566,8 @@ that predates the catalogue."
               (setq-local major-mode 'agent-shell-mode)
               (setq-local default-directory (file-name-as-directory temporary-file-directory))
               (setq-local agent-shell--state
-                          '((:supports-session-fork . t)
+                          '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=syzygy-fork-startup"))))
+                            (:supports-session-fork . t)
                             (:agent-config . ((:name . "Fake")))
                             (:session . ((:id . "sess-1"))))))
             (puthash source "Lab" major-pane--labels)
@@ -582,7 +586,7 @@ that predates the catalogue."
                        (lambda (&rest _) (ert-fail "Fork scheduled a timer"))))
               (let ((row (syzygy-recall-test--decode
                           (syzygy-fork-json
-                           (syzygy-recall-test--b64 (buffer-name source))))))
+                           (syzygy-recall-test--b64 (if renamed "syzygy-fork-startup" (buffer-name source)))))))
                 (should (equal (plist-get start-args :fork-session-id) "sess-1"))
                 (should-not (plist-member start-args :session-id))
                 (should (equal (plist-get start-args :config) '((:name . "Fake"))))
@@ -596,7 +600,7 @@ that predates the catalogue."
                 (should (equal (gethash source major-pane--labels) "Lab")))))
         (when (buffer-live-p new)
           (kill-buffer new))
-        (kill-buffer source)))))
+        (kill-buffer source))))))
 
 (ert-deftest syzygy-fork-json-request-failure-is-structured ()
   "An agent refusal on the resume strategy comes back as ok false with

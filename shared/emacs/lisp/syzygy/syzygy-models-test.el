@@ -115,6 +115,7 @@ Bind name, state, current, and models for BODY to inspect or change."
                     (should (equal model-id "two"))
                     (should (functionp on-failure))
                     (cl-incf calls)
+                    (setq current model-id)
                     (funcall on-success)))))
         (with-temp-buffer
           (should (equal (syzygy-models-test--decode
@@ -152,6 +153,7 @@ Bind name, state, current, and models for BODY to inspect or change."
                  (lambda (process seconds)
                    (should-not process)
                    (should (= seconds 0.1))
+                   (setq current "two")
                    (funcall callback))))
         (should (equal (syzygy-models-test--decode
                         (syzygy-model-set-json name "two"))
@@ -176,3 +178,31 @@ Bind name, state, current, and models for BODY to inspect or change."
 
 (provide 'syzygy-models-test)
 ;;; syzygy-models-test.el ends here
+
+;; Closest: syzygy-model-set-success. Acknowledgement without a state change
+;; is a distinct failure and must never become a false success on the phone.
+(ert-deftest syzygy-model-set-requires-confirmed-state ()
+  (syzygy-models-test--with-session
+    (cl-letf (((symbol-function 'agent-shell--config-option-set-model-id)
+               (lambda (&rest args) (funcall (plist-get args :on-success)))))
+      (let ((reply (syzygy-models-test--decode (syzygy-model-set-json name "two"))))
+        (should (eq (alist-get 'ok reply) :false))
+        (should (equal (alist-get 'current reply) "one"))))))
+
+;; Closest: models-json-lists-current-and-models and model-set-success.
+;; Renaming preserves the socket's startup name, unlike those exact-name cases.
+(ert-deftest syzygy-models-renamed-session-uses-multiplex-owner ()
+  (syzygy-models-test--with-session
+    (let ((startup "Codex @ rename-fixture<4>"))
+      (setf (alist-get :client state)
+            `((:environment-variables . (,(concat "ACP_MULTIPLEX_NAME=" startup)))))
+      (setq-local agent-shell--state state)
+      (should (equal (alist-get 'current (syzygy-models-test--decode
+                                         (syzygy-models-json startup))) "one"))
+      (cl-letf (((symbol-function 'agent-shell--config-option-set-model-id)
+                 (lambda (&rest args)
+                   (setq current (plist-get args :model-id))
+                   (funcall (plist-get args :on-success)))))
+        (should (equal (syzygy-models-test--decode
+                        (syzygy-model-set-json startup "two"))
+                       '((ok . t) (current . "two"))))))))

@@ -27,7 +27,7 @@
 
 (defun syzygy-models-json (buffer-name)
   "Return BUFFER-NAME's models as base64 JSON, or nil if not live."
-  (when-let* ((buffer (get-buffer buffer-name)))
+  (when-let* ((buffer (syzygy-bridge-session-buffer buffer-name)))
     (with-current-buffer buffer
       (when-let* ((state (syzygy-models--live-state)))
         (syzygy-bridge-encode-json
@@ -58,7 +58,12 @@
              :model-id model-id
              :on-success (lambda ()
                            (unless result
-                             (setq result `((ok . t) (current . ,model-id)))))
+                             (let ((actual (agent-shell--current-model-id state)))
+                               (setq result
+                                     (if (equal actual model-id)
+                                         `((ok . t) (current . ,actual))
+                                       `((ok . :false) (current . ,(or actual ""))
+                                         (error . "Agent did not apply the requested model")))))))
              :on-failure (lambda (err _raw)
                            (unless result
                              (setq result
@@ -77,7 +82,7 @@
 (defun syzygy-model-set-json (buffer-name model-id)
   "Set BUFFER-NAME's MODEL-ID and return base64 JSON, or nil if not live.
 Wait at most about 15 seconds for the asynchronous model callback."
-  (when-let* ((buffer (get-buffer buffer-name)))
+  (when-let* ((buffer (syzygy-bridge-session-buffer buffer-name)))
     (with-current-buffer buffer
       (when-let* ((state (syzygy-models--live-state)))
         (syzygy-bridge-encode-json

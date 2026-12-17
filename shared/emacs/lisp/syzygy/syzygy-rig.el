@@ -24,6 +24,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'syzygy-state)
+(require 'syzygy-bridge)
 (require 'syzygy-launch)
 (require 'syzygy-recall)
 (require 'syzygy-live)
@@ -477,7 +478,7 @@ even if confirmation fails."
 
 (defun meta-agent-shell-close-session (buffer-name)
   "Kill BUFFER-NAME's agent-shell session.  Called by acp-mobile /api/kill."
-  (when-let ((buf (get-buffer buffer-name)))
+  (when-let ((buf (syzygy-bridge-session-buffer buffer-name)))
     (with-current-buffer buf
       (setq agent-shell-on-exit nil))
     (let ((kill-buffer-query-functions nil))
