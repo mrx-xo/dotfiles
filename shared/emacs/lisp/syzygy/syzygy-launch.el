@@ -55,6 +55,62 @@ session. Clear an entry to re-read it.")
                       (call-process program nil (list (current-buffer) nil) nil "models")))
           (buffer-string))))))
 
+(defun syzygy-launch--codex-model-choices ()
+  "Read Codex model/list on this machine, without creating a conversation.
+Use the installed CLI's account and configuration. Bound discovery to five
+seconds and always stop our subprocess; failure returns nil. No catalogue
+is retained between requests."
+  (when-let* ((program (executable-find "codex")))
+    (let ((deadline (+ (float-time) 5)) process stderr pending result done)
+      (unwind-protect
+          (condition-case nil
+              (progn
+                (setq process
+                      (make-process
+                       :name "syzygy-codex-models" :buffer nil :noquery t
+                       :command (list program "app-server")
+                       :connection-type 'pipe :coding 'utf-8-unix
+                       :stderr (setq stderr (generate-new-buffer " *syzygy-model-discovery-errors*"))
+                       :filter
+                       (lambda (proc chunk)
+                         (setq pending (concat pending chunk))
+                         (while (string-match "\n" pending)
+                           (let* ((line (substring pending 0 (match-beginning 0)))
+                                  (_ (setq pending (substring pending (match-end 0))))
+                                  (reply (ignore-errors
+                                           (json-parse-string line :object-type 'alist
+                                                              :array-type 'list :null-object nil))))
+                             (cond
+                              ((alist-get 'error reply) (setq done t result nil))
+                              ((equal (alist-get 'id reply) 1)
+                               (process-send-string proc "{\"method\":\"initialized\",\"params\":{}}\n")
+                               (process-send-string proc "{\"id\":2,\"method\":\"model/list\",\"params\":{}}\n"))
+                              ((equal (alist-get 'id reply) 2)
+                               (let ((page (alist-get 'result reply)))
+                                 (setq result (append result (alist-get 'data page)))
+                                 (if-let* ((cursor (alist-get 'nextCursor page)))
+                                     (process-send-string
+                                      proc (concat (json-serialize
+                                                    `((id . 2) (method . "model/list")
+                                                      (params . ((cursor . ,cursor))))) "\n"))
+                                   (setq done t))))))))))
+                (process-send-string
+                 process "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"syzygy\",\"version\":\"1\"}}}\n")
+                (while (and (not done) (process-live-p process) (< (float-time) deadline))
+                  (accept-process-output process 0.05))
+                (when (and done result)
+                  (vconcat
+                   (delq nil
+                         (mapcar (lambda (model)
+                                   (when (and (stringp (alist-get 'model model))
+                                              (not (eq (alist-get 'hidden model) t)))
+                                     (syzygy-launch--choice
+                                      (alist-get 'model model) (alist-get 'displayName model)
+                                      (alist-get 'description model)))) result)))))
+            (error nil))
+        (when (and process (process-live-p process)) (delete-process process))
+        (when (buffer-live-p stderr) (kill-buffer stderr))))))
+
 (defun syzygy-launch--cli-model-choices (id)
   "Return CLI-advertised model choices for agent ID, or nil.
 Only OpenCode lists its models from the command line. The result is a
@@ -161,7 +217,7 @@ or use this rule for another agent."
                (equal actual (concat requested "-1m"))))))
 
 (defun syzygy-launch--catalog ()
-  "Build the launch catalogue without starting processes."
+  "Build launch choices from live discovery, sessions and saved presets."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (derived-mode-p 'agent-shell-mode)
@@ -173,12 +229,16 @@ or use this rule for another agent."
    (lambda (entry)
      (let* ((id (car entry)) (config (cdr entry))
             (cached (gethash id syzygy-launch--capabilities))
-            (cli (and (not cached) (syzygy-launch--cli-model-choices id)))
+            (cli (if (equal id "codex")
+                     (syzygy-launch--codex-model-choices)
+                   (and (not cached) (syzygy-launch--cli-model-choices id))))
             (options (copy-tree (or cached
                                     (and cli `((models . ,cli) (modes . []) (efforts . [])))
                                     '((models . []) (modes . []) (efforts . [])))))
             (tuples (seq-filter (lambda (p) (equal id (syzygy-presets--agent (nth 4 p))))
                                 (and (boundp 'mr-x/agent-shell-presets) mr-x/agent-shell-presets))))
+       ;; Discovery owns model availability; presets only save combinations.
+       (when cli (setf (alist-get 'models options) cli))
        ;; Cold agents need preset choices.  Warm catalogues are authoritative:
        ;; do not advertise unsupported preset values as if the agent offered them.
        (dolist (pair '((models . 2) (modes . 3) (efforts . 5)))
@@ -213,7 +273,7 @@ or use this rule for another agent."
            (name . ,(if (equal id "claude") "Claude Code"
                       (or (map-elt config :mode-line-name) id)))
            ,@options
-           (source . ,(cond (cached "advertised") (cli "cli") (t "presets")))
+           (source . ,(cond (cli "cli") (cached "advertised") (t "presets")))
            (defaults . ((model . ,(if (syzygy-launch--known (alist-get 'models options) model)
                                      model ""))
                         (mode . ,(if (syzygy-launch--known (alist-get 'modes options) mode)

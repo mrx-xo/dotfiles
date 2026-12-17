@@ -390,8 +390,22 @@ text never becomes a path.
 
 `syzygy-launch.el` supplies `POST /api/launch-options` from configured agents,
 rig presets, and advertised live-session choices. The daemon retains the
-last advertised catalogue for agents whose chats have closed; before any
-chat has advertised choices, only its preset choices are available.
+last advertised catalogue for agents whose chats have closed. Codex queries
+its installed `app-server` with `model/list` on every catalogue request,
+including pagination, without creating a chat. Discovery uses that machine's
+default CLI account, has a five-second deadline, and stops its subprocess.
+These models replace cached session and preset models; presets remain saved
+combinations. If discovery fails, advertised choices or cold preset choices
+remain the fallback. OpenCode uses its CLI catalogue; other cold agents use
+presets until a session advertises choices. Reopen New Chat to refresh.
+Existing-chat model switches use that session's advertised choices and only
+report success when the agent's resulting model ID matches the selection.
+Session action validation accepts the `Agent @ project: title` names produced
+by Major Pane, including model discovery, switching and closing a chat.
+Sockets retain their startup `ACP_MULTIPLEX_NAME` after a buffer rename.
+Model, close and fork bridges resolve that exact name through the owning live
+client, accepting only one matching buffer. A reused name with multiple
+candidates is refused rather than closing or changing the wrong chat.
 Explicit `POST /api/spawn` settings are validated against this catalogue.
 Model, permissions, and effort must be confirmed before the optional first
 message is submitted. The response identifies the exact created buffer.

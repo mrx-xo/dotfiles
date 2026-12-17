@@ -946,8 +946,8 @@ The agent answers in milliseconds; the cap only keeps a dead agent
 from wedging the daemon inside a server eval.")
 
 (defun syzygy-fork--chat-buffer (name)
-  "Return the live agent-shell buffer called NAME, or nil."
-  (let ((buffer (and name (get-buffer name))))
+  "Return NAME's live agent-shell buffer, including its startup name."
+  (let ((buffer (syzygy-bridge-session-buffer name)))
     (and (buffer-live-p buffer)
          (eq (buffer-local-value 'major-mode buffer) 'agent-shell-mode)
          buffer)))

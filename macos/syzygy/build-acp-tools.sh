@@ -137,7 +137,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local 56bd194 (complete readable tool inputs and outputs, safe multiline JSON, syntax colors and source copy)
 # + local e630eff (bounded syntax highlighting for identifiable completed tool output)
 # + local f4b1cc7 (Emacs code palette, lexical token roles and darker code backgrounds)
-ACP_MOBILE_COMMIT="f4b1cc7038be2bdc4611f86f4196548e8083fc07"
+# + local db84cdb (allow colon-delimited chat titles in model and kill actions)
+ACP_MOBILE_COMMIT="db84cdb3cc73396f383f34f68d474288844f9351"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).

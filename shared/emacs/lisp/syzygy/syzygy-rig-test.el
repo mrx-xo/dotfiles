@@ -239,3 +239,26 @@ through `--config-with' and `start-preset' on the preferred config."
 
 (provide 'syzygy-rig-test)
 ;;; syzygy-rig-test.el ends here
+
+;; Closest: syzygy-rig-close-session-kills-buffer. Reproduce a renamed
+;; socket owner, including a collision where closing either buffer is unsafe.
+(ert-deftest syzygy-rig-close-renamed-session-and-refuse-ambiguous-name ()
+  (let* ((startup "Codex @ rename-close-fixture<4>")
+         (owner (generate-new-buffer "Codex @ rename-close-fixture: new title"))
+         collision)
+    (unwind-protect
+        (progn
+          (with-current-buffer owner
+            (setq major-mode 'agent-shell-mode)
+            (setq-local agent-shell--state
+                        `((:client . ((:environment-variables .
+                                       (,(concat "ACP_MULTIPLEX_NAME=" startup))))))))
+          (setq collision (generate-new-buffer startup))
+          (should-not (meta-agent-shell-close-session startup))
+          (should (buffer-live-p owner))
+          (should (buffer-live-p collision))
+          (kill-buffer collision)
+          (should (meta-agent-shell-close-session startup))
+          (should-not (buffer-live-p owner)))
+      (when (buffer-live-p owner) (kill-buffer owner))
+      (when (buffer-live-p collision) (kill-buffer collision)))))
