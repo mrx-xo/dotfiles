@@ -22,6 +22,49 @@
 
 (require 'image-mode)
 
+(defvar mr-x-image-lightbox-preview-height 320
+  "Maximum height in pixels of default inline chat previews.
+Explicit Markdown sizes are left alone; open a preview for full detail.")
+
+(defun mr-x/image-lightbox-compact-previews (&rest _)
+  "Cap default Markdown image previews in the accessible buffer.
+Runs after rendering and window resizing, including for existing chats.
+Keep the source and interaction properties, point, undo and modified state."
+  (let ((inhibit-read-only t)
+        (buffer-undo-list t)
+        (modified (buffer-modified-p)))
+    (unwind-protect
+        (save-excursion
+          (goto-char (point-min))
+          (while (< (point) (point-max))
+            (let* ((start (point))
+                   ;; Emacs draws each distinct display object once.  Ignore
+                   ;; formatting boundaries inside a single image path.
+                   (end (next-single-property-change start 'display nil (point-max)))
+                   (image (get-text-property start 'display)))
+              (when (eq (car-safe image) 'image)
+                ;; Adjacent previews can share an image but differ in sizing.
+                (setq end (next-single-property-change
+                           start 'agent-shell-markdown-image-width-ratio nil end))
+                (when (and (eq (get-text-property
+                                start 'agent-shell-markdown-image-width-ratio)
+                               'default)
+                           ;; A height already present is explicit markup or
+                           ;; a preview we capped on an earlier render.
+                           (null (image-property image :max-height)))
+                  (let ((preview (copy-tree image)))
+                    (setf (image-property preview :max-height)
+                          mr-x-image-lightbox-preview-height)
+                    (put-text-property start end 'display preview))))
+              (goto-char end))))
+      (restore-buffer-modified-p modified))))
+
+(with-eval-after-load 'agent-shell-markdown
+  (advice-add 'agent-shell-markdown-replace-markup :after
+              #'mr-x/image-lightbox-compact-previews)
+  (advice-add 'agent-shell-markdown-rerender-images :after
+              #'mr-x/image-lightbox-compact-previews))
+
 (defvar mr-x-image-lightbox-fallback-function nil
   "Function opening a non-image file for `mr-x/image-lightbox-open-file'.
 Called with the path, and must return the window showing the file.
