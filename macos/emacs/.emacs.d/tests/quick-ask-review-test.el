@@ -57,7 +57,22 @@
         ;; A redraw without a footer takes the tag away.
         (let ((inhibit-read-only t)) (erase-buffer))
         (mr-x/quick-ask--show-state)
-        (should-not (overlay-buffer ov))))))
+        (should-not (overlay-buffer ov))))
+    ;; An answer can arrive while the hidden box is already in normal
+    ;; state. Its field has a local map of its own at point.
+    (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore)
+              ((symbol-function 'mr-x/quick-ask--start-thinking-animation) #'ignore))
+      (mr-x/quick-ask--draw-waiting "why?")
+      (should (eq (key-binding (kbd "C-g")) #'mr-x/quick-ask--abort))
+      (mr-x/quick-ask--show-response "why?" "because")
+      (should (eq (key-binding (kbd "c")) #'mr-x/quick-ask--surface-session))
+      (evil-insert-state)
+      (should (eq (key-binding (kbd "q")) #'self-insert-command))
+      (evil-normal-state)
+      (goto-char (point-min))
+      (should (eq (key-binding (kbd "c")) #'mr-x/quick-ask--surface-session))
+      (mr-x/quick-ask--draw-waiting "again?")
+      (should-not (eq (key-binding (kbd "c")) #'mr-x/quick-ask--surface-session)))))
 
 (ert-deftest quick-ask-waiting-point-sits-on-the-thinking-line ()
   ;; After sending, the cursor waits by the spinner, not on the tall
@@ -1684,7 +1699,9 @@ through in the body colour, a light notch at the left of the second line."
                  (string-match "again\\?" text) (string-match "Failed: no response" text))))
     (should (equal mr-x/quick-ask--response "Because."))
     (should (markerp mr-x/quick-ask--input-start))
-    (should (eq (overlay-get mr-x/quick-ask--field-overlay 'local-map) mr-x/quick-ask-input-map))))
+    (let ((map (overlay-get mr-x/quick-ask--field-overlay 'local-map)))
+      (should (eq (keymap-parent map) mr-x/quick-ask-input-map))
+      (should (eq (lookup-key map (kbd "RET")) #'mr-x/quick-ask--submit)))))
 
 
 ;;; Hidden agents start without the multiplexer

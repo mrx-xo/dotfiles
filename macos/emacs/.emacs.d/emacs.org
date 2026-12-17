@@ -13489,10 +13489,16 @@ In a review, f makes a fix request from an answer.")
                 (unless (equal tag (overlay-get mr-x/quick-ask--state-overlay 'before-string))
                   (overlay-put mr-x/quick-ask--state-overlay 'before-string tag)))))))
 
+      (defvar mr-x/quick-ask-follow-up-map
+        (let ((map (make-sparse-keymap)))
+          (set-keymap-parent map mr-x/quick-ask-input-map)
+          map)
+        "Input bindings plus the answer actions in Evil normal state.")
+
       ;; Evil integration
       (with-eval-after-load 'evil
         (evil-set-initial-state 'mr-x/quick-ask-mode 'insert)
-        (evil-define-key 'normal mr-x/quick-ask-response-map
+        (evil-define-key* 'normal mr-x/quick-ask-response-map
           (kbd "RET") #'mr-x/quick-ask--dismiss
           (kbd "r") #'mr-x/quick-ask--restart
           (kbd "R") #'mr-x/quick-ask--reset-and-restart
@@ -13504,7 +13510,12 @@ In a review, f makes a fix request from an answer.")
           (kbd "j") #'next-line
           (kbd "k") #'previous-line
           (kbd "G") #'end-of-buffer
-          (kbd "gg") #'beginning-of-buffer))
+          (kbd "gg") #'beginning-of-buffer)
+        ;; Evil looks up the active local map at point. The field overlay
+        ;; replaces the response map when leaving insert on a follow-up.
+        (evil-set-auxiliary-keymap
+         mr-x/quick-ask-follow-up-map 'normal
+         (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal)))
 
       ;; Share the chat renderer so prose, links and code keep their formatting.
       (defun mr-x/quick-ask--render-markdown ()
@@ -14331,6 +14342,7 @@ that was tall a moment ago ends up over the rows it should avoid."
         ;; Activate waiting keymap so user can abort
         (setq mr-x/quick-ask--phase 'waiting)
         (use-local-map mr-x/quick-ask-waiting-map)
+        (when (bound-and-true-p evil-local-mode) (evil-normalize-keymaps))
         (when mr-x/quick-ask--thinking-timer
           (cancel-timer mr-x/quick-ask--thinking-timer))
         (setq mr-x/quick-ask--thinking-timer
@@ -14622,7 +14634,8 @@ The answer at point, else the box's latest finished answer: the chat's
         ;; typing works naturally and RET asks.
         (setq mr-x/quick-ask--field-overlay (make-overlay start end nil nil t))
         (let ((indent (diff-haven-panel-ask-indent)))
-          (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-input-map)
+          (overlay-put mr-x/quick-ask--field-overlay 'local-map
+                       (if follow-up mr-x/quick-ask-follow-up-map mr-x/quick-ask-input-map))
           (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
           (overlay-put mr-x/quick-ask--field-overlay 'line-prefix
                        (concat indent (diff-haven-panel-prompt) " "))
@@ -14669,6 +14682,7 @@ The answer at point, else the box's latest finished answer: the chat's
         "Put the box in its response phase and show it."
         (setq mr-x/quick-ask--phase 'response)
         (use-local-map mr-x/quick-ask-response-map)
+        (when (bound-and-true-p evil-local-mode) (evil-normalize-keymaps))
         ;; Read in normal state: relative numbers so `5j' has something to
         ;; count.  The card marks its chrome rows, so only the answers count.
         (setq-local display-line-numbers-type 'visual
