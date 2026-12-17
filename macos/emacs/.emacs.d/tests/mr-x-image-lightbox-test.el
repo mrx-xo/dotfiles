@@ -104,6 +104,47 @@
           (with-current-buffer (window-buffer window)
             (mr-x/image-lightbox-close)))))))
 
+;; Closest existing: open-fills-the-frame tests the expanded view.  Inline
+;; sizing has a separate failure mode: a tall preview consumes the chat.
+(ert-deftest mr-x-image-lightbox-compact-previews ()
+  "Cap default previews without changing source, explicit sizes or undo."
+  (with-temp-buffer
+    (let ((mr-x-image-lightbox-preview-height 160)
+          (original '(image :type png :file "/tmp/portrait.png" :max-width 500)))
+      (insert (propertize "portrait" 'display original
+                          'agent-shell-markdown-image-width-ratio 'default
+                          'agent-shell-markdown-source "![portrait](portrait.png)"))
+      ;; Formatting can split the path into three runs.  Emacs draws
+      ;; one preview only if they share the same display object.
+      (put-text-property 3 6 'face 'bold)
+      (insert (propertize "explicit" 'display original
+                          'agent-shell-markdown-image-width-ratio 0.8))
+      (insert (propertize "small" 'display
+                          '(image :type png :max-height 40)
+                          'agent-shell-markdown-image-width-ratio 'default))
+      (insert (propertize "tall" 'display
+                          '(image :type png :max-height 500)
+                          'agent-shell-markdown-image-width-ratio 'default))
+      (setq buffer-read-only t buffer-undo-list nil)
+      (set-buffer-modified-p nil)
+      (goto-char 3)
+      (mr-x/image-lightbox-compact-previews)
+      (should (= (image-property (get-text-property 1 'display) :max-height) 160))
+      (should (= (next-single-property-change 1 'display) 9))
+      (should (eq (get-text-property 3 'face) 'bold))
+      (should (equal (get-text-property 1 'agent-shell-markdown-source)
+                     "![portrait](portrait.png)"))
+      (should (eq (get-text-property 9 'display) original))
+      (should (= (image-property (get-text-property 17 'display) :max-height) 40))
+      (should (= (image-property (get-text-property 22 'display) :max-height) 500))
+      (should-not (image-property original :max-height))
+      (should-not (buffer-modified-p))
+      (should-not buffer-undo-list)
+      (should (= (point) 3))
+      (let ((capped (get-text-property 1 'display)))
+        (mr-x/image-lightbox-compact-previews)
+        (should (eq capped (get-text-property 1 'display)))))))
+
 (provide 'mr-x-image-lightbox-test)
 
 ;;; mr-x-image-lightbox-test.el ends here
