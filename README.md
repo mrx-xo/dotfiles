@@ -86,23 +86,23 @@ installed CLI agent is pointed at them by
 
 ### Caveman compression in agent-shell
 
-`lisp/caveman-trial.el` in the macOS Emacs tree routes new Claude and Codex
+`lisp/agent-shell-caveman.el` in the macOS Emacs tree routes new Claude and Codex
 sessions through an existing local Caveman installation. It is opt-in per
-machine: `~/.local/share/caveman-trial/enabled` remembers the choice across
+machine: `~/.local/share/caveman/enabled` remembers the choice across
 Emacs starts. Batch checks do not start the proxy. Other machines without
 the marker remain unchanged.
 
-Prerequisites in `~/.local/share/caveman-trial/`: executable
-`bin/caveman-proxy`, `bin/caveman-mcp` and `start.sh`. The current trial uses
+Prerequisites in `~/.local/share/caveman/`: executable
+`bin/caveman-proxy`, `bin/caveman-mcp` and `start.sh`. The installed version is
 Caveman v5.1.0, bound to loopback port 8787, with `CAVEMAN_MODE=compress`,
 `CAVEMAN_RECOVERY=mcp`, `CAVEMAN_OFFLINE=1`, `CAVEMAN_CACHE_WARM=off`,
 `CAVEMAN_TELEMETRY=0`, `DO_NOT_TRACK=1` and `CAVE_NO_KEYCHAIN=1`.
 These local binaries, launcher and recovery database are not distributed by
 dotfiles; enabling reports missing prerequisites before changing routing.
 
-- `M-x caveman-trial-enable` enables both providers and persists the choice.
-- `M-x caveman-trial-disable` restores owned settings and removes the marker.
-- `M-x caveman-trial-stats` shows aggregate local proxy statistics.
+- `M-x agent-shell-caveman-enable` enables both providers and persists the choice.
+- `M-x agent-shell-caveman-disable` restores owned settings and removes the marker.
+- `M-x agent-shell-caveman-stats` shows aggregate local proxy statistics.
 
 Only newly started sessions take the changed route. Existing sessions keep
 their launch settings. Disabling does not stop the shared proxy or delete
@@ -118,12 +118,25 @@ original line. The wrapper labels requests as Codex for stream completion
 handling and per-agent statistics. Both providers receive the recovery MCP.
 
 If startup warns or new sessions cannot connect, inspect
-`~/.local/share/caveman-trial/proxy.log` and run the installation's `start.sh`,
+`~/.local/share/caveman/proxy.log` and run the installation's `start.sh`,
 then enable again or disable and start a fresh direct session. Do not restart
 Emacs or stop a proxy used by existing conversations. A successful enable
 checks executable availability and a listening port; it is not an upstream
-authentication check. Focused tests are `tests/caveman-trial-test.el` under
+authentication check. Focused tests are `tests/agent-shell-caveman-test.el` under
 the Emacs tree and `python3 macos/scripts/tests/codex-caveman.test.py`.
+
+The former `~/.local/share/caveman-trial` path is a compatibility symlink
+to the permanent installation. Keep it while existing proxy or MCP
+processes still use that path. The binaries and recovery databases are
+the same files, with no proxy or Emacs restart needed for migration.
+
+Validation on 2026-12-17: Codex CLI 0.178.0 with Caveman v5.1.0 kept
+`gpt-6-astra[xhigh]`, compressed a synthetic log from 7242 to 242
+estimated tokens, and recovered its exact audit line through MCP. The
+final labeled probe logged 10 HTTP 200 requests without proxy errors.
+The 227 Emacs checks and wrapper test passed. Synthetic savings are
+not a forecast of everyday savings. Historical design and trial
+execution details are preserved in Git commit `6f4bc1e`.
 
 ### agent-inbox (phone screenshots → Emacs)
 

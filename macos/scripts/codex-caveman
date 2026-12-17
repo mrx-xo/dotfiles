@@ -2,7 +2,7 @@
 # Agent-shell supplies its original Codex executable; login and model stay intact.
 # Use HTTP streaming: the tested native WebSocket route passed output unchanged.
 set -eu
-: "${CAVEMAN_CODEX_EXECUTABLE:?Set by caveman-trial-enable in agent-shell}"
+: "${CAVEMAN_CODEX_EXECUTABLE:?Set by agent-shell-caveman-enable in agent-shell}"
 exec "$CAVEMAN_CODEX_EXECUTABLE" \
   -c 'model_provider="caveman"' \
   -c 'model_providers.caveman={name="OpenAI via Caveman",base_url="http://127.0.0.1:8787/chatgpt",wire_api="responses",requires_openai_auth=true,supports_websockets=false,supports_standalone_web_search=true,http_headers={x-cave-agent="codex"}}' "$@"
