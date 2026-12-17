@@ -264,7 +264,8 @@
         (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
           (with-current-buffer buf
             (mr-x/quick-ask-mode)
-            (setq-local mr-x/quick-ask--source-origin '(:label "a.el 3-4"))
+            (setq-local mr-x/quick-ask--thread-session t
+                        mr-x/quick-ask--source-origin '(:label "a.el 3-4"))
             (mr-x/quick-ask--show-response "why?" "Because **cur**.")
             (should-not header-line-format)
             (should (string-match-p "ASK.*a\\.el 3-4" (buffer-string)))
@@ -1279,7 +1280,6 @@ through in the body colour, a light notch at the left of the second line."
   (seq-every-p (lambda (f) (let ((h (and (listp f) (plist-get f :height)))) (or (null h) (>= h 1))))
                faces))
 
-(defvar mr-x/agent-shell-prompt)
 
 (ert-deftest quick-ask-review-follow-up-text-is-drawn-at-normal-size ()
   (quick-ask-review-test--in-review s
@@ -1300,25 +1300,39 @@ through in the body colour, a light notch at the left of the second line."
                                         (1- mr-x/quick-ask--input-end)))))
       (should (quick-ask-review-test--normal-size-p (quick-ask-review-test--typed-faces))))))
 
+(ert-deftest quick-ask-review-header-names-the-review-origin ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*"
+      (should (string-match-p "ASK.*a\\.el:[0-9]+" (buffer-string)))))
+  ;; Ordinary files also have a park label. Keep the project root here.
+  (with-temp-buffer
+    (mr-x/quick-ask-mode)
+    (setq mr-x/quick-ask--source-origin '(:label "other.el:3"))
+    (cl-letf (((symbol-function 'mr-x/quick-ask--project-directory) (lambda (_) "/tmp/project/")))
+      (mr-x/quick-ask--update-context-display)
+      (should (string-match-p "ASK.*/tmp/project" (buffer-string))))))
+
 (ert-deftest quick-ask-review-follow-up-line-wears-the-agent-shell-prompt ()
   (quick-ask-review-test--in-review s
-    (let ((mr-x/agent-shell-prompt "PROMPT ")
-          (saved (and (boundp 'mr-x/agent-shell-prompt) (list mr-x/agent-shell-prompt))))
-      (mr-x/quick-ask)
-      (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
-      (quick-ask-review-test--chunk "Because.")
-      (quick-ask-review-test--done 'ok)
-      (with-current-buffer "*quick-ask*"
-        (let ((prefix (overlay-get mr-x/quick-ask--field-overlay 'line-prefix)))
-          (should (string-match-p "PROMPT " prefix))
-          (should-not (string-match-p "›" prefix))))
-      ;; Unbound, the old glyph stays.
-      (unwind-protect
-          (progn (makunbound 'mr-x/agent-shell-prompt)
-                 (with-current-buffer "*quick-ask*"
-                   (mr-x/quick-ask--draw-exchanges '(("why?" . "Because.")))
-                   (should (string-match-p "›" (overlay-get mr-x/quick-ask--field-overlay 'line-prefix)))))
-        (when saved (setq mr-x/agent-shell-prompt (car saved)))))))
+    (let ((diff-haven-thread-view-prompt "PROMPT"))
+      (cl-flet ((check-prompt ()
+                  (let* ((prefix (overlay-get mr-x/quick-ask--field-overlay 'line-prefix))
+                         (start (string-match "PROMPT " prefix)))
+                    (should start)
+                    (should (eq (get-text-property start 'face prefix) 'diff-haven-prompt))
+                    (should-not (string-match-p "›" prefix)))))
+        (mr-x/quick-ask)
+        (with-current-buffer "*quick-ask*"
+          (check-prompt)
+          (quick-ask-review-test--type "why?"))
+        (quick-ask-review-test--chunk "Because.")
+        (quick-ask-review-test--done 'ok)
+        (with-current-buffer "*quick-ask*" (check-prompt))))
+    (with-current-buffer "*quick-ask*"
+      (mr-x/quick-ask--draw-exchanges '(("why?" . "Because.")))
+      (should (string-match-p (regexp-quote diff-haven-thread-view-prompt)
+                              (overlay-get mr-x/quick-ask--field-overlay 'line-prefix))))))
 
 ;; Closest: quick-ask-review-test--streams-exactly, which draws a finished
 ;; answer in the box.  Making a fix request from it is the chat's action

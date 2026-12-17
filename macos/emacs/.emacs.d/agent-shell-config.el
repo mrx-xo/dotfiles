@@ -36,6 +36,14 @@
               (setq-local display-line-numbers-width
                           (max width display-line-numbers-width))))))
 
+      (defcustom mr-x/agent-shell-prompt-color "#fabd2f"
+        "Foreground for agent-shell, review chat and Quick Ask prompts."
+        :type 'color
+        :group 'convenience)
+
+      (with-eval-after-load 'diff-haven-panel
+        (set-face-attribute 'diff-haven-prompt nil :foreground mr-x/agent-shell-prompt-color))
+
       (use-package agent-shell
         :ensure (:host github :repo "xenodium/agent-shell")
         :demand t
@@ -47,9 +55,9 @@
                                      (face-remap-add-relative 'comint-highlight-input
                                                               :foreground "#b8bb26")))
                (agent-shell-mode . (lambda ()
-                                     ;; Make prompt symbol gruvbox yellow
+                                     ;; Share the prompt color with Diff Haven.
                                      (face-remap-add-relative 'comint-highlight-prompt
-                                                              :foreground "#fabd2f")))
+                                                              :foreground mr-x/agent-shell-prompt-color)))
                (agent-shell-mode . (lambda ()
                                      ;; Comint marks sent prompts with mouse-face
                                      ;; `highlight'; doom-gruvbox renders that as a
@@ -2571,15 +2579,19 @@ In a review a finished answer is (QUESTION ANSWER ID), ID its thread entry.")
         "End of the question card's context row, which attaching rewrites.")
 
       (defun mr-x/quick-ask--context-label ()
-        "What the question is about: attached items, then where the agent runs."
-        (string-join
-         (delq nil (list (and mr-x/quick-ask--context-items
-                              (mapconcat (lambda (item) (plist-get item :label))
-                                         (reverse mr-x/quick-ask--context-items) ", "))
-                         (abbreviate-file-name
-                          (directory-file-name
-                           (mr-x/quick-ask--project-directory default-directory)))))
-         "  /  "))
+        "Show attachments and the review location or project root."
+        (let* ((origin (and mr-x/quick-ask--thread-session
+                            (plist-get mr-x/quick-ask--source-origin :label)))
+               (labels (mapcar (lambda (item) (plist-get item :label))
+                               (reverse mr-x/quick-ask--context-items)))
+               ;; A selected region already carries the review location.
+               (items (remove origin labels)))
+          (string-join
+           (delq nil (list (and items (string-join items ", "))
+                           (or origin (abbreviate-file-name
+                                       (directory-file-name
+                                        (mr-x/quick-ask--project-directory default-directory))))))
+           "  /  ")))
 
       (defun mr-x/quick-ask--update-context-display ()
         "Rewrite the card's context row to show what is attached."
@@ -3885,16 +3897,9 @@ The answer at point, else the box's latest finished answer: the chat's
         "Grow a popup with what is typed in it."
         (mr-x/quick-ask--refit (current-buffer)))
 
-      (defun mr-x/quick-ask--prompt ()
-        "The follow-up line's prompt: the agent-shell prompt, else a plain glyph."
-        (if (and (boundp 'mr-x/agent-shell-prompt) (stringp mr-x/agent-shell-prompt))
-            mr-x/agent-shell-prompt
-          "› "))
-
       (defun mr-x/quick-ask--make-field (start end &optional follow-up)
-        "Make START..END, the input line, this box's editable field.
-      START and END become the input markers.  A FOLLOW-UP line, under an
-      answer, gets a prompt glyph in its prefix."
+        "Make START..END the editable field, optionally for a FOLLOW-UP."
+        (require 'diff-haven-panel)
         (setq mr-x/quick-ask--input-start (copy-marker start))
         (set-marker-insertion-type mr-x/quick-ask--input-start nil)
         (setq mr-x/quick-ask--input-end (copy-marker end t))
@@ -3905,9 +3910,9 @@ The answer at point, else the box's latest finished answer: the chat's
           (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-input-map)
           (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
           (overlay-put mr-x/quick-ask--field-overlay 'line-prefix
-                       (if follow-up (concat indent (propertize (mr-x/quick-ask--prompt) 'face 'shadow)) indent))
+                       (concat indent (diff-haven-panel-prompt) " "))
           (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix
-                       (if follow-up (concat indent "  ") indent)))
+                       (concat indent (make-string (1+ (string-width diff-haven-thread-view-prompt)) ?\s))))
         ;; A popup grows with the question as it is typed.
         (add-hook 'after-change-functions #'mr-x/quick-ask--refit-on-change nil t))
 
@@ -3922,7 +3927,7 @@ The answer at point, else the box's latest finished answer: the chat's
           (remove-overlays)
           ;; The design's card (Figma "Compare / quick ask"): origin, then each
           ;; question and answer, the input line, and the exits as keycaps.
-          (diff-haven-panel-ask-thread (plist-get mr-x/quick-ask--source-origin :label)
+          (diff-haven-panel-ask-thread (mr-x/quick-ask--context-label)
                                        exchanges #'mr-x/quick-ask--render-markdown
                                        ;; In a review an answer can become a fix request.
                                        (and mr-x/quick-ask--thread-session

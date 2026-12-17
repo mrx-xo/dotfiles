@@ -8334,7 +8334,7 @@ The chat stays open; a hidden one is shown first."
     (when (and (boundp 'mr-x/agent-shell-prompt) (stringp mr-x/agent-shell-prompt))
       (setq diff-haven-thread-view-prompt (string-trim-right mr-x/agent-shell-prompt))))
 
-  (with-eval-after-load 'diff-haven-thread-view
+  (with-eval-after-load 'diff-haven-panel
     (mr-x/review--sync-chat-prompt))
 
   (with-eval-after-load 'diff-haven-thread-view
