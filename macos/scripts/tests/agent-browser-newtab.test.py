@@ -37,6 +37,11 @@ class NewTabTest(unittest.TestCase):
         with patch.object(self.m, 'create_page', return_value=0) as create:
             self.m.open_url('https://example.com/')
             create.assert_called_once_with('https://example.com/')
+        with patch.object(self.m, 'STAGE_SCRIPT', self.m.STATE / 'absent.py'), \
+             patch.object(self.m, 'stage_module', side_effect=AssertionError), \
+             patch.object(self.m, 'create_page', return_value=0) as create:
+            self.assertEqual(self.m.open_url('https://example.com/'), 0)
+            create.assert_called_once_with('https://example.com/')
 
     def test_tailnet_shell_and_preview_keep_show_identity(self):
         stage = self.m.stage_module()

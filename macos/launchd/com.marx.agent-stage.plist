@@ -8,7 +8,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
-    <string>__HOME__/.dotfiles/macos/scripts/agent-stage.py</string>
+    <string>__HOME__/src/stage/agent-stage.py</string>
     <string>serve</string>
   </array>
   <!-- Loopback only. Other devices reach it through `tailscale serve`. -->
@@ -21,6 +21,6 @@
   <key>StandardErrorPath</key>
   <string>__HOME__/Library/Logs/agent-stage/server.err</string>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
 </dict>
 </plist>
