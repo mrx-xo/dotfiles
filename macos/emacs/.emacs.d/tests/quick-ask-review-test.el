@@ -6,6 +6,7 @@
 (require 'display-line-numbers)
 (require 'evil)
 (require 'markdown-mode)
+(require 'mr-x-image-lightbox)
 (require 'agent-shell-ui)
 (require 'agent-shell-markdown)
 (require 'agent-shell)
@@ -1543,7 +1544,8 @@ through in the body colour, a light notch at the left of the second line."
       (mr-x/quick-ask)
       (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
       (should (diff-haven-thread-agent--respond
-               (quick-ask-review-test--request "cd /tmp && grep x f | cut -c1-9" got)))
+               ;; A read-only pipeline is auto-allowed. Redirection needs a decision.
+               (quick-ask-review-test--request "cd /tmp && grep x f > result" got)))
       (should-not (car got))
       (with-current-buffer "*quick-ask*"
         (let ((text (quick-ask-review-test--box)))
