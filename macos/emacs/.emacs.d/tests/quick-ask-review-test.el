@@ -14,6 +14,7 @@
 (require 'diff-haven-walkthrough-test)
 (require 'diff-haven-thread-agent)
 (require 'diff-haven-thread-test)
+(require 'diff-haven-thread-view)
 
 ;; Focused batch runs load just the existing Quick Ask block.  Full-config
 ;; smoke runs already have it from init.el, and skip this extraction.
@@ -96,9 +97,14 @@
         (should-not (memq (lookup-key map (kbd key))
                           '(mr-x/quick-ask--dismiss mr-x/quick-ask--abort)))))
     (should (eq (lookup-key mr-x/quick-ask-waiting-map (kbd "C-g")) #'mr-x/quick-ask--abort))
+    (dolist (map (list normal mr-x/quick-ask-response-map
+                       (evil-get-auxiliary-keymap mr-x/quick-ask-follow-up-map 'normal)))
+      (dolist (key '("y" "r"))
+        (should-not (memq (lookup-key map (kbd key))
+                          '(mr-x/quick-ask--copy mr-x/quick-ask--restart)))))
     (dolist (binding '(("c" . mr-x/quick-ask--surface-session)
                        ("u" . mr-x/quick-ask--park)
-                       ("y" . mr-x/quick-ask--copy)))
+                       ("R" . mr-x/quick-ask--reset-and-restart)))
       (should (eq (lookup-key normal (kbd (car binding))) (cdr binding)))
       (should (eq (lookup-key mr-x/quick-ask-response-map (kbd (car binding))) (cdr binding)))))
   (with-temp-buffer
@@ -298,6 +304,14 @@
         (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*"))
         (delete-file syzygy-park-file)))))
 
+(defun quick-ask-review-test--chip (label)
+  "Rendered attachment over plain LABEL, or nil for an unstyled label."
+  (save-excursion
+    (goto-char (point-min))
+    (search-forward label)
+    (when-let* ((chip (get-text-property (match-beginning 0) 'display)))
+      (subst-char-in-string ?\u00a0 ?\s chip))))
+
 (ert-deftest quick-ask-response-is-the-design-card ()
   (let ((buf (get-buffer-create "*quick-ask*")))
     (unwind-protect
@@ -306,7 +320,13 @@
             (mr-x/quick-ask-mode)
             (setq-local mr-x/quick-ask--thread-session t
                         mr-x/quick-ask--source-origin '(:label "a.el 3-4"))
+            (setq mr-x/quick-ask--context-items
+                  '((:type region :label "a.el 3-4" :content "source")
+                    (:type file :label "guide.md" :content "guide")))
             (mr-x/quick-ask--show-response "why?" "Because **cur**.")
+            (should (string-match-p "1 · guide.md" (quick-ask-review-test--chip "guide.md")))
+            (should (string-match-p "2 · a.el 3-4" (quick-ask-review-test--chip "a.el 3-4")))
+            (should (= 1 (how-many "a.el 3-4" (point-min) (point-max))))
             (should-not header-line-format)
             (should (string-match-p "ASK.*a\\.el 3-4" (buffer-string)))
             (should (string-match-p "Because cur\\." (buffer-string)))
@@ -737,6 +757,65 @@
             (should (memq #'mr-x/quick-ask--clamp-scroll window-scroll-functions)))
         (kill-buffer buf)))))
 
+;; Closest: quick-ask-popup-limits-wheel-scrolls-too checks a single
+;; window.  A long answer needs independent scroll and editing positions.
+(ert-deftest quick-ask-scroll-keeps-context-field-and-footer ()
+  (save-window-excursion
+    (let ((buf (generate-new-buffer " *qa-scroll*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer buf)
+            (mr-x/quick-ask-mode)
+            (let ((body (selected-window)))
+              (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore)
+                        ((symbol-function 'mr-x/quick-ask--start-thinking-animation) #'ignore))
+                (mr-x/quick-ask--show-response "first?" "Short answer.")
+                (mr-x/quick-ask--show-response "why?" (make-string 5000 ?a))
+                (mr-x/quick-ask--pin body)
+                (let ((field (selected-window)))
+                  (should-not (eq field body))
+                  (should (= (point) mr-x/quick-ask--input-start))
+                  ;; Emacs tries to reveal a cursor in the trailing spacer
+                  ;; even when the prompt owns focus. Keep it on the answer.
+                  (should (eq (char-after (window-point body)) ?a))
+                  (should (= (window-start body)
+                             (max mr-x/quick-ask--context-end (car mr-x/quick-ask--scroll-limit))))
+                  (should (= (window-vscroll body t) (cdr mr-x/quick-ask--scroll-limit)))
+                  (insert "draft")
+                  (should (equal (mr-x/quick-ask--input-text) "draft"))
+                  (dolist (win (get-buffer-window-list buf))
+                    (unless (eq win body)
+                      (let ((start (window-start win)))
+                        (set-window-start win (point-max))
+                        (mr-x/quick-ask--clamp-scroll win)
+                        (should (= (window-start win) start)))))
+                  (set-window-start body (point-min))
+                  (mr-x/quick-ask--clamp-scroll body)
+                  (should (= (window-start body) mr-x/quick-ask--context-end))
+                  (should (= (point) (+ 5 mr-x/quick-ask--input-start)))
+                  ;; A page belongs to the answer.  Returning to insert
+                  ;; state must find the cursor inside the draft again.
+                  (backward-char 2)
+                  (let ((this-command 'evil-scroll-up))
+                    (mr-x/quick-ask--select-for-command)
+                    (should (eq (selected-window) body)))
+                  (let ((this-command 'evil-insert))
+                    (mr-x/quick-ask--select-for-command)
+                    (should (eq (selected-window) field))
+                    (should (= (point) (+ 3 mr-x/quick-ask--input-start))))
+                  ;; The normal-state gg and G commands still cross the split.
+                  (beginning-of-buffer)
+                  (mr-x/quick-ask--follow-point)
+                  (should (eq (selected-window) body))
+                  (end-of-buffer)
+                  (mr-x/quick-ask--follow-point)
+                  (should (eq (selected-window) field))
+                  (should (= (point) (+ 5 mr-x/quick-ask--input-start))))
+                (mr-x/quick-ask--draw-waiting "next")
+                (should (equal (get-buffer-window-list buf) (list body)))
+                (should (eq body (selected-window))))))
+        (kill-buffer buf)))))
+
 (defmacro quick-ask-test--posframes (calls hidden &rest body)
   "Run BODY with posframe stubbed: shows pushed on CALLS, hides on HIDDEN."
   (declare (indent 2))
@@ -812,6 +891,8 @@
               (let ((item (car mr-x/quick-ask--context-items)))
                 (should (string-match-p "^- y$" (plist-get item :content)))
                 (should (string-match-p "^\\+ Y$" (plist-get item :content))))
+              (let ((label (plist-get (car mr-x/quick-ask--context-items) :label)))
+                (should (string-match-p "1 · " (quick-ask-review-test--chip label))))
               ;; Parking keeps the plain source text.
               (should (equal mr-x/quick-ask--source-context "x\nY\nz\nw"))))
         (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*"))))))
@@ -1053,7 +1134,10 @@
           (cl-letf (((symbol-function 'posframe-workable-p) (lambda () nil)))
             (with-current-buffer buf
               (mr-x/quick-ask--show-response "why" "because"))
-            (should (eq (get-buffer-window buf) window))
+            ;; The same dock still owns the answer when the prompt splits off.
+            (should (eq (or (buffer-local-value 'mr-x/quick-ask--body buf)
+                            (get-buffer-window buf)) window))
+            (should (eq (window-buffer window) buf))
             (should (buffer-live-p (diff-haven-session-new-buffer s))))
         (when (buffer-live-p buf)
           (with-current-buffer buf (mr-x/quick-ask--dismiss)))))))
@@ -1078,7 +1162,13 @@
             (search-forward "two")
             (should-not (get-text-property (line-beginning-position) 'display-line-numbers-disable))
             (search-forward "dismiss")
-            (should (get-text-property (line-beginning-position) 'display-line-numbers-disable))))
+            (should (get-text-property (line-beginning-position) 'display-line-numbers-disable))
+            ;; A follow-up replaces the answer with a waiting card.
+            (cl-letf (((symbol-function 'mr-x/quick-ask--start-thinking-animation) #'ignore))
+              (mr-x/quick-ask--draw-waiting "again?")
+              (should-not display-line-numbers)
+              (mr-x/quick-ask--show-response "again?" "four")
+              (should (eq display-line-numbers 'visual)))))
       (kill-buffer buf))))
 
 (ert-deftest quick-ask-answer-keeps-its-line-numbers-in-the-popup ()
@@ -1344,7 +1434,8 @@ through in the body colour, a light notch at the left of the second line."
   (quick-ask-review-test--in-review s
     (mr-x/quick-ask)
     (with-current-buffer "*quick-ask*"
-      (should (string-match-p "ASK.*a\\.el:[0-9]+" (buffer-string)))))
+      (should (string-match-p "ASK.*a\\.el:[0-9]+" (buffer-string)))
+      (should (string-match-p "1 · a\\.el:" (quick-ask-review-test--chip "a.el:")))))
   ;; Ordinary files also have a park label. Keep the project root here.
   (with-temp-buffer
     (mr-x/quick-ask-mode)
@@ -1373,6 +1464,61 @@ through in the body colour, a light notch at the left of the second line."
       (mr-x/quick-ask--draw-exchanges '(("why?" . "Because.")))
       (should (string-match-p (regexp-quote diff-haven-thread-view-prompt)
                               (overlay-get mr-x/quick-ask--field-overlay 'line-prefix))))))
+
+;; Closest: quick-ask-review-follow-up-line-wears-the-agent-shell-prompt
+;; checks the prompt face. Here we exercise actual newline and send commands
+;; and verify what reaches the agent in both phases.
+(ert-deftest quick-ask-multiline-question-and-follow-up-send-with-command-return ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (dolist (phase '(input response))
+      (with-current-buffer "*quick-ask*"
+        (should (eq phase mr-x/quick-ask--phase))
+        (goto-char mr-x/quick-ask--input-start)
+        (insert "first")
+        (dotimes (_ 2)
+          (call-interactively (key-binding (kbd "S-<return>")))
+          (should (equal (get-char-property (point) 'line-prefix)
+                         (overlay-get mr-x/quick-ask--field-overlay 'wrap-prefix))))
+        (insert "last")
+        (should (equal (mr-x/quick-ask--input-text) "first\n\nlast"))
+        (should (eq (key-binding (kbd "s-RET")) #'mr-x/quick-ask--submit))
+        (call-interactively (key-binding (kbd "s-<return>")))
+        (should (eq mr-x/quick-ask--phase 'waiting))
+        (should-not (eq (key-binding (kbd "s-<return>")) #'mr-x/quick-ask--submit)))
+      (quick-ask-review-test--chunk "Answer.")
+      (quick-ask-review-test--done 'ok))
+    (should (equal (cl-loop for entry in (diff-haven-thread-entries s)
+                            when (eq (plist-get entry :kind) 'question)
+                            collect (plist-get entry :text))
+                   '("first\n\nlast" "first\n\nlast")))))
+
+;; Closest: quick-ask-multiline-question-and-follow-up-send-with-command-return
+;; sends the draft. Clearing it must leave the same field ready for reuse.
+(ert-deftest quick-ask-command-backspace-clears-only-the-draft ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (dolist (phase '(input response))
+      (with-current-buffer "*quick-ask*"
+        (should (eq phase mr-x/quick-ask--phase))
+        (let ((card (buffer-string))
+              (attachments (copy-tree mr-x/quick-ask--context-items)))
+          (goto-char mr-x/quick-ask--input-start)
+          (insert "first\nsecond\nthird  ")
+          (backward-char 8)
+          (dolist (key '("s-<backspace>" "s-DEL"))
+            (should (eq (key-binding (kbd key)) #'mr-x/quick-ask-clear-prompt))
+            (call-interactively (key-binding (kbd key)))
+            (should (= (point) mr-x/quick-ask--input-start))
+            (should (equal card (buffer-string)))
+            (should (equal attachments mr-x/quick-ask--context-items)))
+          (insert "replacement")
+          (should (equal (mr-x/quick-ask--input-text) "replacement"))
+          (when (eq phase 'input) (mr-x/quick-ask--submit))))
+      (when (eq phase 'input)
+        (quick-ask-review-test--chunk "Keep this answer.")
+        (quick-ask-review-test--done 'ok)))
+    (should (= 1 (length quick-ask-review-test--sent)))))
 
 ;; Closest: quick-ask-review-test--streams-exactly, which draws a finished
 ;; answer in the box.  Making a fix request from it is the chat's action
@@ -1774,6 +1920,70 @@ Records the calls to attach, focus and the pickers in `calls'."
        (with-temp-buffer
          (setq-local ,var 'review-session)
          ,@body))))
+
+;; Closest: review-capture-in-a-pane-attaches-to-the-review-thread.
+;; An answer is a quote inside this prompt, never a source line or
+;; a reason to send the selection to a separate agent-shell.
+(ert-deftest review-capture-quotes-the-selected-answer-in-its-own-prompt ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "First line.\nSecond line.")
+    (quick-ask-review-test--done 'ok)
+    (let* ((chat (diff-haven-thread-view--buffer-for s))
+           (box (get-buffer "*quick-ask*"))
+           (transient-mark-mode t))
+      (dolist (target (list box chat))
+        (with-current-buffer target
+          (let ((quick (eq target box)))
+            (goto-char (if quick mr-x/quick-ask--input-start (point-max)))
+            (insert "Draft")
+            (goto-char (point-min))
+            (search-forward "First line.")
+            (push-mark (match-beginning 0) t t)
+            (search-forward "Second line.")
+            (cl-letf (((symbol-function 'agent-shell-refs--find-shell-buffer)
+                       (lambda () (ert-fail "Capture escaped the current conversation"))))
+              (mr-x/agent-shell-refs-capture-and-go))
+            (insert "Explain.")
+            (let ((text (if quick (mr-x/quick-ask--input-text) (diff-haven-thread-view--input))))
+              (should (string-prefix-p "Draft\nRef " text))
+              (should (string-match-p "> First line.\n> Second line." text))
+              (should (string-suffix-p "Explain." text))
+              (should (stringp (quick-ask-review-test--chip "Ref ")))
+              (should (stringp (quick-ask-review-test--chip "[ref ")))
+              (when quick
+                (setq mr-x/quick-ask--typed text)
+                (mr-x/quick-ask--draw-exchanges mr-x/quick-ask--exchanges)
+                (should (stringp (quick-ask-review-test--chip "[ref ")))
+                (mr-x/quick-ask-clear-prompt)
+                (should-not (mr-x/quick-ask--input-text)))))))
+      (with-current-buffer chat
+        (diff-haven-thread-view-send)
+        (should (string-match-p "> Second line." (plist-get (nth 2 (diff-haven-thread-entries s)) :text)))
+        (should (stringp (quick-ask-review-test--chip "[ref ")))))))
+
+;; The capture routing test below stubs attachment.  Exercise actual
+;; rendering here, including the transition from pending to sent.
+(ert-deftest review-chat-preserves-reference-chips-across-send ()
+  (quick-ask-review-test--in-review s
+    (let* ((chips '((:path "src/a.el" :start 3 :end 4 :side new :text "source")
+                    (:path "src/b.el" :start 2 :end 2 :side old :text "old")))
+           (chat (diff-haven-thread-view--buffer-for s)))
+      (with-current-buffer chat
+        (setq diff-haven-thread-view--chips chips)
+        (diff-haven-thread-view--redraw s)
+        (let ((first (quick-ask-review-test--chip "[a.el 3-4]"))
+              (second (quick-ask-review-test--chip "[b.el 2]")))
+          (should (string-match-p "1 · a.el:3-4" first))
+          (should (string-match-p "2 · b.el:2" second))
+          (goto-char (point-max))
+          (insert "why?")
+          (should (equal (diff-haven-thread-view--input) "why?"))
+          (diff-haven-thread-view-send)
+          (should-not diff-haven-thread-view--chips)
+          (should (equal-including-properties first (quick-ask-review-test--chip "[a.el 3-4]")))
+          (should (equal-including-properties second (quick-ask-review-test--chip "[b.el 2]"))))))))
 
 (ert-deftest review-capture-in-a-pane-attaches-to-the-review-thread ()
   "The three capture commands attach in a pane; only the go ones focus; no picker."

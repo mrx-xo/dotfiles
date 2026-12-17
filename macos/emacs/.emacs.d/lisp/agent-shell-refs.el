@@ -710,23 +710,63 @@ Lives in an overlay `before-string', so only mouse-1 can reach it."
                   'help-echo "click: toggle referenced context"
                   'agent-shell-refs-pill t))))
 
+(defun agent-shell-refs-chip (type label index)
+  "Render a TYPE icon and LABEL in the color of attachment INDEX.
+Callers with a source location can keep the line range intact."
+  (let* ((hue (agent-shell-refs--hue index))
+         (s (concat " " (agent-shell-refs--chip-icon type hue)
+                    (format " %d · " index) label " ▸ ")))
+    (agent-shell-refs--hue-string s hue)
+    (add-face-text-property 0 (length s) 'agent-shell-refs-pill-face t s)
+    s))
+
 (defun agent-shell-refs--preview-chip (ref index)
   "A sent-style pill chip for the queued REF plist, numbered INDEX.
 Mirrors `agent-shell-refs--pill' visually so a ref looks identical
 before and after send; carries no keymap since there's nothing to
 toggle until it's been sent.  INDEX is the number `[ref N]' markers
 and `agent-shell-refs-insert-marker' address."
-  (let* ((hue (agent-shell-refs--hue index))
-         (s (concat " " (agent-shell-refs--chip-icon
-                         (agent-shell-refs--ref-type ref) hue)
-                    (format " %d · " index)
-                    (agent-shell-refs--truncate
-                     (agent-shell-refs--ref-text ref)
-                     agent-shell-refs-pill-snippet-length)
-                    " ▸ ")))
-    (agent-shell-refs--hue-string s hue)
-    (add-face-text-property 0 (length s) 'agent-shell-refs-pill-face t s)
-    s))
+  (agent-shell-refs-chip (agent-shell-refs--ref-type ref)
+                         (agent-shell-refs--truncate (agent-shell-refs--ref-text ref)
+                                                     agent-shell-refs-pill-snippet-length)
+                         index))
+
+(defconst agent-shell-refs--reply-quote-regexp
+  "^\\(Ref \\([1-9][0-9]*\\):\n\\(\\(?:> [^\n]*\n\\)+\\)\\)\\(\\[ref \\2\\]\\):"
+  "A self-contained quote and its matching reply marker in a plain prompt.")
+
+(defun agent-shell-refs-style-replies (text)
+  "Fold quoted replies in TEXT, leaving the actual question intact.
+Quick Ask and review chat save plain questions and redraw from them.
+Recognize only a complete quote followed by its own reply marker."
+  (save-match-data
+    (let ((pos 0) (out text))
+      (while (string-match agent-shell-refs--reply-quote-regexp text pos)
+        (when (eq out text) (setq out (copy-sequence text)))
+        (let* ((n (string-to-number (match-string 2 text)))
+               (quote (save-match-data
+                        (replace-regexp-in-string "^> " "" (match-string 3 text))))
+               (chip (save-match-data (agent-shell-refs--preview-chip quote n)))
+               (marker (save-match-data (agent-shell-refs--marker-display n))))
+          (add-text-properties (match-beginning 1) (1- (match-end 1))
+                               (list 'display chip 'help-echo quote 'rear-nonsticky t) out)
+          (add-text-properties (match-beginning 4) (match-end 4)
+                               (list 'display marker 'rear-nonsticky t) out)
+          (setq pos (match-end 0))))
+      out)))
+
+(defun agent-shell-refs-insert-quote (text start count)
+  "Insert TEXT as a quoted reply at point in a draft starting at START.
+Continue numbering after COUNT source attachments and any earlier quotes."
+  (let ((n count))
+    (save-excursion
+      (save-match-data
+        (while (re-search-backward agent-shell-refs--reply-quote-regexp start t)
+          (setq n (max n (string-to-number (match-string 2)))))))
+    (cl-incf n)
+    (insert (if (or (= start (point)) (bolp)) "" "\n")
+            (agent-shell-refs-style-replies
+             (concat (agent-shell-refs--format-one text n) (format "\n[ref %d]:\n\n" n))))))
 
 (defun agent-shell-refs--pillify-block-at (tag-beg)
   "Overlay-fold the raw refs block whose opening tag starts at TAG-BEG.
