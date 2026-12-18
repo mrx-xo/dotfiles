@@ -14,8 +14,26 @@
 
 (require 'json)
 (require 'map)
+(require 'seq)
+(require 'subr-x)
 
 (defvar agent-shell--state)
+
+(defun syzygy-bridge-session-name (buffer)
+  "Return BUFFER's socket identity, falling back to its current name.
+Phone session lists use ACP_MULTIPLEX_NAME, captured before labels rename
+the buffer. Keep that identity in replies and notification targets too."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (or (when-let* ((entry (seq-find
+                             (lambda (value)
+                               (string-prefix-p "ACP_MULTIPLEX_NAME=" value))
+                             (and (boundp 'agent-shell--state)
+                                  (map-nested-elt agent-shell--state
+                                                  '(:client :environment-variables))))))
+            (let ((name (substring entry (length "ACP_MULTIPLEX_NAME="))))
+              (unless (string-empty-p name) name)))
+          (buffer-name buffer)))))
 
 (defun syzygy-bridge-encode-json (value)
   "Serialize VALUE as UTF-8 JSON wrapped in base64 without line breaks.

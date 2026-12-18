@@ -435,13 +435,13 @@ but settings could not be confirmed."
              (syzygy-launch--configure buffer settings task)
              (when (fboundp 'mr-x/agent-label-sync)
                (with-current-buffer buffer (mr-x/agent-label-sync)))
-             `((ok . t) (bufferName . ,(buffer-name buffer)))))
+             `((ok . t) (bufferName . ,(syzygy-bridge-session-name buffer)))))
        ((error quit)
         (message "SYZYGY launch failed%s: %s"
                  (if (buffer-live-p buffer) (format " (%s)" (buffer-name buffer)) "")
                  (error-message-string err))
         `((ok . :false) (error . ,(error-message-string err))
-          ,@(when (buffer-live-p buffer) `((bufferName . ,(buffer-name buffer))))))))))
+          ,@(when (buffer-live-p buffer) `((bufferName . ,(syzygy-bridge-session-name buffer))))))))))
 
 (defun syzygy-launch-legacy-json (encoded)
   "Launch a preset, default or clone from ENCODED with structured recovery."
@@ -459,7 +459,7 @@ but settings could not be confirmed."
                  (if (buffer-live-p buffer) (format " (%s)" (buffer-name buffer)) "")
                  (error-message-string err))
         `((ok . :false) (error . ,(error-message-string err))
-          ,@(when (buffer-live-p buffer) `((bufferName . ,(buffer-name buffer))))))))))
+          ,@(when (buffer-live-p buffer) `((bufferName . ,(syzygy-bridge-session-name buffer))))))))))
 
 (provide 'syzygy-launch)
 ;;; syzygy-launch.el ends here

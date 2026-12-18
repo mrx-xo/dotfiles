@@ -290,7 +290,7 @@ The agent process goes first so nothing outlives the buffer."
 EXISTING records whether the operation reused a pre-existing buffer."
   `((ok . t)
     (status . "ready")
-    (bufferName . ,(buffer-name buffer))
+    (bufferName . ,(syzygy-bridge-session-name buffer))
     (sessionId . ,session-id)
     (existing . ,(if existing t :false))))
 
@@ -306,7 +306,7 @@ EXISTING records whether the operation reused a pre-existing buffer."
     `((ok . t)
       (status . "pending")
       (operation . ,token)
-      (bufferName . ,(and (buffer-live-p buffer) (buffer-name buffer)))
+      (bufferName . ,(syzygy-bridge-session-name buffer))
       (sessionId . ,(plist-get operation :session-id))
       (existing . ,(if (plist-get operation :existing) t :false)))))
 
@@ -854,20 +854,25 @@ Return the new state as base64 JSON, or nil for an unknown session."
 (defun syzygy-orrery-pins ()
   "Return the live pinned buffer names, dropping killed buffers."
   (setq syzygy-orrery--pins
-        (seq-filter (lambda (name) (buffer-live-p (get-buffer name)))
-                    syzygy-orrery--pins)))
+        (delete-dups
+         (delq nil (mapcar (lambda (name)
+                            (syzygy-bridge-session-name
+                             (syzygy-bridge-session-buffer name)))
+                          syzygy-orrery--pins)))))
 
 (defun syzygy-orrery-pin-json (&optional name-base64 action)
   "Pin, unpin, or toggle the buffer named by NAME-BASE64 for the Orrery.
 ACTION is \"pin\", \"unpin\" or nil for toggle.  With no NAME-BASE64,
 only report.  Return base64 JSON with bufferName, pinned and pins, or nil
 when the named buffer is not live."
-  (let ((name (syzygy-bridge-decode-base64 name-base64)))
+  (let* ((requested (syzygy-bridge-decode-base64 name-base64))
+         (name (syzygy-bridge-session-name
+                (syzygy-bridge-session-buffer requested))))
     (cond
-     ((null name)
+     ((null requested)
       (syzygy-bridge-encode-json
        `((pins . ,(vconcat (syzygy-orrery-pins))))))
-     ((not (buffer-live-p (get-buffer name))) nil)
+     ((null name) nil)
      (t
       (let* ((pins (syzygy-orrery-pins))
              (pin (pcase action
@@ -1151,23 +1156,23 @@ is not a live agent-shell chat."
        (cond
         (probe
          `((ok . t)
-           (bufferName . ,(buffer-name source))
+           (bufferName . ,(syzygy-bridge-session-name source))
            (supported . ,(if supported t :false))))
         ((not supported)
          `((ok . :false)
-           (bufferName . ,(buffer-name source))
+           (bufferName . ,(syzygy-bridge-session-name source))
            (supported . :false)
            (error . "Agent does not support session forking")))
         (t
          (condition-case err
              (let ((new (syzygy-fork--run source)))
                `((ok . t)
-                 (bufferName . ,(buffer-name new))
-                 (forkedFrom . ,(buffer-name source))
+                 (bufferName . ,(syzygy-bridge-session-name new))
+                 (forkedFrom . ,(syzygy-bridge-session-name source))
                  (supported . t)))
            ((error quit)
             `((ok . :false)
-              (bufferName . ,(buffer-name source))
+              (bufferName . ,(syzygy-bridge-session-name source))
               (supported . t)
               (error . ,(error-message-string err)))))))))))
 
@@ -1211,7 +1216,7 @@ the echo area once it settles.  Return the live buffer when one exists."
        (message "Resuming %s..." (alist-get 'bufferName result)))
       (_ (syzygy-recall--report-resume result)))
     (and (alist-get 'bufferName result)
-         (get-buffer (alist-get 'bufferName result)))))
+         (syzygy-bridge-session-buffer (alist-get 'bufferName result)))))
 
 (defun syzygy-recall--strict-start-resume (original session-id &optional file)
   "Route ORIGINAL (`agent-recall--start-resume') through the strict path.

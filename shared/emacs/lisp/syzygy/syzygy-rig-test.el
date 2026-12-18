@@ -262,3 +262,38 @@ through `--config-with' and `start-preset' on the preferred config."
           (should-not (buffer-live-p owner)))
       (when (buffer-live-p owner) (kill-buffer owner))
       (when (buffer-live-p collision) (kill-buffer collision)))))
+
+;; Closest: preset-shape-spawns and close-renamed-session. Neither exercises
+;; the mobile clone source lookup, settings copy, or returned socket identity.
+(ert-deftest syzygy-rig-mobile-clone-and-label-use-socket-identity ()
+  (require 'syzygy-launch)
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (major-pane--labels (make-hash-table :test #'eq))
+          configured labeled)
+      (setq-local major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state
+                  '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=clone-source"))))
+                    (:agent-config . ((:identifier . codex)))))
+      (setq default-directory temporary-file-directory)
+      (syzygy-rig-test--with-stub-start started
+        (cl-letf (((symbol-function 'agent-shell--state) (lambda () agent-shell--state))
+                  ((symbol-function 'agent-shell--current-model-id) (lambda (_) "model"))
+                  ((symbol-function 'agent-shell--current-mode-id) (lambda (_) "agent"))
+                  ((symbol-function 'agent-shell--current-thought-level-id) (lambda (_) "high"))
+                  ((symbol-function 'syzygy-launch--configure)
+                   (lambda (buffer settings task)
+                     (setq configured (list settings task))
+                     (with-current-buffer buffer
+                       (setq-local agent-shell--state
+                                   '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=clone-new")))))))))
+                  ((symbol-function 'major-pane-set-buffer-label)
+                   (lambda (buffer label) (setq labeled (list buffer label))))
+                  ((symbol-function 'mr-x/agent-label-sync) #'ignore))
+          (should (equal (mr-x/agent-shell-spawn-for-mobile "" "" "" nil "clone-source")
+                         "clone-new"))
+          (should (= (length started) 1))
+          (should (equal configured '(((agent . "codex") (model . "model")
+                                       (mode . "agent") (effort . "high")) "")))
+          (should (mr-x/agent-label-set "clone-source" "New title"))
+          (should (equal labeled (list source "New title"))))))))

@@ -9,6 +9,7 @@
  (expand-file-name "../lisp" (file-name-directory (or load-file-name
                                                       buffer-file-name))))
 (require 'agent-shell-push)
+(require 'syzygy-bridge)
 
 (defvar agent-shell-push-test--sent nil
   "Commands the module handed to its spawn seam, newest first.")
@@ -52,11 +53,14 @@
 (ert-deftest agent-shell-push-done-sends-when-armed ()
   "An armed buffer pushes a Finished notification on end_turn."
   (agent-shell-push-test--with-env
+    (setq-local agent-shell--state
+                '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=push-startup"))))))
     (agent-shell-push-mode 1)
     (agent-shell-push--on-success (current-buffer)
                                   '((stopReason . "end_turn")))
     (should (= 1 (length agent-shell-push-test--sent)))
     (let ((payload (agent-shell-push-test--last-payload)))
+      (should (equal (alist-get 'bufferName payload) "push-startup"))
       (should (equal (alist-get 'message payload) "Finished"))
       (should (equal (alist-get 'title payload) "Claude Agent @ home-lab")))))
 
@@ -216,6 +220,11 @@ would double-send."
 (ert-deftest agent-shell-push-set-by-buffer-name ()
   "The phone setter flips the mode by buffer name and reports the new state."
   (agent-shell-push-test--with-sidecar
+    (with-current-buffer a
+      (setq-local major-mode 'agent-shell-mode)
+      (setf (alist-get :client agent-shell--state)
+            '((:environment-variables . ("ACP_MULTIPLEX_NAME=Claude Agent @ a"))))
+      (rename-buffer "Claude @ a: renamed" t))
     (should (equal (agent-shell-push-set "Claude Agent @ a" t) "on"))
     (should (buffer-local-value 'agent-shell-push-mode a))
     (should (equal (agent-shell-push-set "Claude Agent @ a" nil) "off"))

@@ -400,12 +400,15 @@ remain the fallback. OpenCode uses its CLI catalogue; other cold agents use
 presets until a session advertises choices. Reopen New Chat to refresh.
 Existing-chat model switches use that session's advertised choices and only
 report success when the agent's resulting model ID matches the selection.
-Session action validation accepts the `Agent @ project: title` names produced
-by Major Pane, including model discovery, switching and closing a chat.
+Session actions accept titled names with Unicode and punctuation, bounded to
+512 UTF-8 bytes without control characters; Lisp arguments remain escaped or
+base64-encoded. Project-name fallbacks exclude the `: title` suffix.
 Sockets retain their startup `ACP_MULTIPLEX_NAME` after a buffer rename.
-Model, close and fork bridges resolve that exact name through the owning live
-client, accepting only one matching buffer. A reused name with multiple
-candidates is refused rather than closing or changing the wrong chat.
+Clone, model, close, fork, label, pin and push bridges resolve that exact name
+through the owning live client, accepting only one matching buffer. A reused
+name with multiple candidates is refused. Launch, clone, fork and resume
+replies (including partial-launch recovery), phone pins and push targets use
+that same socket identity, so the phone can find the chat after a rename.
 Explicit `POST /api/spawn` settings are validated against this catalogue.
 Model, permissions, and effort must be confirmed before the optional first
 message is submitted. The response identifies the exact created buffer.
@@ -414,7 +417,7 @@ The return-to-draft icon releases recovery if the created chat is gone.
 Missing configured defaults require a choice; the first permission option
 is never silently selected.
 Legacy preset, default and clone requests use `syzygy-launch-legacy-json`
-and the same confirmation path. Both launch bridges return the exact buffer
+and the same confirmation path. Both launch bridges return the socket identity
 even when configuration fails. Clone opens that buffer on failure; while
 discovery is pending, `Open clone` retries discovery without spawning again.
 

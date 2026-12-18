@@ -354,7 +354,7 @@ supplied, then spawns a new shell locked to that model + permission mode."
   ;; to /api/label) — so the rig and the phone disagreed until the
   ;; next sync.  Hash write + mirror must be atomic wrt quits.
   (let ((inhibit-quit t))
-    (when-let ((buf (get-buffer buffer-name)))
+    (when-let ((buf (syzygy-bridge-session-buffer buffer-name)))
       (when (fboundp 'major-pane-set-buffer-label)
         (if (string-empty-p label)
             (major-pane-set-buffer-label buf nil)
@@ -428,7 +428,7 @@ still wins over the copied model + mode.  ON-CREATED receives the new
 buffer before settings are applied, so the JSON bridge can recover it
 even if confirmation fails."
   (let* ((source (and clone-of (not (string-empty-p clone-of))
-                      (or (get-buffer clone-of)
+                      (or (syzygy-bridge-session-buffer clone-of)
                           (error "No such buffer: %s" clone-of))))
          (dir (file-name-as-directory
                (expand-file-name
@@ -474,7 +474,7 @@ even if confirmation fails."
         (major-pane-set-buffer-label buf label))
       (syzygy-launch--configure buf settings (or task ""))
       (mr-x/agent-label-sync)
-      (buffer-name buf))))
+      (syzygy-bridge-session-name buf))))
 
 (defun meta-agent-shell-close-session (buffer-name)
   "Kill BUFFER-NAME's agent-shell session.  Called by acp-mobile /api/kill."

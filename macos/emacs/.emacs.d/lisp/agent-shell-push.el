@@ -12,6 +12,7 @@
 (require 'map)
 (require 'json)
 (require 'subr-x)
+(require 'syzygy-bridge)
 
 (defgroup agent-shell-push nil
   "Phone push notifications for agent-shell conversations."
@@ -90,7 +91,7 @@ notification tag; TITLE and BODY are what the banner shows."
                      (agent-shell-push--command
                       authkey
                       (agent-shell-push--payload
-                       (buffer-name buffer)
+                       (syzygy-bridge-session-name buffer)
                        (agent-shell-push--title buffer)
                        body)))
           (error (message "agent-shell-push: %s" err)))))))
@@ -219,7 +220,7 @@ Never signals: the phone bell is a convenience, not a dependency."
   "Set phone push for BUFFER-NAME to ENABLED.  For acp-mobile's /api/push.
 Return \"on\" or \"off\", or nil when no such buffer exists."
   (let ((inhibit-quit t))
-    (when-let ((buf (get-buffer buffer-name)))
+    (when-let ((buf (syzygy-bridge-session-buffer buffer-name)))
       (with-current-buffer buf
         (agent-shell-push-mode (if enabled 1 -1))
         (if agent-shell-push-mode "on" "off")))))

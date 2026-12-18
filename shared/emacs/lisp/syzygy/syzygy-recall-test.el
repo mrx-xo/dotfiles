@@ -315,6 +315,15 @@ it, get returns nil for an unknown session."
           (syzygy-orrery-pin-json (syzygy-recall-test--b64 name) "pin")
           (let ((row (syzygy-recall-test--decode (syzygy-orrery-pin-json))))
             (should (equal (alist-get 'pins row) (list name))))
+          (with-current-buffer buffer
+            (setq-local major-mode 'agent-shell-mode)
+            (setq-local agent-shell--state
+                        `((:client . ((:environment-variables .
+                                       (,(concat "ACP_MULTIPLEX_NAME=" name)))))))
+            (rename-buffer "syzygy-pin-renamed" t))
+          (should (equal (alist-get 'pins (syzygy-recall-test--decode (syzygy-orrery-pin-json)))
+                         (list name)))
+          (should (syzygy-orrery-pin-json (syzygy-recall-test--b64 name) "pin"))
           (kill-buffer buffer)
           (let ((row (syzygy-recall-test--decode (syzygy-orrery-pin-json))))
             (should (equal (alist-get 'pins row) '()))
@@ -508,7 +517,7 @@ that predates the catalogue."
                 (should (eq (alist-get 'supported row)
                             (if supported t :false)))
                 (should (equal (alist-get 'bufferName row)
-                               (buffer-name buffer)))))))
+                               "syzygy-fork-startup"))))))
       (kill-buffer buffer)))))
 
 (ert-deftest syzygy-fork-json-unsupported ()
@@ -581,6 +590,9 @@ that predates the catalogue."
                          (setq start-args args)
                          (should (equal default-directory (file-name-as-directory temporary-file-directory)))
                          (setq new (generate-new-buffer "syzygy-fork-test-new"))
+                         (with-current-buffer new
+                           (setq-local agent-shell--state
+                            '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=fork-new")))))))
                          new))
                       ((symbol-function 'run-at-time)
                        (lambda (&rest _) (ert-fail "Fork scheduled a timer"))))
@@ -594,8 +606,8 @@ that predates the catalogue."
                 (should (eq (plist-get start-args :new-session) t))
                 (should (eq (alist-get 'ok row) t))
                 (should (eq (alist-get 'supported row) t))
-                (should (equal (alist-get 'forkedFrom row) (buffer-name source)))
-                (should (equal (alist-get 'bufferName row) (buffer-name new)))
+                (should (equal (alist-get 'forkedFrom row) "syzygy-fork-startup"))
+                (should (equal (alist-get 'bufferName row) "fork-new"))
                 (should (equal (gethash new major-pane--labels) "Lab fork"))
                 (should (equal (gethash source major-pane--labels) "Lab")))))
         (when (buffer-live-p new)
@@ -1041,3 +1053,13 @@ chat's load fails with \"already has an active writer\"."
                               "(progn (require 'syzygy-recall) (require 'syzygy-launch) (princ (if (featurep 'major-pane) \"pane\" \"no-pane\")))")
                 (buffer-string))))
     (should (equal out "no-pane"))))
+
+;; Closest: resume readiness tests; this isolates the identity in both result
+;; states so the phone can find an existing or newly renamed conversation.
+(ert-deftest syzygy-recall-resume-results-use-socket-identity ()
+  (with-temp-buffer
+    (setq-local agent-shell--state
+                '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=resume-startup"))))))
+    (dolist (result (list (syzygy-recall--ready-result (current-buffer) "sid" t)
+                          (syzygy-recall--pending-result "token" (list :buffer (current-buffer)))))
+      (should (equal (alist-get 'bufferName result) "resume-startup")))))

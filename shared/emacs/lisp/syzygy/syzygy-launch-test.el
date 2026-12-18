@@ -488,6 +488,9 @@
     (with-temp-buffer
       (let* ((buffer (current-buffer)) (model "opus") sent requested
              (state '((:session . ((:id . "ready"))) (:set-model) (:set-session-mode))))
+        (setq-local major-mode 'agent-shell-mode)
+        (setq-local agent-shell--state
+                    '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=launch-startup"))))))
         (cl-letf (((symbol-function 'syzygy-launch--codex-model-choices) (lambda () nil))
               ((symbol-function 'syzygy-launch--catalog)
                    (lambda () '(((id . "claude") (name . "Claude")
@@ -520,7 +523,7 @@
                             (settings . ((agent . "claude") (model . "fable[1m]")
                                          (mode . "bypassPermissions")))))))))
             (should (equal requested "claude-fable-5-1"))
-            (should (equal (alist-get 'bufferName reply) (buffer-name buffer)))
+            (should (equal (alist-get 'bufferName reply) "launch-startup"))
             (if reject
                 (progn (should (eq (alist-get 'ok reply) :false))
                        (should (string-match-p "Rejected" (alist-get 'error reply)))
