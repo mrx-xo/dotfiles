@@ -140,7 +140,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local db84cdb (allow colon-delimited chat titles in model and kill actions)
 # + local 4109ac8 (opaque titled session identities, bounded validation and project-name fallback)
 # + local 4719c69 (Stage show/view links hand off to the installed preview app)
-ACP_MOBILE_COMMIT="4719c692629b944b22990c26e9b446b77314e695"
+# + local b1cdbf8 (New chat attaches photos with the composer plus button); e78f465 documents the control
+ACP_MOBILE_COMMIT="e78f465ad2deb1dee65e2d689ec639309dc92f6f"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).
