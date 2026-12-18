@@ -13,6 +13,24 @@ mkdir -p "$HOME/.local/bin" "$HOME/Library/Logs/agent-stage" "$HOME/Library/Laun
 plist="$HOME/Library/LaunchAgents/com.marx.agent-stage.plist"
 tmp="$(mktemp "$plist.XXXXXX")"
 sed "s|__HOME__|$HOME|g" "$macos/launchd/com.marx.agent-stage.plist" > "$tmp"
+# Keep machine-local origins across bootstrap, and use the optional push
+# environment when installed. No private addresses belong in the template.
+/usr/bin/python3 - "$plist" "$tmp" "$stage/.venv/bin/python" <<'PY'
+import os
+import plistlib
+import sys
+from pathlib import Path
+
+previous, generated, interpreter = map(Path, sys.argv[1:])
+config = plistlib.loads(generated.read_bytes())
+if previous.exists():
+    existing = plistlib.loads(previous.read_bytes())
+    if existing.get('EnvironmentVariables'):
+        config['EnvironmentVariables'] = existing['EnvironmentVariables']
+if interpreter.is_file() and os.access(interpreter, os.X_OK):
+    config['ProgramArguments'][0] = str(interpreter)
+generated.write_bytes(plistlib.dumps(config))
+PY
 plutil -lint "$tmp" >/dev/null
 mv "$tmp" "$plist"
 ln -sfn "$stage/agent-show" "$HOME/.local/bin/agent-show"
