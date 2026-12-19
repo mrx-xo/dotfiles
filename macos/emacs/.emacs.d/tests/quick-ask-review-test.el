@@ -891,8 +891,8 @@
               (let ((item (car mr-x/quick-ask--context-items)))
                 (should (string-match-p "^- y$" (plist-get item :content)))
                 (should (string-match-p "^\\+ Y$" (plist-get item :content))))
-              (let ((label (plist-get (car mr-x/quick-ask--context-items) :label)))
-                (should (string-match-p "1 · " (quick-ask-review-test--chip label))))
+              (should (string-match-p "1 · Selection · b.el:1–4"
+                                      (quick-ask-review-test--chip "b.el:1–4")))
               ;; Parking keeps the plain source text.
               (should (equal mr-x/quick-ask--source-context "x\nY\nz\nw"))))
         (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*"))))))
@@ -1430,12 +1430,77 @@ through in the body colour, a light notch at the left of the second line."
                                         (1- mr-x/quick-ask--input-end)))))
       (should (quick-ask-review-test--normal-size-p (quick-ask-review-test--typed-faces))))))
 
+;; Closest: quick-ask-follow-up-in-a-review-asks-the-thread-with-a-chip.
+;; Check the actual scope sent, including switching while composing.
+(ert-deftest quick-ask-switches-scope-without-changing-the-draft ()
+  (quick-ask-review-test--in-review s
+    (let ((transient-mark-mode t))
+      (goto-char (point-min)) (push-mark (point) t t) (goto-char (point-max))
+      (mr-x/quick-ask))
+    (with-current-buffer "*quick-ask*"
+      (should (string-match-p "Selection · a.el" (buffer-string)))
+      (quick-ask-review-test--type-only "why?\nMore")
+      (backward-char 2)
+      (let ((offset (- (point) mr-x/quick-ask--input-start)))
+        (dolist (name '("File changes · a.el" "Entire review · 3 files" "Selection · a.el"))
+          (mr-x/quick-ask)
+          (should (string-match-p name (buffer-string)))
+          (should (= offset (- (point) mr-x/quick-ask--input-start)))
+          (should (equal "why?\nMore" (mr-x/quick-ask--input-text)))))
+      (mr-x/quick-ask--submit)
+      (let ((prompt (nth 1 (quick-ask-review-test--last-send))))
+        (should (string-match-p "Selection in a.el" prompt))
+        (should (string-match-p "^-   1)" prompt))
+        (should-not (string-match-p "b.el" prompt))))
+    (quick-ask-review-test--chunk "Because.")
+    (quick-ask-review-test--done 'ok)
+    (with-current-buffer "*quick-ask*"
+      (quick-ask-review-test--type-only "and now?")
+      (mr-x/quick-ask)
+      (should (get-text-property (point-min) 'read-only))
+      (should (get-text-property (point-min) 'display-line-numbers-disable))
+      (should (equal "and now?" (mr-x/quick-ask--input-text)))
+      (mr-x/quick-ask--submit)
+      (let ((prompt (nth 1 (quick-ask-review-test--last-send))))
+        (should (string-match-p "File changes · a.el" prompt))
+        (should (string-match-p "^-   1)" prompt))
+        (should-not (string-match-p "b.el" prompt))))))
+
+;; Closest: quick-ask-review-header-names-the-review-origin starts from a pane.
+(ert-deftest quick-ask-files-panel-defaults-to-the-entire-pr ()
+  (quick-ask-review-test--in-review s
+    (setf (diff-haven-changeset-number (diff-haven-session-changeset s)) 142)
+    (diff-haven-panel-open s)
+    (with-current-buffer (diff-haven-session-panel s)
+      (goto-char (text-property-any (point-min) (point-max) 'diff-haven-file 1))
+      (mr-x/quick-ask))
+    (with-current-buffer "*quick-ask*"
+      (should (string-match-p "Entire PR · #142 · 3 files" (buffer-string)))
+      (mr-x/quick-ask)
+      (should (string-match-p "File changes · b.el" (buffer-string))))))
+
+;; Closest: quick-ask-sends-both-sides-of-a-review-selection. Here an ordinary
+;; file has no selection and its unsaved buffer is narrowed.
+(ert-deftest quick-ask-attaches-the-whole-current-file-outside-a-review ()
+  (let (calls hidden)
+    (unwind-protect
+        (quick-ask-test--posframes calls hidden
+          (with-temp-buffer
+            (setq buffer-file-name "/tmp/full.el")
+            (insert "first\nunsaved\nlast")
+            (narrow-to-region 7 11)
+            (mr-x/quick-ask))
+          (with-current-buffer "*quick-ask*"
+            (should (string-match-p "first\nunsaved\nlast" (mr-x/quick-ask--format-context-preamble)))
+            (should (string-match-p "full.el" (buffer-string)))))
+      (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*")))))
+
 (ert-deftest quick-ask-review-header-names-the-review-origin ()
   (quick-ask-review-test--in-review s
     (mr-x/quick-ask)
     (with-current-buffer "*quick-ask*"
-      (should (string-match-p "ASK.*a\\.el:[0-9]+" (buffer-string)))
-      (should (string-match-p "1 · a\\.el:" (quick-ask-review-test--chip "a.el:")))))
+      (should (string-match-p "ASK.*File changes · a\\.el" (buffer-string)))
+      (should (string-match-p "1 · File changes · a\\.el" (quick-ask-review-test--chip "a.el")))))
   ;; Ordinary files also have a park label. Keep the project root here.
   (with-temp-buffer
     (mr-x/quick-ask-mode)
@@ -1525,7 +1590,9 @@ through in the body colour, a light notch at the left of the second line."
 ;; (diff-haven-thread-view-fix-from-answer), new to the box.
 (ert-deftest quick-ask-review-box-makes-a-fix-request-from-an-answer ()
   (quick-ask-review-test--in-review s
-    (mr-x/quick-ask)
+    (let ((transient-mark-mode t))
+      (goto-char (point-min)) (push-mark (point) t t) (goto-char (point-max))
+      (mr-x/quick-ask))
     (with-current-buffer "*quick-ask*"
       (quick-ask-review-test--type "why?"))
     (quick-ask-review-test--chunk "Because.")
@@ -1615,9 +1682,13 @@ through in the body colour, a light notch at the left of the second line."
       (let ((questions (seq-filter (lambda (e) (eq (plist-get e :kind) 'question))
                                    (diff-haven-thread-entries s))))
         (should (equal (mapcar (lambda (e) (plist-get e :text)) questions) '("why?" "and then?")))
-        ;; Each question carries the chip for the pane's selection.
+        ;; A file question has no artificial line range for a fix request.
+        (with-current-buffer "*quick-ask*"
+          (should-not (string-match-p "fix request" (quick-ask-review-test--box)))
+          (should-error (mr-x/quick-ask-fix-from-answer) :type 'user-error))
         (dolist (q questions)
-          (should (plist-get (car (plist-get q :context)) :path))
+          (should (eq (plist-get (car (plist-get q :context)) :scope) 'file))
+          (should (equal (plist-get (car (plist-get q :context)) :path) "a.el"))
           (should (eq (plist-get (car (plist-get q :context)) :side)
                       (buffer-local-value 'diff-haven-pane--side pane)))))
       (with-current-buffer "*quick-ask*"

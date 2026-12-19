@@ -13331,11 +13331,73 @@ Return non-nil when handled.  Other sources keep their usual capture target."
       (add-hook 'mr-x/quick-ask-mode-hook #'mr-x/attachment-spacing)
       (add-hook 'diff-haven-chat-mode-hook #'mr-x/attachment-spacing)
 
+      (defvar-local mr-x/quick-ask--scopes nil
+        "Available review scopes in cycling order, current scope first.")
+
+      (defun mr-x/quick-ask--review-scopes (session region diff)
+        "Capture SESSION's scope choices before moving away from the source.
+      REGION and DIFF describe a selection, when there is one."
+        (require 'diff-haven-thread-agent)
+        (let* ((panel (bound-and-true-p diff-haven-panel--session))
+               (index (if panel (or (get-text-property (point) 'diff-haven-file)
+                                    (diff-haven-session-current session))
+                        diff-haven-pane--file-index))
+               (file (and index (< index (length (diff-haven-session-files session)))
+                          (diff-haven-thread-agent-scope session index
+                                                        (unless panel diff-haven-pane--side))))
+               (all (diff-haven-thread-agent-scope session))
+               (selection
+                (when (and region (not panel))
+                  (let* ((chip (diff-haven-thread-chip-here (car region) (cdr region)))
+                         (start (plist-get chip :start))
+                         (end (plist-get chip :end)))
+                    (append chip
+                            (list :diff diff
+                                  :label (format "Selection · %s:%s"
+                                                 (file-name-nondirectory (plist-get chip :path))
+                                                 (if (equal start end) start (format "%s–%s" start end)))))))))
+          (delq nil (if panel (list all file) (list selection file all)))))
+
+      (defun mr-x/quick-ask-cycle-scope ()
+        "Cycle the current draft through its available review scopes."
+        (interactive)
+        (unless (cdr mr-x/quick-ask--scopes)
+          (user-error "No other review scope available"))
+        (unless (memq mr-x/quick-ask--phase '(input response))
+          (user-error "Wait for the answer before changing scope"))
+        (setq mr-x/quick-ask--scopes (append (cdr mr-x/quick-ask--scopes)
+                                             (list (car mr-x/quick-ask--scopes))))
+        (mr-x/quick-ask--update-context-display))
+
+      (defvar mr-x/quick-ask-scope-map
+        (let ((map (make-sparse-keymap)))
+          (define-key map [down-mouse-1] #'ignore)
+          (define-key map [mouse-1] #'mr-x/quick-ask-cycle-scope)
+          map)
+        "Click a review scope to change it without moving point.")
+
+      (defun mr-x/quick-ask--scope-chip (chip index)
+        "Display CHIP as the scope for the next question."
+        (let* ((label (plist-get chip :label))
+               (display (mr-x/review-chip chip index))
+               (next (cadr mr-x/quick-ask--scopes))
+               (props (when next
+                        (list 'keymap mr-x/quick-ask-scope-map 'pointer 'hand
+                              'mouse-face 'highlight
+                              'help-echo (concat (when-let ((path (plist-get chip :path)))
+                                                   (concat path "\n"))
+                                                 "Click or press SPC q in normal state for "
+                                                 (plist-get next :label))))))
+          (add-text-properties 0 (length display) props display)
+          (apply #'propertize label 'display display props)))
+
       (defun mr-x/review-chip (chip index)
-        "Show the selected lines of CHIP in the color of reference INDEX."
+        "Show CHIP in the color of reference INDEX."
         (mr-x/attachment-chip
-         'code (format "%s:%s" (file-name-nondirectory (or (plist-get chip :path) "?"))
-                       (diff-haven-thread-view--lines (plist-get chip :start) (plist-get chip :end)))
+         (if (plist-get chip :scope) 'file 'code)
+         (or (plist-get chip :label)
+             (format "%s:%s" (file-name-nondirectory (or (plist-get chip :path) "?"))
+                     (diff-haven-thread-view--lines (plist-get chip :start) (plist-get chip :end))))
          index))
 
       (defun mr-x/quick-ask--context-chip (item index)
@@ -13356,16 +13418,16 @@ Return non-nil when handled.  Other sources keep their usual capture target."
           (propertize label 'display (mr-x/attachment-chip type short index) 'help-echo label)))
 
       (defun mr-x/quick-ask--header-items ()
-        "Attachments in capture order, including the review pane's implicit line."
+        "Show the active scope first, followed by additional attachments."
         (let ((items (reverse mr-x/quick-ask--context-items))
-              (origin (plist-get mr-x/quick-ask--source-origin :label)))
-          ;; A pane sends its line even without a visual selection.
-          (when (and mr-x/quick-ask--thread-session origin
-                     (buffer-live-p mr-x/quick-ask--source-buffer)
-                     (buffer-local-value 'diff-haven-pane--session mr-x/quick-ask--source-buffer)
-                     (not (seq-some (lambda (item) (equal (plist-get item :label) origin)) items)))
-            (push (list :type 'region :label origin) items))
-          items))
+              (scope (car mr-x/quick-ask--scopes)))
+          (if (not scope) items
+            (cons (list :type 'scope :label (plist-get scope :label))
+                  (seq-remove (lambda (item)
+                                (or (plist-get item :auto-selection)
+                                    (and (plist-get scope :scope)
+                                         (eq (plist-get item :type) 'walkthrough))))
+                              items)))))
 
       (defun mr-x/quick-ask--context-label ()
         "Show attachments in capture order and the review location or project root."
@@ -13373,13 +13435,15 @@ Return non-nil when handled.  Other sources keep their usual capture target."
                             (plist-get mr-x/quick-ask--source-origin :label)))
                (items (mr-x/quick-ask--header-items))
                (chips (cl-loop for item in items for index from 1
-                               collect (mr-x/quick-ask--context-chip item index)))
+                               collect (if (eq (plist-get item :type) 'scope)
+                                           (mr-x/quick-ask--scope-chip (car mr-x/quick-ask--scopes) index)
+                                         (mr-x/quick-ask--context-chip item index))))
                (location (or origin (abbreviate-file-name
                                      (directory-file-name
                                       (mr-x/quick-ask--project-directory default-directory))))))
           ;; A selected review region already names its source.
           (string-join (delq nil (list (and chips (string-join chips " "))
-                                       (unless (member origin chips) location)))
+                                       (unless (or mr-x/quick-ask--scopes (member origin chips)) location)))
                        "  /  ")))
 
       (defun mr-x/quick-ask--update-context-display ()
@@ -13393,6 +13457,9 @@ Return non-nil when handled.  Other sources keep their usual capture target."
               (delete-region (point-min) mr-x/quick-ask--context-end))
             (goto-char (point-min))
             (insert (diff-haven-panel-ask-context (mr-x/quick-ask--context-label)))
+            (when (eq mr-x/quick-ask--phase 'response)
+              (add-text-properties (point-min) (point)
+                                   '(read-only t front-sticky (read-only) display-line-numbers-disable t)))
             (setq mr-x/quick-ask--context-end (point-marker))))
         (mr-x/quick-ask--refit (current-buffer)))
 
@@ -14474,15 +14541,8 @@ that was tall a moment ago ends up over the rows it should avoid."
               (mr-x/quick-ask--start-thinking-animation)))
 
       (defun mr-x/quick-ask--thread-chips ()
-        "The chip for what the box asks about, in a list; nil when it is not a pane's text."
-        (let ((source mr-x/quick-ask--source-buffer)
-              (region mr-x/quick-ask--source-region))
-          (when (and (buffer-live-p source)
-                     (with-current-buffer source (bound-and-true-p diff-haven-pane--session)))
-            (list (with-current-buffer source
-                    (if region
-                        (diff-haven-thread-chip-here (car region) (cdr region))
-                      (diff-haven-thread-chip-here)))))))
+        "Use the scope captured at open, independent of later pane navigation."
+        (when mr-x/quick-ask--scopes (list (car mr-x/quick-ask--scopes))))
 
       (defun mr-x/quick-ask--thread-max-id (session)
         "The highest entry id in SESSION's thread, 0 when empty."
@@ -14807,8 +14867,13 @@ The answer at point, else the box's latest finished answer: the chat's
           ;; question and answer, the input line, and the exits as keycaps.
           (diff-haven-panel-ask-thread (mr-x/quick-ask--context-label)
                                        exchanges #'mr-x/quick-ask--render-markdown
-                                       ;; In a review an answer can become a fix request.
+                                       ;; A fix needs actual lines from a question in this box.
                                        (and mr-x/quick-ask--thread-session
+                                            (seq-some
+                                             (lambda (id)
+                                               (let ((q (diff-haven-thread--entry mr-x/quick-ask--thread-session id)))
+                                                 (plist-get (car (plist-get q :context)) :start)))
+                                             mr-x/quick-ask--mine)
                                             (append diff-haven-panel-ask-default-exits
                                                     '(("f" "fix request" dim)))))
           (setq mr-x/quick-ask--context-end
@@ -14873,25 +14938,41 @@ The answer at point, else the box's latest finished answer: the chat's
 
       ;; Main entry point
       (defun mr-x/quick-ask ()
-        "Ask a quick question in a bottom popup. Powered by Claude via agent-shell."
+        "Open Quick Ask, or cycle the scope inside an open review question."
         (interactive)
-        ;; Capture context before opening popup
+        (if (derived-mode-p 'mr-x/quick-ask-mode)
+            (mr-x/quick-ask-cycle-scope)
+          (mr-x/quick-ask--open)))
+
+      (defun mr-x/quick-ask--open ()
+        "Capture the source before opening the question card."
         (require 'syzygy-park)
         (let* ((source-buf (current-buffer))
-              (source-directory default-directory)
-              (region-active (use-region-p))
-              (region-beg (when (use-region-p) (region-beginning)))
-              (region-end (when (use-region-p) (region-end)))
-              (source-origin (syzygy-park--origin))
-              (selection (and region-active (derived-mode-p 'diff-haven-pane-mode)
-                              (diff-haven-session-pane-selection region-beg region-end)))
-              (source-context
-               (when region-active
-                 (if selection (plist-get selection :text)
-                   (buffer-substring-no-properties region-beg region-end))))
-              ;; A review selection with changes goes to the agent as a small
-              ;; diff, so it sees both sides; parking keeps the plain text.
-              (source-diff (plist-get selection :diff)))
+               (source-directory default-directory)
+               (session (or (bound-and-true-p diff-haven-pane--session)
+                            (bound-and-true-p diff-haven-panel--session)))
+               (region (unless (bound-and-true-p diff-haven-panel--session)
+                         (agent-shell-refs--selection)))
+               (region-beg (car region))
+               (region-end (cdr region))
+               ;; A spacer or an empty side has no source line to park.
+               (source-origin (if (and session (not region))
+                                  (condition-case nil (syzygy-park--origin) (user-error nil))
+                                (syzygy-park--origin)))
+               (selection (and region (derived-mode-p 'diff-haven-pane-mode)
+                               (diff-haven-session-pane-selection region-beg region-end)))
+               (source-context
+                (when region
+                  (if selection (plist-get selection :text)
+                    (buffer-substring-no-properties region-beg region-end))))
+               (source-diff (plist-get selection :diff))
+               (scopes (and session (mr-x/quick-ask--review-scopes session region source-diff)))
+               (file-item (when (and (not session) (not region) buffer-file-name
+                                     (not (derived-mode-p 'special-mode 'image-mode)))
+                            (save-restriction
+                              (widen)
+                              (list :type 'file :label (abbreviate-file-name buffer-file-name)
+                                    :content (buffer-substring-no-properties (point-min) (point-max)))))))
           (let ((buf (get-buffer-create "*quick-ask*")))
             (with-current-buffer buf
               (mr-x/quick-ask--unpin)
@@ -14908,15 +14989,10 @@ The answer at point, else the box's latest finished answer: the chat's
                 (setq mr-x/quick-ask--source-origin source-origin
                       mr-x/quick-ask--source-context source-context)
                 (setq mr-x/quick-ask--source-buffer source-buf)
-                (when-let ((session (with-current-buffer source-buf
-                                      (or (bound-and-true-p diff-haven-pane--session)
-                                          (bound-and-true-p diff-haven-panel--session)))))
-                  ;; In a review the thread is the record: this box shows what it asks.
-                  (require 'diff-haven-thread-agent)
-                  (setq mr-x/quick-ask--thread-session session))
-                (setq mr-x/quick-ask--source-region
-                      (when region-active (cons region-beg region-end)))
-                (setq mr-x/quick-ask--context-items nil)
+                (setq mr-x/quick-ask--thread-session session
+                      mr-x/quick-ask--scopes scopes
+                      mr-x/quick-ask--source-region region
+                      mr-x/quick-ask--context-items (and file-item (list file-item)))
 
                 ;; Context the source buffer offers, e.g. the walkthrough step.
                 ;; One failing function must not break Quick Ask: report it
@@ -14932,7 +15008,7 @@ The answer at point, else the box's latest finished answer: the chat's
                   (push item mr-x/quick-ask--context-items))
 
                 ;; Auto-attach region if active
-                (when region-active
+                (when region
                   (let* ((content (or source-diff source-context))
                          (line-beg (with-current-buffer source-buf
                                      (line-number-at-pos region-beg)))
@@ -14941,7 +15017,7 @@ The answer at point, else the box's latest finished answer: the chat's
                          (label (or (plist-get source-origin :label)
                                     (format "%s (lines %d-%d)"
                                             (buffer-name source-buf) line-beg line-end))))
-                    (push (list :type 'region :label label :content content)
+                    (push (list :type 'region :label label :content content :auto-selection t)
                           mr-x/quick-ask--context-items)))
 
                 ;; The design's card: context row, the question, keycaps.
