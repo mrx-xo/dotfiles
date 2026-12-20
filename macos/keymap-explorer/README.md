@@ -52,6 +52,10 @@ Widgets keep numbers hidden unless `&idx` is added to the hash.
   together, release, then tap E; the planned key sends Cmd+R (`embark-act`).
   Select **Draft v4 · not flashed** and **5 · Emacs** to preview it.
   Firmware implementation and flashing remain pending.
+- **Draft v4 · Leader** turns the right corner (#49, Base right Shift) into
+  a second leader that sends `KC_F18`, an Emacs prefix that also works
+  while typing. Game pins #49 to Shift. Select **Draft v4 · not flashed**
+  and **0 · Base** to preview it; no Emacs prefix is bound yet.
 
 ## Practice
 

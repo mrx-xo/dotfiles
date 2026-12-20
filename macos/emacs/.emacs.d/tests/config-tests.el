@@ -182,6 +182,30 @@
                              hydra-music-assistant/heads))
                 (cdr binding)))))
 
+;; Separate from the Music Assistant tests: different hydra and mode,
+;; and the heads mirror the list's own C-c keys.
+(ert-deftest config-test-park-list-mode-hydra ()
+  "SPC , in the parked-questions list opens `hydra-park' with its actions."
+  (should (boundp 'hydra-park/heads))
+  (dolist (binding '(("h" . syzygy-park-list-ask-here)
+                     ("f" . syzygy-park-list-ask-fork)
+                     ("H" . syzygy-park-list-ask-all-here)
+                     ("F" . syzygy-park-list-ask-all-fork)
+                     ("d" . syzygy-park-list-drop)
+                     ("g" . syzygy-park-list-revert)
+                     ("q" . nil)))
+    (should (equal (cadr (assoc (car binding) hydra-park/heads))
+                   (cdr binding))))
+  (require 'syzygy-park)
+  (let ((hydra-curr-body-fn nil))
+    (with-temp-buffer
+      (syzygy-park-list-mode)
+      (unwind-protect
+          (progn
+            (mr-x/mode-hydra)
+            (should (eq hydra-curr-body-fn 'hydra-park/body)))
+        (hydra-keyboard-quit)))))
+
 (ert-deftest config-test-mode-hydra-dispatches-music-assistant ()
   "SPC comma should open Music Assistant controls in its dashboard."
   (require 'music-assistant)
@@ -1923,6 +1947,75 @@ Evil-normal 1/2/3 digit binds were retired in the F-key migration."
                    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
     (should (equal portal-urls '("https://example.net")))))
 
+(ert-deftest config-test-link-hint-open-with-asks-for-destination ()
+  "SPC F picks a link, then asks where to open it.
+Closest existing case: `config-test-link-hint-renders-local-html-pages'.
+That one covers the fixed routing of SPC f; this covers a destination the
+user chooses, which no fixed route can assert."
+  (require 'link-hint)
+  (should (eq (config-test--leader-key "F") 'mr-x/link-hint-open-link-with))
+  (should (eq (config-test--leader-key "I") 'mr-x/insert-file-at-point))
+  (let* ((dir (file-name-as-directory (make-temp-file "spc-F-pages" t)))
+         (page (expand-file-name "gallery.html" dir))
+         (page-url (concat "file://" page))
+         sinks target key)
+    (unwind-protect
+        (progn
+          (with-temp-file page (insert "<html><body>one</body></html>"))
+          (put 'config-test-with-link :open (lambda (arg) (push (list 'opener arg) sinks)))
+          (cl-letf (((symbol-function 'link-hint-open-link)
+                     (lambda ()
+                       (interactive)
+                       (link-hint--action
+                        :open (list :pos (point) :win (selected-window)
+                                    :type 'config-test-with-link
+                                    :args target))))
+                    ((symbol-function 'read-multiple-choice)
+                     (lambda (_prompt choices &rest _)
+                       (should (equal (mapcar #'car choices) '(?c ?p ?e ?y)))
+                       (assq key choices)))
+                    ((symbol-function 'browse-url-chrome)
+                     (lambda (url &rest _) (push (list 'chrome url) sinks)))
+                    ((symbol-function 'portal-open-url)
+                     (lambda (url &rest _) (push (list 'portal url) sinks)))
+                    ((symbol-function 'eww-browse-url)
+                     (lambda (url &rest _) (push (list 'eww url) sinks)))
+                    ((symbol-function 'find-file)
+                     (lambda (file &rest _) (push (list 'find-file file) sinks)))
+                    ((symbol-function 'kill-new)
+                     (lambda (text &rest _) (push (list 'copy text) sinks))))
+            (with-temp-buffer
+              (set-window-buffer (selected-window) (current-buffer))
+              (setq default-directory dir)
+              (let ((link-hint-message nil)
+                    (inhibit-message t)
+                    (ref (concat page ":1")))
+                (dolist (case `(("https://example.com/a" ?c (chrome "https://example.com/a"))
+                                ("https://example.com/a" ?p (portal "https://example.com/a"))
+                                ("https://example.com/a" ?e (eww "https://example.com/a"))
+                                ("https://example.com/a" ?y (copy "https://example.com/a"))
+                                ("https://github.com/team/project/pull/11" ?c
+                                 (chrome "https://github.com/team/project/pull/11"))
+                                ("http://localhost:8795/#show=one&view=phone" ?p
+                                 (portal "http://localhost:8795/#show=one&view=phone"))
+                                (,page ?c (chrome ,page-url))
+                                (,page ?p (portal ,page-url))
+                                (,page ?e (find-file ,page))
+                                (,page ?y (copy ,page))
+                                ;; A source reference keeps its own opener.
+                                (,ref ?e (opener ,ref))))
+                  (setq target (nth 0 case) key (nth 1 case) sinks nil)
+                  (call-interactively #'mr-x/link-hint-open-link-with)
+                  (ert-info ((format "target %s key %c" target key))
+                    (should (equal sinks (list (nth 2 case))))))
+                ;; Neither a page nor a file: say so, open nothing.
+                (setq target (concat page ":1") key ?c sinks nil)
+                (should-error (call-interactively #'mr-x/link-hint-open-link-with)
+                              :type 'user-error)
+                (should-not sinks)))))
+      (put 'config-test-with-link :open nil)
+      (delete-directory dir t))))
+
 (ert-deftest config-test-link-hint-renders-local-html-pages ()
   "SPC f opens a link to a local HTML page rendered, not as source.
 Closest existing case: `config-test-link-hint-always-labels-single-target'.
@@ -1978,6 +2071,85 @@ the file, which is the failure this guards."
                 (should (equal opened (list page)))))))
       (put 'config-test-page-link :open nil)
       (delete-directory dir t))))
+
+(ert-deftest config-test-link-hint-routes-pr-links-to-review ()
+  "PR hints bypass their browser opener, including rendered agent labels.
+Closest case: `config-test-link-hint-renders-local-html-pages'; PR dispatch
+has different destinations and must preserve copy and explicit open-with."
+  (require 'link-hint)
+  (require 'pr-workflow)
+  (let ((forgejo-hosts '(("https://forge.example/")))
+        (link-hint-message nil)
+        (url "https://forge.example/team/project/pulls/7/files#diff-1")
+        target action opened reviewed)
+    (unwind-protect
+        (progn
+          (put 'config-test-pr-link :open (lambda (arg) (push arg opened)))
+          (put 'config-test-pr-link :copy (lambda (arg) (push arg opened)))
+          (cl-letf (((symbol-function 'link-hint-open-link)
+                     (lambda ()
+                       (interactive)
+                       (link-hint--action
+                        action (list :pos (point) :win (selected-window)
+                                     :type 'config-test-pr-link :args target))))
+                    ((symbol-function 'mr-x/pr-review-open)
+                     (lambda (arg) (push arg reviewed))))
+            (dolist (case `((,url t)
+                            ("https://github.com/team/project/pull/11" t)
+                            ("https://forge.example/team/project/issues/7" nil)
+                            ("https://example.org/team/project/pulls/7" nil)))
+              (setq target (car case) action :open opened nil reviewed nil)
+              (call-interactively #'mr-x/link-hint-open-link)
+              (should (equal reviewed (and (cadr case) (list target))))
+              (should (equal opened (unless (cadr case) (list target)))))
+            ;; A rendered-label parser must yield the destination, not its label.
+            (put 'config-test-pr-link :parse (lambda (_args _action) url))
+            (setq target "Casa PR" action :open opened nil reviewed nil)
+            (call-interactively #'mr-x/link-hint-open-link)
+            (should (equal reviewed (list url)))
+            (should-not opened)
+            (put 'config-test-pr-link :parse nil)
+            (setq target url action :copy reviewed nil opened nil)
+            (call-interactively #'mr-x/link-hint-open-link)
+            (should-not reviewed)
+            (should (equal opened (list url)))
+            (setq action :open opened nil)
+            (call-interactively #'link-hint-open-link)
+            (should-not reviewed)
+            (should (equal opened (list url)))))
+      (dolist (property '(:open :copy :parse))
+        (put 'config-test-pr-link property nil)))))
+
+(ert-deftest config-test-link-hint-routes-stage-before-browser ()
+  "Closest: `config-test-link-hint-routes-pr-links-to-review'.
+Stage must reach its native visit helper and inspection errors must never
+fall through to the ordinary browser opener."
+  (require 'link-hint)
+  (require 'stage-links)
+  (let ((link-hint-message nil)
+        (target "http://127.0.0.1:8795/#show=one&view=phone")
+        opened visited)
+    (unwind-protect
+        (progn
+          (put 'config-test-stage-link :open (lambda (arg) (push arg opened)))
+          (cl-letf (((symbol-function 'link-hint-open-link)
+                     (lambda ()
+                       (interactive)
+                       (link-hint--action :open
+                        (list :pos (point) :win (selected-window)
+                              :type 'config-test-stage-link :args target))))
+                    ((symbol-function 'mr-x/stage-link-p) (lambda (url) (equal url target)))
+                    ((symbol-function 'mr-x/stage-visit) (lambda (url) (push url visited))))
+            (call-interactively #'mr-x/link-hint-open-link)
+            (should (equal visited (list target)))
+            (should-not opened)
+            (setq visited nil)
+            (cl-letf (((symbol-function 'mr-x/stage-link-p)
+                       (lambda (_) (user-error "Inspection failed"))))
+              (should-error (call-interactively #'mr-x/link-hint-open-link) :type 'user-error))
+            (should-not opened)
+            (should-not visited)))
+      (put 'config-test-stage-link :open nil))))
 
 (ert-deftest config-test-new-chat-launchers-ask-for-a-name ()
   "Every keyboard command that starts a new chat turns on the name prompt."
@@ -3199,21 +3371,34 @@ The firmware sends HYPR(<letter>), so an unbound letter is a dead key."
   "SYZYGY lives in the shared tree (spec 6.6)."
   (should (string-match-p "/shared/emacs/lisp/syzygy/" (locate-library "syzygy"))))
 
-(ert-deftest config-test-surf-routes-through-portal ()
-  "Surf commands and generic web links must enter Portal."
+(ert-deftest config-test-surf-routes-externally ()
+  "Ordinary links, searches and URL bookmarks use the external browser."
+  (require 'bookmark+)
   (let (opened)
-    (cl-letf (((symbol-function 'portal-open-url) (lambda (url) (push url opened))))
+    (cl-letf (((symbol-function 'browse-url-default-browser)
+               (lambda (url &rest _) (push url opened)))
+              ((symbol-function 'portal-open-url)
+               (lambda (&rest _) (ert-fail "Unexpected Portal navigation")))
+              ((symbol-function 'mr-x/surf-posframe--cancel) #'ignore))
       (mr-x/surf-web)
       (mr-x/surf-search "two words & more")
       (with-temp-buffer
         (insert "https://example.com/path")
         (goto-char (point-min))
-        (mr-x/surf-link-at-point))
-      (funcall browse-url-browser-function "https://example.org" t))
+        (mr-x/surf-link-at-point)
+        (mr-x/surf-posframe--commit))
+      (browse-url "https://example.org")
+      (funcall browse-url-secondary-browser-function "https://example.org/secondary" t)
+      (bmkp-jump-url-browse
+       '("Test stage" (filename . "   - no file -")
+         (location . "http://127.0.0.1:8795/")
+         (handler . bmkp-jump-url-browse))))
     (should (equal (nreverse opened)
                    '("https://duckduckgo.com"
                      "https://duckduckgo.com/?q=two%20words%20%26%20more"
-                     "https://example.com/path" "https://example.org")))))
+                     "https://example.com/path" "https://example.com/path"
+                     "https://example.org" "https://example.org/secondary"
+                     "http://127.0.0.1:8795/")))))
 
 (ert-deftest config-test-review-chat-keys-are-global-from-startup ()
   "Cmd+i is the review chat inside a review and major-pane elsewhere; Cmd+Shift+i hops.

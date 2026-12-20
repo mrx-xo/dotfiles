@@ -264,13 +264,13 @@ directory.  Press RET there to run."
         ;; markdown-overlays renderer is deprecated upstream, so all
         ;; customizations live on agent-shell-markdown now.
         (with-eval-after-load 'agent-shell-markdown
-          ;; Images: inline at 90% of the window (upstream's 40% is a
-          ;; thumbnail in a narrow agent-shell window), and RET/click opens
+          ;; Images: compact previews at 75% width, capped at 320px tall
+          ;; by mr-x-image-lightbox.  RET/click opens
           ;; a lightbox instead of visiting the file in another window.
           ;; `q' or Escape closes it, restores the layout and kills the
           ;; buffer.  See lisp/mr-x-image-lightbox.el.
           (require 'mr-x-image-lightbox)
-          (setq agent-shell-markdown-image-max-width 0.9)
+          (setq agent-shell-markdown-image-max-width 0.75)
           (setq mr-x-image-lightbox-fallback-function
                 #'agent-shell-markdown-open-file)
           (setq agent-shell-markdown-open-file-function
@@ -1086,8 +1086,23 @@ agent-shell writing to one transcript together corrupts it."
         ;;   haiku        -> Haiku 5.5
         ;; (nil also works: the agent falls back to "default".)
         (setq agent-shell-anthropic-default-model-id "fable")
+        ;; Long-lived token from `claude setup-token' (about one year), read
+        ;; from Keychain at each session start. The `claude auth login'
+        ;; session has a hard lifetime and dies with "reached its time limit
+        ;; and cannot be renewed" (2026-12-15). Renew: `claude setup-token',
+        ;; then pbpaste | tr -d '[:space:]' | secret --set claude-oauth-token.
+        ;; Absolute path: the launchd daemon's PATH lacks /opt/homebrew/bin.
         (setq agent-shell-anthropic-authentication
-              (agent-shell-anthropic-make-authentication :login t))
+              (agent-shell-anthropic-make-authentication
+               :oauth (lambda ()
+                        (let ((token (string-trim
+                                      (car (or (ignore-errors
+                                                 (process-lines "/opt/homebrew/bin/secret"
+                                                                "claude-oauth-token"))
+                                               '(""))))))
+                          (if (string-empty-p token)
+                              (user-error "No claude-oauth-token in Keychain; run `claude setup-token' and store it with `secret --set claude-oauth-token'")
+                            token)))))
         ;; Resolve Claude Code at runtime: it self-updates and relocates itself
         ;; (npm -g shim -> native installer), so a hardcoded path eventually
         ;; dies as -32603 "native binary not found" when creating a session.
@@ -1585,6 +1600,11 @@ take the buffer first; a hidden session gets nil and no side effects."
 
       ;; Agent Shell Refs - Select text from responses to attach as context
       (require 'agent-shell-refs)
+
+      ;; Agent Shell Context Limit - past `agent-shell-context-limit-tokens'
+      ;; the context indicator turns red with a trailing ↻: time for a fresh
+      ;; conversation (idle-session companion: macos/scripts/cold-cache-guard-hook.py)
+      (require 'agent-shell-context-limit)
 
       ;; Agent Shell Bookmark - bookmark-set in an agent-shell buffer records
       ;; the session; bookmark-jump reopens/resumes it (vendored from
@@ -2656,6 +2676,7 @@ Return non-nil when handled.  Other sources keep their usual capture target."
       (defun mr-x/quick-ask-cycle-scope ()
         "Cycle the current draft through its available review scopes."
         (interactive)
+        (when mr-x/quick-ask--request (user-error "The attached conversation has a fixed scope"))
         (unless (cdr mr-x/quick-ask--scopes)
           (user-error "No other review scope available"))
         (unless (memq mr-x/quick-ask--phase '(input response))
@@ -2806,6 +2827,7 @@ Return non-nil when handled.  Other sources keep their usual capture target."
           ;; Hide and bring back (SPC Q), or move between popup and bottom.
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
+          (define-key map (kbd "C-c C-n") #'mr-x/quick-ask-slot-next)
           map)
         "Keymap for the text input field.")
 
@@ -2816,6 +2838,7 @@ Return non-nil when handled.  Other sources keep their usual capture target."
           (define-key map (kbd "C-g") #'mr-x/quick-ask--abort)
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
+          (define-key map (kbd "C-c C-n") #'mr-x/quick-ask-slot-next)
           (define-key map (kbd "C-c C-c") #'mr-x/quick-ask--abort)
           map)
         "Keymap while waiting for an answer.  C-g aborts.")
@@ -2866,13 +2889,14 @@ Return non-nil when handled.  Other sources keep their usual capture target."
           (define-key map (kbd "C") #'mr-x/quick-ask--surface-session)
           (define-key map (kbd "c") #'mr-x/quick-ask--surface-session)
           (define-key map (kbd "u") #'mr-x/quick-ask--park)
-          ;; In a review: a fix request for the author from an answer.
+          ;; Request changes with this conversation attached.
           (define-key map (kbd "f") #'mr-x/quick-ask-fix-from-answer)
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
+          (define-key map (kbd "C-c C-n") #'mr-x/quick-ask-slot-next)
           map)
         "Keymap for response viewing. C-c C-k dismiss, R reset+again, C surface agent-shell.
-In a review, f makes a fix request from an answer.")
+f composes a change request from this conversation.")
 
       (defun mr-x/quick-ask-clear-prompt ()
         "Clear the entire Quick Ask draft and leave point at its start."
@@ -3068,6 +3092,8 @@ In a review, f makes a fix request from an answer.")
                   (cancel-timer mr-x/quick-ask--thinking-timer))
                 (when (and child (fboundp 'posframe-hide))
                   (posframe-hide buf)))
+              ;; A window shared with the review chat goes back to the chat.
+              (mr-x/quick-ask--slot-leave buf)
               ;; Do not quit the child frame's sole window.
               (dolist (window (get-buffer-window-list buf nil t))
                 (unless (frame-parameter (window-frame window) 'parent-frame)
@@ -3162,9 +3188,12 @@ In a review, f makes a fix request from an answer.")
                        (set-window-vscroll window 0 t))))))))
 
       (defcustom mr-x/quick-ask-placement 'float
-        "Where Quick Ask opens: `float', a card popup at point, or `bottom', a window.
-      \\<mr-x/quick-ask-input-map>\\[mr-x/quick-ask-toggle-placement] switches an open one."
-        :type '(choice (const :tag "Popup at point" float) (const :tag "Bottom window" bottom))
+        "Where Quick Ask opens: `float', a card popup at point, `bottom', a window
+      at the bottom of the frame, or `files', a window under a review's files
+      panel in its own frame (the bottom window where there is no such frame).
+      \\<mr-x/quick-ask-input-map>\\[mr-x/quick-ask-toggle-placement] moves an open one to the next place."
+        :type '(choice (const :tag "Popup at point" float) (const :tag "Bottom window" bottom)
+                       (const :tag "Review files frame" files))
         :group 'convenience)
 
       (defvar-local mr-x/quick-ask--placement nil
@@ -3600,25 +3629,292 @@ that was tall a moment ago ends up over the rows it should avoid."
           (let ((frame (mr-x/quick-ask--posframe-frame buf)))
             (when (frame-live-p frame) (select-frame-set-input-focus frame)))))
 
-      (defun mr-x/quick-ask--show-bottom (buf)
-        "Show BUF in a window at the bottom of the frame."
+      (defconst mr-x/quick-ask--dock-share 0.4
+        "The most of its frame's height a docked Quick Ask window takes.")
+
+      (defun mr-x/quick-ask--dock-cap (window)
+        "The most lines docked WINDOW may take in its frame."
+        (max window-min-height
+             (round (* mr-x/quick-ask--dock-share
+                       (window-total-height (frame-root-window window))))))
+
+      (defun mr-x/quick-ask--fit-window (buf)
+        "Make BUF's docked window as tall as its card, up to the dock cap.
+      A short card under a fixed share of the frame leaves its footer in the
+      middle of an empty window.  Only a window Quick Ask docked is resized."
+        (when-let* ((window (seq-find (lambda (w) (window-parameter w 'mr-x/quick-ask-dock))
+                                      (get-buffer-window-list buf nil t))))
+          (let ((cap (mr-x/quick-ask--dock-cap window)))
+            (fit-window-to-buffer window cap window-min-height nil nil t)
+            ;; All of a card that fits is shown, whatever was scrolled before.
+            (when (< (window-total-height window) cap)
+              (set-window-start window (with-current-buffer buf (point-min)) t)))))
+
+      (defun mr-x/quick-ask--leave-float (buf)
+        "Put BUF's popup away before a window shows it."
         ;; The limit was measured for the popup; a window scrolls freely.
         (with-current-buffer buf (setq mr-x/quick-ask--posframe nil
                                        mr-x/quick-ask--scroll-limit nil))
-        (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buf)))
+        (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buf))))
+
+      (defun mr-x/quick-ask--show-bottom (buf)
+        "Show BUF in a window at the bottom of the frame."
+        (mr-x/quick-ask--leave-float buf)
         (let ((window (or (get-buffer-window buf)
-                          (display-buffer buf '((display-buffer-at-bottom)
-                                                (window-height . 0.4)
-                                                (preserve-size . (nil . t)))))))
-          (when (window-live-p window) (select-window window))))
+                          (when-let* ((new (display-buffer
+                                            buf `((display-buffer-at-bottom)
+                                                  (window-height . ,mr-x/quick-ask--dock-share)
+                                                  (preserve-size . (nil . t))))))
+                            (set-window-parameter new 'mr-x/quick-ask-dock t)
+                            new))))
+          (when (window-live-p window)
+            (mr-x/quick-ask--fit-window buf)
+            (select-window window))))
+
+      (defun mr-x/quick-ask--review-session (buf)
+        "The review BUF's Quick Ask belongs to, or the open one, or nil."
+        (and (fboundp 'diff-haven-session-panel-frame)
+             (or (buffer-local-value 'mr-x/quick-ask--thread-session buf)
+                 (bound-and-true-p diff-haven-session--current))))
+
+      ;; --- One window for the review chat and Quick Ask, as tabs ---
+      ;; The shared window carries who is in it: `mr-x/quick-ask-slot-chat'
+      ;; and `mr-x/quick-ask-slot-ask' hold the two buffers, and whichever
+      ;; the window shows is the tab in front.  The strip is drawn only
+      ;; while both are there.
+
+      (defcustom mr-x/quick-ask-files-layout 'stack
+        "How Quick Ask sits in a review's files frame beside the review chat.
+      `stack': in a window of its own, between the files panel and the chat.
+      `tabs': in the chat's window, each with a tab; a click on a tab or
+      \\<mr-x/quick-ask-input-map>\\[mr-x/quick-ask-slot-next] brings the other forward."
+        :type '(choice (const :tag "A window of its own" stack)
+                       (const :tag "Tabs in the chat's window" tabs))
+        :group 'convenience)
+
+      (defface mr-x/quick-ask-tab '((t :background "#1d2021" :foreground "#a89984"))
+        "A tab of the window Quick Ask shares with the review chat.")
+      (defface mr-x/quick-ask-tab-current
+        '((t :background "#3c3836" :foreground "#fabd2f" :weight bold))
+        "The tab in front, in the window Quick Ask shares with the review chat.")
+
+      (defun mr-x/quick-ask--slot (buf)
+        "The window Quick Ask BUF is in with the review chat, in front or not."
+        (seq-find (lambda (w) (eq (window-parameter w 'mr-x/quick-ask-slot-ask) buf))
+                  (window-list-1 nil 'nomini t)))
+
+      (defun mr-x/quick-ask--slot-chat (window)
+        "The live review chat buffer sharing WINDOW, or nil."
+        (let ((chat (window-parameter window 'mr-x/quick-ask-slot-chat)))
+          (and (buffer-live-p chat) chat)))
+
+      (defun mr-x/quick-ask--behind-p (buf)
+        "The shared window where the chat is in front of Quick Ask BUF, or nil."
+        (when-let* ((window (mr-x/quick-ask--slot buf))
+                    ((mr-x/quick-ask--slot-chat window))
+                    ((not (eq (window-buffer window) buf))))
+          window))
+
+      (defvar mr-x/quick-ask-slot-tab-map
+        (let ((map (make-sparse-keymap)))
+          (define-key map [tab-line mouse-1] #'mr-x/quick-ask-slot-click)
+          map)
+        "Keymap on a tab of the window Quick Ask shares with the review chat.")
+
+      (defun mr-x/quick-ask--slot-tab-line ()
+        "The tab strip of the selected window: Chat, then Ask."
+        (let* ((window (selected-window))
+               (ask (window-parameter window 'mr-x/quick-ask-slot-ask))
+               (front (if (eq (window-buffer window) ask) 'ask 'chat))
+               (tab (lambda (which label)
+                      (propertize (concat "  " label "  ")
+                                  'face (if (eq which front) 'mr-x/quick-ask-tab-current
+                                          'mr-x/quick-ask-tab)
+                                  'mr-x/quick-ask-tab which
+                                  'mouse-face 'highlight
+                                  'help-echo (format "%s (C-c C-n switches)" label)
+                                  'local-map mr-x/quick-ask-slot-tab-map))))
+          (concat (funcall tab 'chat "Chat")
+                  (funcall tab 'ask (if (window-parameter window 'mr-x/quick-ask-slot-news)
+                                        "Ask •" "Ask"))
+                  (propertize " " 'face 'mr-x/quick-ask-tab
+                              'display '(space :align-to right)))))
+
+      (defun mr-x/quick-ask--slot-refresh (window)
+        "Give WINDOW its tab strip while it holds both tabs, and none otherwise."
+        (set-window-parameter
+         window 'tab-line-format
+         (and (mr-x/quick-ask--slot-chat window)
+              (buffer-live-p (window-parameter window 'mr-x/quick-ask-slot-ask))
+              '(:eval (mr-x/quick-ask--slot-tab-line))))
+        (force-mode-line-update t))
+
+      (defun mr-x/quick-ask--slot-put (window buffer)
+        "Show BUFFER in shared WINDOW, which stays dedicated."
+        (set-window-dedicated-p window nil)
+        (set-window-buffer window buffer)
+        (set-window-dedicated-p window t))
+
+      (defun mr-x/quick-ask--slot-front (window which)
+        "Bring tab WHICH, `chat' or `ask', forward in shared WINDOW and go to it."
+        (let ((ask (window-parameter window 'mr-x/quick-ask-slot-ask))
+              (chat (mr-x/quick-ask--slot-chat window)))
+          (pcase which
+            ('ask
+             (when (and (eq (window-buffer window) chat)
+                        (fboundp 'diff-haven-thread-view-remember-scroll))
+               (diff-haven-thread-view-remember-scroll window))
+             (mr-x/quick-ask--slot-put window ask)
+             (set-window-parameter window 'mr-x/quick-ask-slot-news nil))
+            ('chat
+             (with-current-buffer ask (mr-x/quick-ask--unpin))
+             ;; Through the chat's own showing, which asks for this window
+             ;; back and puts its scroll where it was.
+             (let ((session (mr-x/quick-ask--review-session ask)))
+               (if (and session (fboundp 'diff-haven-thread-view-show))
+                   (diff-haven-thread-view-show session)
+                 (mr-x/quick-ask--slot-put window chat)))))
+          (mr-x/quick-ask--slot-refresh window)
+          (unless (eq (window-frame window) (selected-frame))
+            (select-frame-set-input-focus (window-frame window)))
+          (select-window window)
+          (if (eq which 'chat) (goto-char (point-max))
+            (mr-x/quick-ask--pin window))))
+
+      (defun mr-x/quick-ask-slot-next ()
+        "Bring the other tab forward, where the review chat and Quick Ask share a window."
+        (interactive)
+        (let* ((buf (get-buffer "*quick-ask*"))
+               (window (and buf (mr-x/quick-ask--slot buf))))
+          (unless (and window (mr-x/quick-ask--slot-chat window))
+            (user-error "The review chat and Quick Ask are not sharing a window"))
+          (mr-x/quick-ask--slot-front window (if (eq (window-buffer window) buf) 'chat 'ask))))
+
+      (defun mr-x/quick-ask-slot-click (event)
+        "Bring forward the tab clicked on."
+        (interactive "e")
+        (let* ((position (event-start event))
+               (window (posn-window position))
+               (string (posn-string position))
+               (which (and string (get-text-property (cdr string) 'mr-x/quick-ask-tab
+                                                     (car string)))))
+          (when (and which (window-live-p window))
+            (mr-x/quick-ask--slot-front window which))))
+
+      (defun mr-x/quick-ask--slot-leave (buf)
+        "Take Quick Ask BUF out of a window it shares; the chat keeps the window."
+        (when-let* ((window (mr-x/quick-ask--slot buf)))
+          (when (and (mr-x/quick-ask--slot-chat window) (eq (window-buffer window) buf))
+            (save-selected-window (mr-x/quick-ask--slot-front window 'chat)))
+          (dolist (parameter '(mr-x/quick-ask-slot-ask mr-x/quick-ask-slot-chat
+                               mr-x/quick-ask-slot-news))
+            (set-window-parameter window parameter nil))
+          (mr-x/quick-ask--slot-refresh window)))
+
+      (defun mr-x/quick-ask--offer-slot (session chat)
+        "Quick Ask's window in SESSION's files frame, for the review CHAT to share.
+      For `diff-haven-thread-view-slot-function': with the `tabs' layout the
+      chat joins the box there as a tab instead of opening a third window."
+        (when-let* (((eq mr-x/quick-ask-files-layout 'tabs))
+                    (buf (get-buffer "*quick-ask*"))
+                    (frame (diff-haven-session-panel-frame session))
+                    (window (or (mr-x/quick-ask--slot buf)
+                                (and (eq (buffer-local-value 'mr-x/quick-ask--placement buf) 'files)
+                                     (not (buffer-local-value 'mr-x/quick-ask--hidden buf))
+                                     (get-buffer-window buf frame))))
+                    ((eq (window-frame window) frame)))
+          (with-current-buffer buf
+            (when mr-x/quick-ask--body
+              (setq window mr-x/quick-ask--body)
+              (mr-x/quick-ask--unpin)))
+          (unless (mr-x/quick-ask--slot-chat window)
+            ;; From the box's own size to the chat's: the window is shared now.
+            (set-window-parameter window 'mr-x/quick-ask-dock nil)
+            (window-preserve-size window nil nil)
+            (ignore-errors
+              (window-resize window
+                             (- (round (* (bound-and-true-p diff-haven-thread-view-height)
+                                          (window-total-height (frame-root-window frame))))
+                                (window-total-height window)))))
+          (set-window-parameter window 'mr-x/quick-ask-slot-ask buf)
+          (set-window-parameter window 'mr-x/quick-ask-slot-chat chat)
+          (mr-x/quick-ask--slot-refresh window)
+          window))
+
+      (defun mr-x/quick-ask--take-slot (_session window)
+        "Keep shared WINDOW for Quick Ask when the review chat is hidden.
+      For `diff-haven-thread-view-release-function'.  Non-nil when it did."
+        (when-let* ((buf (window-parameter window 'mr-x/quick-ask-slot-ask))
+                    ((buffer-live-p buf)))
+          (set-window-parameter window 'mr-x/quick-ask-slot-chat nil)
+          (mr-x/quick-ask--slot-put window buf)
+          (mr-x/quick-ask--slot-refresh window)
+          ;; Alone again, the box is as tall as its card.
+          (set-window-parameter window 'mr-x/quick-ask-dock t)
+          (with-current-buffer buf
+            (mr-x/quick-ask--unpin)
+            (mr-x/quick-ask--fit-window buf)
+            (mr-x/quick-ask--pin window))
+          t))
 
       (defvar diff-haven-panel-question-function)
       (setq diff-haven-panel-question-function #'agent-shell-refs-style-replies)
       (defvar diff-haven-thread-view-chip-function)
       (setq diff-haven-thread-view-chip-function #'mr-x/review-chip)
+      (defvar diff-haven-thread-view-slot-function)
+      (defvar diff-haven-thread-view-release-function)
+      (setq diff-haven-thread-view-slot-function #'mr-x/quick-ask--offer-slot
+            diff-haven-thread-view-release-function #'mr-x/quick-ask--take-slot)
+      (with-eval-after-load 'diff-haven-thread-view
+        (define-key diff-haven-chat-mode-map (kbd "C-c C-n") #'mr-x/quick-ask-slot-next))
+
+      (defun mr-x/quick-ask--files-panel-window (buf)
+        "The files panel's window in its own frame, in BUF's review, or nil."
+        (when-let* ((session (mr-x/quick-ask--review-session buf))
+                    (frame (diff-haven-session-panel-frame session))
+                    ((frame-live-p frame))
+                    (panel (diff-haven-session-panel session))
+                    ((buffer-live-p panel)))
+          (get-buffer-window panel frame)))
+
+      (defun mr-x/quick-ask--show-files (buf)
+        "Show BUF under the files panel, in the review's files frame.
+      Returns its window, or nil where there is no such frame or no room in it."
+        (when-let* ((panel (mr-x/quick-ask--files-panel-window buf))
+                    (frame (window-frame panel))
+                    ;; With the tabs layout, the chat's window if it has one.
+                    (shared (list (and (eq mr-x/quick-ask-files-layout 'tabs)
+                                       (or (mr-x/quick-ask--behind-p buf)
+                                           (seq-find
+                                            (lambda (w)
+                                              (buffer-live-p
+                                               (window-parameter w 'diff-haven-thread-view-chat)))
+                                            (window-list frame 'nomini))))))
+                    (window (or (get-buffer-window buf frame)
+                                (car shared)
+                                (ignore-errors
+                                  (split-window panel (- (mr-x/quick-ask--dock-cap panel)) 'below)))))
+          (mr-x/quick-ask--leave-float buf)
+          (when (eq window (car shared))
+            ;; The chat's window, as a second tab in front of it.
+            (set-window-parameter window 'mr-x/quick-ask-slot-ask buf)
+            (set-window-parameter window 'mr-x/quick-ask-slot-chat
+                                  (window-parameter window 'diff-haven-thread-view-chat))
+            (mr-x/quick-ask--slot-front window 'ask)
+            (mr-x/quick-ask--unpin))
+          ;; The panel keeps this window when it lays its frame out again.
+          (set-window-parameter window 'diff-haven-panel-keep t)
+          (unless (eq window (car shared))
+            (set-window-parameter window 'mr-x/quick-ask-dock t)
+            (set-window-buffer window buf)
+            (set-window-dedicated-p window t)
+            (mr-x/quick-ask--fit-window buf))
+          (unless (eq frame (selected-frame)) (select-frame-set-input-focus frame))
+          (select-window window)
+          window))
 
       (defun mr-x/quick-ask--show (buf)
-        "Show Quick Ask BUF where it belongs: a popup at its source, or the bottom."
+        "Show Quick Ask BUF where it belongs: a popup at its source, or a docked window."
         (with-current-buffer buf
           (mr-x/quick-ask--unpin)
           (let* ((pos (point))
@@ -3628,10 +3924,11 @@ that was tall a moment ago ends up over the rows it should avoid."
             (setq mr-x/quick-ask--placement placement
                   mr-x/quick-ask--hidden nil)
             (when mr-x/quick-ask-notification (mr-x/quick-ask--notify nil))
-            (if (and (eq placement 'float) (window-live-p source-window)
-                     (require 'posframe nil t) (posframe-workable-p))
-                (mr-x/quick-ask--show-float buf source-window)
-              (mr-x/quick-ask--show-bottom buf))
+            (cond ((and (eq placement 'float) (window-live-p source-window)
+                        (require 'posframe nil t) (posframe-workable-p))
+                   (mr-x/quick-ask--show-float buf source-window))
+                  ((and (eq placement 'files) (mr-x/quick-ask--show-files buf)))
+                  (t (mr-x/quick-ask--show-bottom buf)))
             (when (and (memq mr-x/quick-ask--phase '(input response))
                        (markerp mr-x/quick-ask--input-start))
               (goto-char (max mr-x/quick-ask--input-start
@@ -3644,15 +3941,20 @@ that was tall a moment ago ends up over the rows it should avoid."
 
       (defun mr-x/quick-ask--display-response (buf)
         "Show the answer in BUF, unless Quick Ask is hidden: then say it is ready."
-        (if (buffer-local-value 'mr-x/quick-ask--hidden buf)
-            (mr-x/quick-ask--notify 'ready)
-          (mr-x/quick-ask--show buf)))
+        (cond ((buffer-local-value 'mr-x/quick-ask--hidden buf)
+               (mr-x/quick-ask--notify 'ready))
+              ;; Behind the chat's tab: say so on its own tab and stay there.
+              ((mr-x/quick-ask--behind-p buf)
+               (set-window-parameter (mr-x/quick-ask--behind-p buf)
+                                     'mr-x/quick-ask-slot-news t)
+               (force-mode-line-update t))
+              (t (mr-x/quick-ask--show buf))))
 
       (defun mr-x/quick-ask--refit (buf)
-        "Refit BUF's popup and pin its controls after the content changes."
+        "Resize BUF's popup, or its docked window, after its content changed."
         (when (and (buffer-live-p buf) (not (buffer-local-value 'mr-x/quick-ask--hidden buf)))
           (with-current-buffer buf (mr-x/quick-ask--unpin))
-          (when (buffer-local-value 'mr-x/quick-ask--posframe buf)
+          (if (buffer-local-value 'mr-x/quick-ask--posframe buf)
               (let ((frame (mr-x/quick-ask--posframe-frame buf)))
                 (when (frame-live-p frame)
                   (let ((parent (frame-parent frame)))
@@ -3662,7 +3964,8 @@ that was tall a moment ago ends up over the rows it should avoid."
                        buf (if (and rows (frame-live-p parent))
                                (mr-x/quick-ask--float-cap rows (frame-pixel-height parent)
                                                           (frame-char-height frame) cap)
-                             cap)))))))
+                             cap))))))
+            (mr-x/quick-ask--fit-window buf))
           (with-current-buffer buf
             (mr-x/quick-ask--pin (get-buffer-window buf t)))))
 
@@ -3677,6 +3980,8 @@ that was tall a moment ago ends up over the rows it should avoid."
                   mr-x/quick-ask--place nil)
             (mr-x/quick-ask--clear-accent)
             (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buf)))
+            ;; A window shared with the review chat goes back to the chat.
+            (mr-x/quick-ask--slot-leave buf)
             (dolist (window (get-buffer-window-list buf nil t))
               (unless (frame-parameter (window-frame window) 'parent-frame)
                 (delete-window window)))
@@ -3699,6 +4004,9 @@ that was tall a moment ago ends up over the rows it should avoid."
           (cond ((frame-live-p frame)
                  (select-frame-set-input-focus frame)
                  (select-window (frame-selected-window frame))
+                 t)
+                ((mr-x/quick-ask--behind-p buf)
+                 (mr-x/quick-ask--slot-front (mr-x/quick-ask--behind-p buf) 'ask)
                  t)
                 ((get-buffer-window buf t)
                  (let ((window (or mr-x/quick-ask--prompt-window mr-x/quick-ask--body
@@ -3748,17 +4056,24 @@ that was tall a moment ago ends up over the rows it should avoid."
               window)))))
 
       (defun mr-x/quick-ask-toggle-placement ()
-        "Move the open Quick Ask between a popup at point and the bottom window."
+        "Move the open Quick Ask to its next place.
+      From the popup at point to the bottom window, then, in a review whose
+      files panel has its own frame, under that panel, then back to the popup."
         (interactive)
         (let ((buf (get-buffer "*quick-ask*")))
           (unless (buffer-live-p buf) (user-error "No Quick Ask open"))
           (with-current-buffer buf
-            (let ((next (if (eq (or mr-x/quick-ask--placement mr-x/quick-ask-placement) 'float)
-                            'bottom 'float)))
+            (let ((next (pcase (or mr-x/quick-ask--placement mr-x/quick-ask-placement)
+                          ('float 'bottom)
+                          ('bottom (if (mr-x/quick-ask--files-panel-window buf) 'files 'float))
+                          (_ 'float))))
               (mr-x/quick-ask-hide)
               (setq mr-x/quick-ask--placement next)
               (mr-x/quick-ask--show buf)
-              (message "Quick Ask: %s" (if (eq next 'float) "popup" "bottom window"))))))
+              (message "Quick Ask: %s" (pcase next
+                                         ('float "popup")
+                                         ('bottom "bottom window")
+                                         (_ "files frame")))))))
 
       (defun mr-x/quick-ask--restart ()
         "Start a new question (same session — conversation memory preserved)."
@@ -3945,21 +4260,7 @@ that was tall a moment ago ends up over the rows it should avoid."
         "The answer text of EXCHANGE: (QUESTION . ANSWER), or (QUESTION ANSWER ID)."
         (if (consp (cdr exchange)) (cadr exchange) (cdr exchange)))
 
-      (defvar diff-haven-thread-view--session)
-      (defun mr-x/quick-ask-fix-from-answer ()
-        "Make a fix request for the author from an answer in this review's box.
-The answer at point, else the box's latest finished answer: the chat's
-`diff-haven-thread-view-fix-from-answer', from the box."
-        (interactive)
-        (let ((session (or mr-x/quick-ask--thread-session
-                           (user-error "Fix requests are made from answers in a review")))
-              (id (or (get-text-property (point) 'diff-haven-answer-id)
-                      (seq-some (lambda (exchange) (and (consp (cdr exchange)) (nth 2 exchange)))
-                                (reverse mr-x/quick-ask--exchanges))
-                      (user-error "No finished answer to make a fix request from"))))
-          (require 'diff-haven-thread-view)
-          (let ((diff-haven-thread-view--session session))
-            (diff-haven-thread-view-fix-from-answer id))))
+      (require 'quick-ask-request)
 
       (defun mr-x/quick-ask--input-text ()
         "What is typed in the input line, or nil."
@@ -4043,6 +4344,8 @@ The answer at point, else the box's latest finished answer: the chat's
           ;; Check if shell is busy
           (when (with-current-buffer shell-buf (shell-maker-busy))
             (user-error "Claude is still thinking about the previous question"))
+          (unless (string-empty-p preamble)
+            (cl-pushnew preamble mr-x/quick-ask--sent-contexts :test #'equal))
           (setq mr-x/quick-ask--context-sent (copy-sequence mr-x/quick-ask--context-items))
           ;; Show thinking state: the card, with a spinner where the answer goes.
           (mr-x/quick-ask--draw-waiting question)
@@ -4160,17 +4463,15 @@ The answer at point, else the box's latest finished answer: the chat's
           (remove-overlays)
           ;; The design's card (Figma "Compare / quick ask"): origin, then each
           ;; question and answer, the input line, and the exits as keycaps.
-          (diff-haven-panel-ask-thread (mr-x/quick-ask--context-label)
-                                       exchanges #'mr-x/quick-ask--render-markdown
-                                       ;; A fix needs actual lines from a question in this box.
-                                       (and mr-x/quick-ask--thread-session
-                                            (seq-some
-                                             (lambda (id)
-                                               (let ((q (diff-haven-thread--entry mr-x/quick-ask--thread-session id)))
-                                                 (plist-get (car (plist-get q :context)) :start)))
-                                             mr-x/quick-ask--mine)
-                                            (append diff-haven-panel-ask-default-exits
-                                                    '(("f" "fix request" dim)))))
+          (if mr-x/quick-ask--request
+              (diff-haven-panel-ask-thread
+               (mr-x/quick-ask--request-label) exchanges #'mr-x/quick-ask--render-markdown
+               '(("⌘↵" "Send now" yellow) ("C-c C-c" "Queue" fg)
+                 ("C-c C-a" "Agent" fg) ("C-g" "Back" dim))
+               "REQUEST CHANGES")
+            (diff-haven-panel-ask-thread
+             (mr-x/quick-ask--context-label) exchanges #'mr-x/quick-ask--render-markdown
+             (append diff-haven-panel-ask-default-exits '(("f" "Request changes" yellow)))))
           (setq mr-x/quick-ask--context-end
                 (copy-marker (or (text-property-not-all (point-min) (point-max)
                                                         'diff-haven-ask-context t)
@@ -4195,7 +4496,11 @@ The answer at point, else the box's latest finished answer: the chat's
       (defun mr-x/quick-ask--enter-response-phase ()
         "Put the box in its response phase and show it."
         (setq mr-x/quick-ask--phase 'response)
-        (use-local-map mr-x/quick-ask-response-map)
+        (if mr-x/quick-ask--request
+            (progn
+              (use-local-map mr-x/quick-ask-request-map)
+              (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-request-map))
+          (use-local-map mr-x/quick-ask-response-map))
         (when (bound-and-true-p evil-local-mode) (evil-normalize-keymaps))
         ;; Read in normal state: relative numbers so `5j' has something to
         ;; count.  The card marks its chrome rows, so only the answers count.
@@ -4329,8 +4634,7 @@ The answer at point, else the box's latest finished answer: the chat's
                 (insert "\n")
                 (let ((end (point)))
                   (insert "\n" (diff-haven-panel-ask-footer
-                                '(("RET" "ask" fg) ("S-RET" "newline" dim) ("C-c f" "file" dim)
-                                  ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim) ("C-g" "cancel" dim)
+                                '(("C-c f" "file" dim) ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim)
                                   ("C-c C-k" "dismiss" dim))))
                   (mr-x/quick-ask--make-field mr-x/quick-ask--input-start end))))
 

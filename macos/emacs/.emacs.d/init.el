@@ -2677,6 +2677,10 @@ Output lands in the *calliope* buffer."
 
 
 
+;; External browser is the default; Portal is an explicit destination.
+(setq browse-url-browser-function #'browse-url-default-browser
+      browse-url-secondary-browser-function #'browse-url-default-browser)
+
 (use-package portal
   :ensure nil
   :if (and (>= emacs-major-version 31)
@@ -2690,13 +2694,6 @@ Output lands in the *calliope* buffer."
   ;; Escape twice leaves a page, as Escape leaves insert state.
   (setq portal-input-double-escape 0.3
         portal-web-search-url "https://duckduckgo.com/?q=%s")
-  (defun mr-x/portal-browse-url (url &rest _args)
-    "Open web URL in Portal; delegate non-web schemes to macOS."
-    (if (string-match-p "\\`\\(?:https?\\|file\\|data\\|about\\):" url)
-        (portal-open-url url)
-      (browse-url-default-browser url)))
-  (setq browse-url-browser-function #'mr-x/portal-browse-url
-        browse-url-secondary-browser-function #'mr-x/portal-browse-url)
   :config
   (with-eval-after-load 'portal-web
     (when (fboundp 'portal-web-hints)   ; the fork's page actions
@@ -3155,9 +3152,9 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
         (org-mode)))
 
     (defun mr-x/surf-web ()
-      "Open Portal with DuckDuckGo."
+      "Open DuckDuckGo in the external browser."
       (interactive)
-      (portal-open-url "https://duckduckgo.com"))
+      (browse-url "https://duckduckgo.com"))
 
     (defun mr-x/surf-web-other-window ()
       "Open Portal with DuckDuckGo in other window."
@@ -3167,14 +3164,14 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
       (portal-open-url "https://duckduckgo.com"))
 
     (defun mr-x/surf-search (query)
-      "Prompt for QUERY and search DuckDuckGo in Portal."
+      "Prompt for QUERY and search DuckDuckGo in the external browser."
       (interactive "sSearch: ")
-      (portal-open-url
+      (browse-url
        (concat "https://duckduckgo.com/?q=" (url-hexify-string query))))
 
     ;; Spotlight-style floating search prompt (SPC s s).
     ;; A focusable posframe you type into: RET searches DDG in
-    ;; Portal (a full URL opens directly), ESC/C-g cancels.
+    ;; the external browser (a full URL opens directly), ESC/C-g cancels.
     (defvar mr-x/surf-posframe-buffer " *surf-posframe*"
       "Buffer used for the floating search prompt.")
 
@@ -3206,7 +3203,7 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
         (mr-x/surf-posframe--cancel)
         (unless (string-empty-p query)
           (if (string-match-p "\\`https?://" query)
-              (portal-open-url query)
+              (browse-url query)
             (mr-x/surf-search query)))))
 
     (defun mr-x/surf-posframe--cancel ()
@@ -3217,7 +3214,7 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
         (select-frame-set-input-focus mr-x/surf-posframe--parent)))
 
     (defun mr-x/surf-posframe ()
-      "Open a centered floating prompt; RET searches DDG in Portal."
+      "Open a centered floating prompt; RET searches DDG externally."
       (interactive)
       (setq mr-x/surf-posframe--parent (selected-frame))
       (let ((buf (get-buffer-create mr-x/surf-posframe-buffer)))
@@ -3244,10 +3241,10 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
           (select-frame-set-input-focus frame))))
 
     (defun mr-x/surf-link-at-point ()
-      "Open URL at point in Portal."
+      "Open URL at point in the external browser."
       (interactive)
       (if-let ((url (thing-at-point 'url)))
-          (portal-open-url url)
+          (browse-url url)
         (message "No URL at point")))
 
     (defun mr-x/surf-url-other-window ()
@@ -3723,7 +3720,10 @@ Covers the plain =buffer= category and consult-buffer's
             org-self-insert-command
             next-line
             previous-line
-            mwheel-scroll)))
+            mwheel-scroll))
+    ;; Same data, readable: sections with bars, typing and scrolling folded.
+    (autoload 'mr-x/command-stats "mr-x-command-stats" nil t)
+    (advice-add 'keyfreq-show :override #'mr-x/command-stats))
 
   ;; ESUP — Emacs Start Up Profiler
   (use-package esup
@@ -4323,64 +4323,135 @@ Falls back to a one-liner if fastfetch isn't installed."
       (string-match-p
        "\\`\\(?:https?://\\|file://[^?#]*\\.x?html?\\(?:[?#]\\|\\'\\)\\)" url))
 
-    (defun mr-x/link-hint--page-file (target)
-      "Return the local HTML file that link TARGET names, or nil.
+    (defvar mr-x/link-hint--ask-destination nil
+      "Non-nil while `mr-x/link-hint-open-link-with' is opening a link.")
+
+    (defvar mr-x/link-hint-chrome-program
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      "Chrome binary that the link hint commands open pages with.")
+
+    (defun mr-x/link-hint--target-file (target)
+      "Return the local file that link TARGET names, or nil.
 TARGET is a link's destination as text: a path, or a `file:' link.  One
 that carries a line (\"page.html:12\", \"page.html#L12\") or an Org search
-returns nil, since no file has that name; it is a source reference and
-keeps opening in Emacs."
+returns nil, since no file has that name; it is a source reference."
       (when (stringp target)
         (let ((path (cond ((string-match "\\`file://" target)
                            (url-unhex-string (substring target (match-end 0))))
                           ((string-match "\\`file:" target)
                            (substring target (match-end 0)))
                           (t target))))
-          (and (string-match-p "\\.x?html?\\'" path)
+          (and (not (string-match-p "\\`[a-z][a-z0-9+.-]*://" path))
                (not (file-remote-p path))
                (file-regular-p (expand-file-name path))
                (expand-file-name path)))))
 
+    (defun mr-x/link-hint--page-file (target)
+      "Return the local HTML file that link TARGET names, or nil.
+See `mr-x/link-hint--target-file' for what TARGET may be."
+      (when-let* ((file (mr-x/link-hint--target-file target)))
+        (and (string-match-p "\\.x?html?\\'" file) file)))
+
+    (defun mr-x/link-hint--target (link)
+      "Return (TARGET . FILE) for LINK, a link-hint link plist.
+TARGET is the destination as text, or nil when the link has none.  FILE
+is the local file it names, or nil."
+      (let* ((type (plist-get link :type))
+             (args (plist-get link :args))
+             (parser (get type :parse))
+             (window (plist-get link :win))
+             ;; `:copy' is the one action every type answers with the
+             ;; destination as text.
+             (target (ignore-errors
+                       (if parser (funcall parser args :copy) args))))
+        (cons (and (stringp target) target)
+              (with-current-buffer (if (window-live-p window)
+                                       (window-buffer window)
+                                     (current-buffer))
+                (mr-x/link-hint--target-file target)))))
+
+    (defun mr-x/link-hint--open-with (link)
+      "Ask where to open LINK, then open it there.
+Return nil to let LINK's own opener run, which is how a source reference
+such as \"page.html:12\" still jumps to its line in Emacs."
+      (pcase-let* ((`(,target . ,file) (mr-x/link-hint--target link))
+                   (url (cond (file (browse-url-file-url file))
+                              ((and target
+                                    (string-match-p "\\`https?://" target))
+                               target)))
+                   (key (car (read-multiple-choice
+                              (format "Open %s in"
+                                      (or target "this link"))
+                              '((?c "Chrome") (?p "Portal")
+                                (?e "Emacs") (?y "copy"))))))
+        (pcase key
+          ((or ?c ?p)
+           (unless url
+             (user-error "Not a web page or a file: %s" (or target "link")))
+           (if (eq key ?c)
+               (let ((browse-url-chrome-program mr-x/link-hint-chrome-program))
+                 (browse-url-chrome url))
+             (portal-open-url url))
+           t)
+          (?y
+           (unless target (user-error "This link has no address to copy"))
+           (kill-new target)
+           (message "Copied %s" target)
+           t)
+          (?e
+           (cond (file (find-file file) t)
+                 (url (eww-browse-url url) t))))))
+
     (defun mr-x/link-hint--open-page (action link)
-      "Open LINK in the browser when it names a local HTML page.
-`:before-until' advice on `link-hint--action', acting only for `SPC f'
-\(`mr-x/link-hint--render-pages').  Path links never reach `browse-url':
-each link type's opener visits the file, which shows a page as its
-source."
-      (when (and mr-x/link-hint--render-pages (eq action :open))
-        (let* ((type (plist-get link :type))
-               (args (plist-get link :args))
-               (parser (get type :parse))
-               (window (plist-get link :win))
-               ;; `:copy' is the one action every type answers with the
-               ;; destination as text.
-               (target (ignore-errors
-                         (if parser (funcall parser args :copy) args)))
-               (file (with-current-buffer (if (window-live-p window)
-                                              (window-buffer window)
-                                            (current-buffer))
-                       (mr-x/link-hint--page-file target))))
-          (when file
-            (browse-url (browse-url-file-url file))
-            t))))
+      "Route LINK for the `SPC f' and `SPC F' link hint commands.
+`:before-until' advice on `link-hint--action'.  For `SPC F'
+\(`mr-x/link-hint--ask-destination') it asks where to open LINK.  For
+`SPC f' (`mr-x/link-hint--render-pages') it visits Stage in existing Brave,
+opens PRs in Diff Haven, and local HTML pages in the browser."
+      (when (eq action :open)
+        (cond
+         (mr-x/link-hint--ask-destination
+          (mr-x/link-hint--open-with link))
+         (mr-x/link-hint--render-pages
+          (let ((target (car (mr-x/link-hint--target link))))
+            (cond
+             ((and target (require 'stage-links)
+                   (mr-x/stage-link-p target))
+              (mr-x/stage-visit target)
+              t)
+             ((and target (string-match-p "\\`https?://" target)
+                   (require 'pr-workflow nil t)
+                   (mr-x/pr-review-url-p target))
+              (mr-x/pr-review-open target)
+              t)
+             ((mr-x/link-hint--page-file target)
+              (browse-url (browse-url-file-url (mr-x/link-hint--page-file target)))
+              t)))))))
 
     (with-eval-after-load 'link-hint
       (advice-add 'link-hint--action :before-until
                   #'mr-x/link-hint--open-page))
 
     (defun mr-x/link-hint-open-link ()
-      "Select a visible link with an Avy label; open web pages in Chrome.
+      "Select a link: Stage in existing Brave, PRs in Diff Haven, pages in Chrome.
 A web page is an HTTP(S) link or a local HTML file, whether the link is a
-URL or a path.  Other link types retain their normal handlers.  Portal
-remains the browser for the surf menu and links opened outside this
-command."
+URL or a path.  Other link types retain their normal handlers.  The system browser handles the surf menu and ordinary web links.  `mr-x/link-hint-open-link-with' asks where to open instead."
       (interactive)
       (let ((avy-single-candidate-jump nil)
             (mr-x/link-hint--render-pages t)
             (browse-url-handlers
              (cons '(mr-x/link-hint--web-page-url-p . browse-url-chrome)
                    browse-url-handlers))
-            (browse-url-chrome-program
-             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+            (browse-url-chrome-program mr-x/link-hint-chrome-program))
+        (call-interactively #'link-hint-open-link)))
+
+    (defun mr-x/link-hint-open-link-with ()
+      "Select a visible link with an Avy label, then choose where it opens.
+Offers Chrome, Portal, Emacs (a page's source, or EWW for a web link) and
+copying the address."
+      (interactive)
+      (let ((avy-single-candidate-jump nil)
+            (mr-x/link-hint--ask-destination t))
         (call-interactively #'link-hint-open-link)))
 
     (with-eval-after-load 'general
@@ -4406,6 +4477,7 @@ command."
         ". n" '(calliope-notes-send-newest :wk "newest drawing -> chat")
         ;; "m" 'mu4e
         "f" '(mr-x/link-hint-open-link :wk "open link")
+        "F" '(mr-x/link-hint-open-link-with :wk "open link in…")
         "p" 'projectile-command-map
         "w" '(:keymap evil-window-map :package evil :wk "window")
         "h" 'winner-undo
@@ -4452,6 +4524,7 @@ command."
          ((derived-mode-p 'org-agenda-mode) (hydra-org-agenda/body))
          ((derived-mode-p 'org-mode) (hydra-org/body))
          ((derived-mode-p 'pdf-view-mode) (hydra-pdf/body))
+         ((derived-mode-p 'syzygy-park-list-mode) (hydra-park/body))
          ((derived-mode-p 'agent-shell-manager-mode) (hydra-agent/body))
          ((derived-mode-p 'agent-shell-mode) (hydra-agent/body))
          ((derived-mode-p 'dired-mode) (hydra-dired/body))
@@ -4903,8 +4976,9 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "c e" '(syzygy-fork :wk "Fork chat (history + here)")
         ;; Park: a side question goes on the chat (mode line shows a
         ;; parking sign + count) instead of into the thread.  List pops
-        ;; them in a popper buffer; ask flushes them all as one numbered
-        ;; prompt in a single fork, C-u asks them here.
+        ;; them in a popper buffer (SPC , there opens `hydra-park'); ask
+        ;; flushes them all as one numbered prompt in a single fork, C-u
+        ;; asks them here.
         "c u" '(:ignore t :wk "Park")
         "c u p" '(syzygy-park :wk "Park question (ask later)")
         "c u l" '(syzygy-park-list :wk "List parked")
@@ -4997,13 +5071,13 @@ the `?c' preset from `mr-x/agent-shell-presets'."
       (mr-x/leader-def
         "s" '(:ignore t :wk "surf")
         "s s" '(mr-x/surf-posframe :wk "Search web (posframe)")
-        "s S" '(mr-x/surf-web-other-window :wk "Surf web (other window)")
+        "s S" '(mr-x/surf-web-other-window :wk "Portal home (other window)")
         "s h" '(mr-x/surf-web :wk "Surf home (DDG)")
-        "s u" '(portal-open-url :wk "Open URL or search")
-        "s U" '(mr-x/surf-url-other-window :wk "Surf URL (other window)")
+        "s u" '(browse-url :wk "Open URL externally")
+        "s U" '(mr-x/surf-url-other-window :wk "Portal URL (other window)")
         "s l" '(mr-x/surf-link-at-point :wk "Surf link at point")
-        "s b" '(portal-web-bookmark-open :wk "Open web bookmark")
-        "s B" '(portal-web-bookmark-set :wk "Bookmark page")
+        "s b" '(mr-x/bookmark-jump-no-sessions :wk "Open bookmark")
+        "s B" '(bmkp-url-target-set :wk "Set URL bookmark")
         "s m" '(music-assistant :wk "Music Assistant")
         "s o" '(mr-x/org-preview-html :wk "Preview org as HTML"))
 
@@ -5565,7 +5639,7 @@ background, and inheriting them whole paints text over itself."
         "? t" '(mr-x/tldr :wk "tldr (examples)")
         "? m" '(consult-man :wk "Man (search all pages)")
         "? c" '(mr-x/docs :wk "Code docs")
-        "F" '(mr-x/insert-file-at-point :wk "Insert file path")
+        "I" '(mr-x/insert-file-at-point :wk "Insert file path")
         "q" '(mr-x/quick-ask :wk "Quick question (AI)")
         "Q" '(mr-x/quick-ask-toggle :wk "Quick Ask focus/hide"))
 
@@ -6885,6 +6959,20 @@ from the old one. The change is persisted with `bookmark-save'."
                     (expand-file-name "~/.dotfiles/macos/scripts/monitor-mode.sh")
                     "reset"))
 
+(defun mr-x/ipad-display-connect ()
+  "Connect the iPad as a wireless display (Sidecar)."
+  (interactive)
+  (mr-x/run-quietly "Connect iPad display"
+                    (expand-file-name "~/.dotfiles/macos/scripts/sidecar.sh")
+                    "connect"))
+
+(defun mr-x/ipad-display-disconnect ()
+  "Disconnect the iPad wireless display (Sidecar)."
+  (interactive)
+  (mr-x/run-quietly "Disconnect iPad display"
+                    (expand-file-name "~/.dotfiles/macos/scripts/sidecar.sh")
+                    "disconnect"))
+
 (defun mr-x/keymap-overlay-toggle ()
   "Show or hide the floating keymap overlay."
   (interactive)
@@ -6916,7 +7004,9 @@ from the old one. The change is persisted with `bookmark-save'."
                     . mr-x/keymap-overlay-toggle-remember)
                    ("Restart yabai" . mr-x/restart-yabai)
                    ("Restart skhd" . mr-x/restart-skhd)
-                   ("Reset monitors" . mr-x/reset-monitors)))
+                   ("Reset monitors" . mr-x/reset-monitors)
+                   ("iPad: connect" . mr-x/ipad-display-connect)
+                   ("iPad: disconnect" . mr-x/ipad-display-disconnect)))
     (mr-x/bookmark-define-command (car entry) (cdr entry)))
   (mr-x/bookmark-define-command "Keymap explorer: open"
                                 'mr-x/keymap-explorer-open t))
@@ -7164,7 +7254,7 @@ TRAMP can't match under a PTY — both need pipe mode."
                  (not buffer-read-only))
         `(insert-point "here" ,(point) . ,(point))))
     (defun mr-x/embark-insert-file-path (_target)
-      "Insert a file path from the `SPC F' picker."
+      "Insert a file path from the `SPC I' picker."
       (call-interactively #'mr-x/insert-file-at-point))
     (defun mr-x/embark-insert-from-kill-ring (_target)
       "Insert an earlier kill-ring entry."
@@ -7557,6 +7647,27 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
       (":" org-set-tags-command :exit t)
       ("d" org-deadline :exit t)
       ("s" org-schedule :exit t)
+      ("q" nil :exit t))
+
+    ;; ── Park Hydra ───────────────────────────────────────────────
+    ;; SPC , in the parked-questions list (SPC c u l), dispatched by
+    ;; `mr-x/mode-hydra'.  Same actions as the list's C-c keys, as
+    ;; single letters.  Persistent: j/k still move between questions;
+    ;; asking exits, dropping and redrawing stay.
+    (defhydra hydra-park (:hint nil :foreign-keys run)
+      "
+  ╭─── Parked questions ─────────────────────────────────────╮
+   At point                 All listed
+   _h_: ask here              _H_: ask all here
+   _f_: ask in a fork         _F_: ask all in one fork
+   _d_: drop                  _g_: redraw
+  ╰──────────────────────────────── _q_: quit ────────────────╯"
+      ("h" syzygy-park-list-ask-here :exit t)
+      ("f" syzygy-park-list-ask-fork :exit t)
+      ("H" syzygy-park-list-ask-all-here :exit t)
+      ("F" syzygy-park-list-ask-all-fork :exit t)
+      ("d" syzygy-park-list-drop)
+      ("g" syzygy-park-list-revert)
       ("q" nil :exit t))
 
     ;; ── Agent Shell Manager Hydra ─────────────────────────────
@@ -9777,7 +9888,11 @@ Diagram-local frontmatter with its own `look' remains authoritative."
   :hook ((typescript-ts-mode . lsp-deferred)
          (tsx-ts-mode . lsp-deferred)
          (js-ts-mode . lsp-deferred)
-         (web-mode . lsp-deferred))
+         (web-mode . lsp-deferred)
+         ;; bash-language-server (brew); it runs shellcheck and shfmt
+         ;; itself when they are on PATH.
+         (sh-mode . lsp-deferred)
+         (bash-ts-mode . lsp-deferred))
   :init
   (setq lsp-keymap-prefix "C-c l")
   ;; Set this before LSP starts so servers negotiate semantic tokens.

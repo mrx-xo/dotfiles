@@ -443,15 +443,58 @@ With AFTER-REFRESH, open fresh changeset content and call it with the new sessio
             (when (buffer-live-p response) (kill-buffer response)))))
       nil t))))
 
+(defun mr-x/pr--url-recipe (url)
+  "Return the PR identity in web URL, or nil.
+Accept Forgejo pulls and GitHub pull links, including tabs and anchors."
+  (when (and (stringp url)
+             (string-match
+              "\\`\\(https?://[^/?#]+\\)/\\([^/?#]+\\)/\\([^/?#]+\\)/\\(pulls?\\)/\\([1-9][0-9]*\\)\\(?:/[^?#]*\\)?\\(?:[?#].*\\)?\\'"
+              url))
+    (let ((host (match-string 1 url))
+          (owner (match-string 2 url))
+          (repo (match-string 3 url))
+          (route (match-string 4 url))
+          (number (string-to-number (match-string 5 url))))
+      (cond
+       ((and (equal host "https://github.com") (equal route "pull"))
+        (list :kind 'github :host host :owner owner :repo repo :number number))
+       ((and (not (equal host "https://github.com")) (equal route "pulls"))
+        (list :kind 'forgejo :host host :owner owner :repo repo :number number))))))
+
+(defun mr-x/pr-review-url-p (url)
+  "Whether URL is a PR link on GitHub or a configured Forgejo instance."
+  (when-let* ((recipe (mr-x/pr--url-recipe url)))
+    (or (eq (plist-get recipe :kind) 'github)
+        (seq-some (lambda (entry)
+                    (equal (string-remove-suffix "/" (car entry))
+                           (plist-get recipe :host)))
+                  forgejo-hosts))))
+
 (defun mr-x/pr-review-open (url)
-  "Start a review session for the Forgejo PR at URL, skipping the PR views.
-URL is the PR's web address: https://HOST/OWNER/REPO/pulls/NUMBER."
-  (interactive "sForgejo PR URL: ")
-  (unless (string-match "\\`\\(https?://[^/]+\\)/\\([^/]+\\)/\\([^/]+\\)/pulls/\\([0-9]+\\)/?\\'"
-                        url)
-    (user-error "Not a Forgejo PR URL: %s" url))
-  (mr-x/pr--review-forgejo (match-string 1 url) (match-string 2 url) (match-string 3 url)
-                           (string-to-number (match-string 4 url))))
+  "Open the PR at URL in Diff Haven, skipping the PR views.
+GitHub needs a local clone and the PR in Forge's database.  Forgejo
+fetches the PR directly.  Links to tabs or comments open the whole review."
+  (interactive "sPR URL: ")
+  (let* ((recipe (or (mr-x/pr--url-recipe url)
+                     (user-error "Not a supported PR URL: %s" url)))
+         (host (plist-get recipe :host))
+         (owner (plist-get recipe :owner))
+         (name (plist-get recipe :repo))
+         (number (plist-get recipe :number)))
+    (message "Opening %s/%s#%d in Diff Haven…" owner name number)
+    (if (eq (plist-get recipe :kind) 'forgejo)
+        (mr-x/pr--review-forgejo host owner name number)
+      (let* ((repo (forge-get-repository (list "github.com" owner name) nil :tracked?))
+             (pr (and repo (forge-get-pullreq repo number))))
+        (unless pr
+          (user-error "Track %s/%s and fetch PR #%d in Forge first" owner name number))
+        (let ((default-directory
+               (or (forge-get-worktree repo)
+                   (user-error "Review needs a local clone of %s/%s" owner name))))
+          (diff-haven-store-open
+           (mr-x/pr--github-review-changeset
+            (list :backend 'github :repository repo :pullreq pr
+                  :owner owner :name name :number number))))))))
 
 ;;;; PR actions from the review viewer
 
@@ -480,28 +523,36 @@ while it does, the action tries again on its own."
 (defvar mr-x/pr-action-retry-delay 0.7
   "Seconds a PR action waits before trying again while its PR view loads.")
 
-(defun mr-x/pr-run-retrying (buffer command retries &optional after here)
+(defun mr-x/pr-run-retrying (buffer command retries &optional after here frame)
   "Run COMMAND in BUFFER; while its Forgejo PR view loads, retry RETRIES times.
 A Forgejo PR view loads asynchronously and the PR commands signal \"PR
 details are loading\" until it has.  AFTER, when non-nil, is called with
 no arguments once COMMAND has run.  HERE keeps the windows as they were
-once COMMAND returns."
-  (if (not (buffer-live-p buffer))
-      (message "PR action not run: its buffer was closed")
-    (condition-case err
-        (progn
-          (if here
-              (save-window-excursion (with-current-buffer buffer (funcall command)))
-            (with-current-buffer buffer (funcall command)))
-          (when after (funcall after)))
-      (user-error
-       (let ((loading (string-match-p "\\`PR details are loading" (error-message-string err))))
-         (cond ((and loading (> retries 0))
-                (run-at-time mr-x/pr-action-retry-delay nil
-                             #'mr-x/pr-run-retrying buffer command (1- retries) after here))
-               (loading (message "PR details did not load; try %s again"
-                                 (if (symbolp command) command "the action")))
-               (t (signal (car err) (cdr err)))))))))
+once COMMAND returns.  FRAME is the frame the action was asked from; a
+retry passes it, because a timer runs with whatever frame is selected
+then.  On the daemon that can be its windowless first frame, where a
+compose buffer is out of sight and its recursive edit locks the
+keyboard of every visible frame."
+  (if (and frame (frame-live-p frame) (not (eq frame (selected-frame))))
+      (with-selected-frame frame
+        (mr-x/pr-run-retrying buffer command retries after here frame))
+    (if (not (buffer-live-p buffer))
+        (message "PR action not run: its buffer was closed")
+      (condition-case err
+          (progn
+            (if here
+                (save-window-excursion (with-current-buffer buffer (funcall command)))
+              (with-current-buffer buffer (funcall command)))
+            (when after (funcall after)))
+        (user-error
+         (let ((loading (string-match-p "\\`PR details are loading" (error-message-string err))))
+           (cond ((and loading (> retries 0))
+                  (run-at-time mr-x/pr-action-retry-delay nil
+                               #'mr-x/pr-run-retrying buffer command (1- retries) after here
+                               (selected-frame)))
+                 (loading (message "PR details did not load; try %s again"
+                                   (if (symbolp command) command "the action")))
+                 (t (signal (car err) (cdr err))))))))))
 
 (defun mr-x/review-pr--attempt (command pane session retries &optional here)
   "Run COMMAND in PANE for SESSION; on a loading PR view, retry RETRIES times.
@@ -540,9 +591,10 @@ general comment in the main frame."
 (defun mr-x/review-pr-request-changes ()
   "Request changes on the PR this review shows, with its draft line comments if any."
   (interactive)
-  (if-let ((session (mr-x/review-pr--draft-session)))
-      (diff-haven-comment-submit session 'request-changes)
-    (mr-x/review-pr-action #'mr-x/pr-request-changes)))
+  (let ((session (or (bound-and-true-p diff-haven-pane--session)
+                     (bound-and-true-p diff-haven-panel--session)
+                     (user-error "Not in a review"))))
+    (diff-haven-comment-submit session 'request-changes)))
 
 ;;;###autoload
 (defun mr-x/review-pr-merge ()

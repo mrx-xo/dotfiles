@@ -131,6 +131,23 @@ branch `mrx`). Its entries cite that checkout's commit.
   now. Agenda moves from #13 to #27 (Base `E`). Home / End / PgUp / PgDn
   are dropped. Explorer draft only; firmware and physical acceptance are
   pending.
+- Base #49 (right corner, was `KC_RSFT`) becomes a second **Leader**
+  (2026-12-09). Planned keycode `KC_F18`, meant as an Emacs prefix that
+  also works in insert state, the minibuffer and chat inputs, where `SPC`
+  types a space. Shift remains on the `U` / `H` holds and the left corner
+  (#36). Game #49 is `_______` in v3 and falls through to Base, so v4 sets
+  it to `KC_RSFT` explicitly.
+  - Why F18: F13-F17 and F19 belong to the KOMAX pad through skhd, and
+    macOS drops F20 and above from hardware keyboards.
+  - Checked 2026-12-09 on macOS: F18 is unbound in skhd, Hammerspoon,
+    Karabiner and the running Emacs (normal and insert state), and a
+    synthetic F18 posted to the sandbox Emacs arrived as `<f18>`.
+  - Windows: `windows/kanata/kanata.kbd` taps F18 as a throwaway key and
+    the Windows init binds `<f18>` to `ignore`. The kanata task is disabled
+    as of 2026-12-09. Move that dummy key before using F18 as a leader in
+    Windows Emacs.
+  - No Emacs prefix is bound yet; the key does nothing until one is.
+    Explorer draft only; firmware and physical acceptance are pending.
 
 ## Ledger: KOMAX (Keychron K0 Max, keychron/k0_max)
 

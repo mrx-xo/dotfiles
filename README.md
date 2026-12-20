@@ -84,6 +84,28 @@ they live in the private docs repo as `~/docs/agents/core.md` (every agent) and
 installed CLI agent is pointed at them by
 `macos/scripts/wire-agent-instructions.sh`, which `bootstrap.sh` runs.
 
+### When to switch conversations (prompt-cache limits)
+
+Two signals say a Claude conversation should be replaced by a fresh one. Both
+exist because resuming a large session after the prompt cache has expired
+rewrites the whole context at cache-write price.
+
+- **Size limit.** Past `agent-shell-context-limit-tokens` (default 120000) the
+  agent-shell context indicator turns red and gains a trailing `↻`. Code:
+  `macos/emacs/.emacs.d/lisp/agent-shell-context-limit.el`, loaded from the
+  agent-shell block in `emacs.org`. Set the variable to nil to turn it off.
+  Tests: `tests/agent-shell-context-limit-test.el`.
+- **Cold-cache guard.** `macos/scripts/cold-cache-guard-hook.py` is a Claude
+  Code `UserPromptSubmit` hook, wired into `~/.claude/settings.json` by
+  `wire-agent-instructions.sh`. A prompt sent into a session idle for 60
+  minutes or more and holding 60000 tokens or more is blocked once, with the
+  idle time and the size it would rewrite; agent-shell shows the notice with
+  the original prompt quoted. Sending again goes through. It only acts in
+  agent-shell and terminal sessions, never headless `claude -p` runs.
+  Tune with `COLD_CACHE_GUARD_IDLE_MIN` and `COLD_CACHE_GUARD_MIN_TOKENS`;
+  `COLD_CACHE_GUARD=off` disables it. Tests:
+  `python3 macos/scripts/tests/cold-cache-guard-hook.test.py`.
+
 ### Caveman compression in agent-shell
 
 `lisp/agent-shell-caveman.el` in the macOS Emacs tree routes new Claude and Codex
@@ -137,6 +159,17 @@ final labeled probe logged 10 HTTP 200 requests without proxy errors.
 The 227 Emacs checks and wrapper test passed. Synthetic savings are
 not a forecast of everyday savings. Historical design and trial
 execution details are preserved in Git commit `6f4bc1e`.
+
+### Images in agent-shell
+
+Inline images default to 75% of the chat window width and at most 320 pixels
+tall. Explicit Markdown image dimensions are preserved. Click a preview to
+open the full-frame lightbox; `q` or Escape restores the chat layout.
+The width is set in `macos/emacs/.emacs.d/emacs.org`; the height and render
+hooks live in `macos/emacs/.emacs.d/lisp/mr-x-image-lightbox.el`.
+After changing the width, use `agent-shell-markdown-rerender-images` with
+`:force t` in an existing chat. The height cap also applies after rendering
+and resizing. Focused tests: `tests/mr-x-image-lightbox-test.el`.
 
 ### agent-inbox (phone screenshots → Emacs)
 
@@ -194,6 +227,25 @@ headless Brave profile on port 9334. Visible Stage stays on port 9333;
 direct Stage links reuse its existing tab. Existing MCP clients need to
 reconnect to pick up a wrapper change. Setup, recovery and cutover limits:
 `AGENTS.md`, "Headless verification and visible handoffs".
+
+In Emacs, `SPC f` on a Stage link visits that show and named view in an
+existing Brave Stage tab and brings its window forward. It checks all running
+headed Brave instances, including personal windows, preferring an exact
+destination when several Stage tabs exist. With no Stage tab, it adds one to
+an existing Brave window; with no window, it creates one. Only when Brave is
+stopped does it launch the agent browser. Unknown browser state stops the
+visit instead of opening a duplicate. `SPC F` remains an explicit destination
+override. Background `agent-open` and `agent-show` still preserve selection
+and focus.
+
+The explicit action is `agent-stage-visit <Stage URL>`. Its `--inspect` flag
+reports counts and reuse eligibility without changing tabs or focus. macOS
+must allow the invoking application to automate Brave; an automation failure
+is reported in Emacs. Routing is in `lisp/stage-links.el`; the helper and its
+`agent-stage-brave.js` native transport live in `macos/scripts/`. Verify with
+`tests/agent-stage-visit.test.py`, `tests/agent-stage-brave.test.cjs`, and the
+Emacs `tests/stage-links-test.el` suite. Reverting the Stage branch in
+`mr-x/link-hint--open-page` restores ordinary link handling.
 
 If routing stops working after a display change, run `agent-space-ensure`.
 If `agent-open` reports a DevTools failure, resolve that error and retry; do not

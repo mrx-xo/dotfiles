@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Visit a Stage link in existing Brave, on an explicit user action.
+
+Unlike agent-open/agent-show, this navigates and focuses the chosen tab.
+Exit 3 from --classify means an ordinary URL; errors must never fall back
+to another browser opener. No tab contents or personal URLs are logged.
+"""
+import argparse
+import fcntl
+import functools
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+HERE = Path(__file__).resolve().parent
+STATE = Path.home() / '.local/state/agent-stage'
+_VISIT_LOCK = threading.Lock()
+
+
+@functools.lru_cache(maxsize=None)
+def helper(name):
+    loader = importlib.machinery.SourceFileLoader(name, str(HERE / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def destination(url):
+    return helper('agent-browser-newtab').stage_destination(url)
+
+
+def stage_shell(url):
+    """Recognize the shell, excluding embedded previews and unrelated sites."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ('http', 'https') or parsed.path not in ('', '/'):
+        return False
+    stage = helper('agent-browser-newtab').stage_module()
+    if parsed.hostname in stage.LOOPBACK:
+        return parsed.scheme == 'http' and parsed.port == stage.PORT
+    if not (parsed.hostname or '').endswith('.ts.net'):
+        return False
+    remote = stage.tailnet_origin(strict=True)
+    if not remote:
+        return False
+    origin = urllib.parse.urlsplit(remote)
+    return (parsed.scheme, parsed.hostname, parsed.port or 443) == (
+        origin.scheme, origin.hostname, origin.port or 443)
+
+
+def browser_pids():
+    """Only running headed Brave processes; never the verification browser."""
+    processes = subprocess.run(['ps', '-wwaxo', 'pid=,args='], check=True,
+                               capture_output=True, text=True, timeout=5).stdout
+    pids = []
+    for line in processes.splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) != 2:
+            continue
+        command = fields[1]
+        if (command.startswith('/Applications/Brave Browser.app/Contents/MacOS/Brave Browser')
+                and '--headless' not in command):
+            pids.append(int(fields[0]))
+    return pids
+
+
+def native(request):
+    result = subprocess.run(
+        ['osascript', '-l', 'JavaScript', str(HERE / 'agent-stage-brave.js'), json.dumps(request)],
+        check=True, capture_output=True, text=True, timeout=20)
+    return json.loads(result.stdout)
+
+
+def inventory():
+    browsers = native({'action': 'inspect', 'pids': browser_pids()})
+    if not isinstance(browsers, list):
+        raise RuntimeError('Cannot inspect Brave; no new tab was opened.')
+    for browser in browsers:
+        if (not isinstance(browser, dict) or not isinstance(browser.get('pid'), int)
+                or not isinstance(browser.get('windows'), list)):
+            raise RuntimeError('Incomplete Brave inventory; no new tab was opened.')
+        for window in browser['windows']:
+            if not isinstance(window.get('id'), str) or not isinstance(window.get('tabs'), list):
+                raise RuntimeError('Incomplete Brave windows; no new tab was opened.')
+            for tab in window['tabs']:
+                if not isinstance(tab.get('id'), str) or not isinstance(tab.get('url'), str):
+                    raise RuntimeError('Incomplete Brave tabs; no new tab was opened.')
+    return browsers
+
+
+def choose_tab(browsers, url):
+    """Prefer an exact destination, then an existing Stage, then a new tab."""
+    browsers = sorted(browsers, key=lambda browser: not browser.get('active', False))
+    stages = []
+    for browser in browsers:
+        for window in browser['windows']:
+            for tab in window['tabs']:
+                if stage_shell(tab['url']):
+                    stages.append({'pid': browser['pid'], 'window': window['id'],
+                                   'tab': tab['id'], 'expectedUrl': tab['url']})
+    if stages:
+        chosen = next((tab for tab in stages if destination(tab['expectedUrl']) == url), stages[0])
+        # Keep the existing shell's origin (loopback or phone-reachable).
+        origin = urllib.parse.urlsplit(chosen['expectedUrl'])
+        target = urllib.parse.urlsplit(url)
+        return dict(chosen, url=target._replace(scheme=origin.scheme, netloc=origin.netloc).geturl())
+    for browser in browsers:
+        if browser['windows']:
+            return {'pid': browser['pid'], 'window': browser['windows'][0]['id'], 'url': url}
+    if browsers:
+        return {'pid': browsers[0]['pid'], 'url': url}
+    return None
+
+
+def launch_browser():
+    workspace = helper('agent-workspace.py')
+    with workspace.background_launch():
+        workspace.run(HERE / 'agent-space-ensure')
+        workspace.launch_browser()
+        for _ in range(30):
+            if any(window['app'] == 'Brave Browser' and window['pid'] in workspace.agent_pids(workspace.PROFILE)
+                   for window in workspace.query('windows')):
+                workspace.route(pids=workspace.agent_pids(workspace.PROFILE))
+                return
+            time.sleep(0.1)
+        raise RuntimeError('Brave started without an inspectable window; try the link again.')
+
+
+def visit(url):
+    target_url = destination(url)
+    if target_url is None:
+        raise ValueError('Not a Stage link.')
+    STATE.mkdir(parents=True, exist_ok=True)
+    # Same lock as agent-browser-newtab: publishing and repeated link visits
+    # cannot both decide to create the missing Stage tab.
+    with _VISIT_LOCK, (STATE / 'browser-tab.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        browsers = inventory()
+        target = choose_tab(browsers, target_url)
+        if target is None:
+            launch_browser()
+            browsers = inventory()
+            target = choose_tab(browsers, target_url)
+            if target is None:
+                raise RuntimeError('Brave is not available; no second browser was launched.')
+            # A cold launch creates a blank tab. Use that one instead of
+            # adding another tab to the new window.
+            for browser in browsers:
+                for window in browser['windows']:
+                    if browser['pid'] == target['pid'] and window['id'] == target.get('window'):
+                        if len(window['tabs']) == 1 and window['tabs'][0]['url'] in (
+                                'about:blank', 'brave://newtab/', 'chrome://newtab/'):
+                            target.update(tab=window['tabs'][0]['id'], expectedUrl=window['tabs'][0]['url'])
+        result = native(dict(target, action='visit'))
+        if not isinstance(result, dict) or result.get('ok') is not True:
+            raise RuntimeError('Brave did not confirm the Stage visit; no fallback was opened.')
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--classify', action='store_true')
+    parser.add_argument('--inspect', action='store_true', help='Report counts only; never navigate or activate')
+    parser.add_argument('url')
+    args = parser.parse_args()
+    if args.classify:
+        return 0 if destination(args.url) is not None else 3
+    if args.inspect:
+        target_url = destination(args.url)
+        if target_url is None:
+            return 3
+        browsers = inventory()
+        target = choose_tab(browsers, target_url)
+        print(json.dumps({'browsers': len(browsers),
+                          'windows': sum(len(b['windows']) for b in browsers),
+                          'tabs': sum(len(w['tabs']) for b in browsers for w in b['windows']),
+                          'reuses_tab': bool(target and target.get('tab'))}))
+        return 0
+    result = visit(args.url)
+    print('Stage opened in ' + ('the existing tab.' if result.get('reused') else 'a new tab.'))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f'agent-stage-visit: {exc}', file=sys.stderr)
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            print(exc.stderr.strip(), file=sys.stderr)
+        sys.exit(1)

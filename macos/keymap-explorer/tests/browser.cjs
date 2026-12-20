@@ -168,11 +168,19 @@ const assert = require('node:assert/strict');
     assert.equal(await draftShot.locator('.hold').textContent(), 'Copy');
     assert.equal(await draftShot.getAttribute('title'), '#33 · LCTL(LSG(KC_4))');
     assert.equal(await page.locator('#ir-board .key').nth(34).getAttribute('title'), flashedSystem[34]);
+    // Every draft v4 change against flashed v3, per layer: the F18 leader on the
+    // right corner (#49) with Game pinning Shift there, the Nav ladder, Shot · Copy
+    // and Embark.
+    const draftChanges = { 0: [49], 2: [1, 2, 3, 4, 13, 16, 26, 27, 52], 3: [33], 4: [49], 5: [27] };
     for (let layer = 0; layer < 6; layer++) {
       await page.locator(`#ir-tabs button[data-l="${layer}"]`).click();
       assert.deepEqual(await page.locator('#ir-board .key').evaluateAll(keys =>
-        keys.flatMap((key, i) => key.classList.contains('pro-change') ? [i] : [])), layer === 3 ? [33] : layer === 5 ? [27] : []);
+        keys.flatMap((key, i) => key.classList.contains('pro-change') ? [i] : [])), draftChanges[layer] || []);
     }
+    await page.locator('#ir-tabs button[data-l="0"]').click();
+    assert.equal(await page.locator('#ir-board .key').nth(49).getAttribute('title'), '#49 · KC_F18');
+    await page.locator('#ir-tabs button[data-l="4"]').click();
+    assert.equal(await page.locator('#ir-board .key').nth(49).getAttribute('title'), '#49 · KC_RSFT');
     await page.locator('#ir-tabs button[data-l="3"]').click();
     assert.match(await page.locator('#ir-pro-change-summary').textContent(), /current v3/);
     await page.locator('#btn-ir-both').click();

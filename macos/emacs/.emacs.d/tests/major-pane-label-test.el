@@ -172,4 +172,85 @@
         (kill-buffer outside)
         (kill-buffer buf)))))
 
+;;; Typed names become the agent's session title
+;;
+;; The opposite direction of the tests above: a name you type is sent to
+;; the agent, so its own session list shows it.  Kept apart from the
+;; title tests because the failure here is an outgoing request (sent when
+;; it must not be, or sent forever), not a wrong label.
+
+(defvar agent-shell--state)
+
+(defmacro major-pane-label-test--with-agent (buf state &rest body)
+  "Run BODY with BUF holding agent STATE, collecting pushed titles in `sent'."
+  (declare (indent 2))
+  `(let ((sent nil))
+     (with-current-buffer ,buf (setq-local agent-shell--state ,state))
+     (cl-letf (((symbol-function 'major-pane--send-agent-title)
+                (lambda (title) (push (cons (current-buffer) title) sent))))
+       ,@body)))
+
+(defun major-pane-label-test--agent-state (&optional title supports session-id)
+  "Return an agent state alist with TITLE, SUPPORTS and SESSION-ID."
+  (list (cons :session (list (cons :id (or session-id "s1"))
+                             (cons :title title)))
+        (cons :supports-session-set-title supports)))
+
+(ert-deftest major-pane-label-typed-name-is-sent-to-agent ()
+  "A typed name goes to an agent that can rename its session."
+  (let ((major-pane-sync-labels-to-agent t))
+    (major-pane-label-test--with-state
+      (let ((buf (major-pane-label-test--chat default-directory)))
+        (unwind-protect
+            (major-pane-label-test--with-agent buf
+                (major-pane-label-test--agent-state "Castor updates" t)
+              (major-pane-set-buffer-label buf "release notes")
+              (should (equal sent (list (cons buf "release notes")))))
+          (kill-buffer buf))))))
+
+(ert-deftest major-pane-label-name-not-sent-when-it-must-not-be ()
+  "Placeholders, clears, matching titles and unable agents send nothing."
+  (dolist (case `(("provisional" "dotfiles 1" provisional ,(major-pane-label-test--agent-state nil t))
+                  ("cleared" nil nil ,(major-pane-label-test--agent-state nil t))
+                  ("same title" "release notes" nil ,(major-pane-label-test--agent-state "release notes" t))
+                  ("unsupported" "release notes" nil ,(major-pane-label-test--agent-state nil nil))
+                  ("no session" "release notes" nil ((:session) (:supports-session-set-title . t)))
+                  ("sync off" "release notes" nil ,(major-pane-label-test--agent-state nil t) off)))
+    (let ((major-pane-sync-labels-to-agent (not (nth 4 case))))
+      (major-pane-label-test--with-state
+        (let ((buf (major-pane-label-test--chat default-directory)))
+          (unwind-protect
+              (major-pane-label-test--with-agent buf (nth 3 case)
+                (major-pane-set-buffer-label buf (nth 1 case) (nth 2 case))
+                (should (equal (list (car case) sent) (list (car case) nil))))
+            (kill-buffer buf)))))))
+
+(ert-deftest major-pane-label-name-sent-once-then-again-when-ready ()
+  "A name typed before the session exists goes once the session is ready,
+and the agent echoing a different title back does not resend it."
+  (let ((major-pane-sync-labels-to-agent t))
+    (major-pane-label-test--with-state
+      (let ((buf (major-pane-label-test--chat default-directory)))
+        (unwind-protect
+            (major-pane-label-test--with-agent buf '((:session) (:supports-session-set-title . t))
+              (major-pane-set-buffer-label buf "release notes")
+              (should-not sent)
+              (with-current-buffer buf
+                (setq-local agent-shell--state
+                            (major-pane-label-test--agent-state nil t))
+                (major-pane--label-push-event :event 'init-finished))
+              (should (equal sent (list (cons buf "release notes"))))
+              ;; The agent answers with its own spelling of the title.
+              (with-current-buffer buf
+                (setq-local agent-shell--state
+                            (major-pane-label-test--agent-state "Release notes" t))
+                (major-pane--label-push-event
+                 :event 'session-title-changed
+                 :data (list (cons :title "Release notes"))))
+              (should (= (length sent) 1))
+              ;; A new name is sent.
+              (major-pane-set-buffer-label buf "release 2")
+              (should (equal (car sent) (cons buf "release 2"))))
+          (kill-buffer buf))))))
+
 ;;; major-pane-label-test.el ends here

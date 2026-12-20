@@ -14,6 +14,7 @@
      "0d2c5679b6d087686dcfd4d7e57ed8e8aedcccc7f1a478cd69704c02e4ee36fe"
      default))
  '(doom-modeline-check-simple-format t nil nil "Customized with use-package doom-modeline")
+ '(mr-x/quick-ask-files-layout 'tabs)
  '(org-agenda-files
    '("/Users/marcosandrade/roaming/notes/health.org"
      "/Users/marcosandrade/roaming/notes/cleaning.org"
@@ -112,7 +113,10 @@
 		    org-superstar package-lint popper projectile
 		    toc-org visual-fill-column))
  '(project-dashboard-org-task-files
-   '(("~/src/occult" "~/roaming/notes/occult.org")
+   '(("~/src/stage" "~/roaming/notes/stage.org")
+     ("~/src/diff-haven" "~/roaming/notes/diff-haven.org")
+     ("~/casa" "~/roaming/notes/casa-hub.org")
+     ("~/src/occult" "~/roaming/notes/occult.org")
      ("~/channel5" "~/roaming/notes/channel-5.org")
      ("~/.dotfiles" "~/roaming/notes/dotfiles.org")
      ("~/roaming/projects/agent-recall"
@@ -153,7 +157,8 @@
      ("Occult" . "~/src/occult/") ("acp-mobile" . "~/src/acp-mobile/")
      ("Diff Haven" . "~/src/diff-haven/") ("Casa" . "~/casa/")
      ("Agent Shell Recall Oracle" . "~/agent-shell-recall-oracle/")
-     ("mrx" . "~/mrx/") ("Agent Workshop" . "~/agent-workshop/"))))
+     ("mrx" . "~/mrx/") ("Agent Workshop" . "~/agent-workshop/")
+     ("Stage" . "~/src/stage/"))))
 (custom-set-faces
  ;; custom-set-faces was added by Custom.
  ;; If you edit it by hand, you could mess it up, so be careful.

@@ -66,6 +66,14 @@ dropped too.  nil keeps the whole title.  A name you type is never cut."
   :type '(choice (const :tag "No limit" nil) natnum)
   :group 'major-pane)
 
+(defcustom major-pane-sync-labels-to-agent t
+  "When non-nil, a name you type for a conversation becomes its session title.
+The agent stores the title with the session, so its own session list
+(and a resume picker) shows your name.  Placeholder names are not sent.
+Needs an agent that can rename sessions (`session/set_title')."
+  :type 'boolean
+  :group 'major-pane)
+
 (defconst major-pane--title-filler-words
   '("a" "an" "and" "as" "at" "by" "for" "from" "in" "into" "of" "on" "or"
     "the" "to" "via" "with" "-" "--" "—" "–" "&" "+" "|" "/" ":")
@@ -567,7 +575,8 @@ replaced automatically later (see `major-pane-label-provisional-p')."
       (puthash buffer label major-pane--labels))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
-        (setq major-pane--label-provisional (and provisional (not clear) t))))))
+        (setq major-pane--label-provisional (and provisional (not clear) t))))
+    (major-pane--push-label-to-agent buffer)))
 
 (defun major-pane-label-provisional-p (buffer)
   "Return non-nil when BUFFER's label is a provisional placeholder."
@@ -636,6 +645,65 @@ later title updates it again.  A name you typed is never touched."
 
 (with-eval-after-load 'agent-shell
   (advice-add 'agent-shell--emit-event :after #'major-pane--title-note-event))
+
+;;; Typed names become the agent's session title (the other direction)
+
+(defvar agent-shell--state)
+(declare-function agent-shell--send-request "agent-shell")
+(declare-function agent-shell--set-session-title "agent-shell")
+(declare-function acp-make-session-set-title-request "acp")
+
+(defvar-local major-pane--pushed-title nil
+  "(SESSION-ID . NAME) last sent to the agent, so each name goes once.
+Without it, an agent that answers with its own spelling of the title
+would be sent the name again on every answer.")
+
+(defun major-pane--send-agent-title (title)
+  "Ask the current buffer's agent to rename its session to TITLE."
+  (agent-shell--send-request
+   :state agent-shell--state
+   :client (alist-get :client agent-shell--state)
+   :request (acp-make-session-set-title-request
+             :session-id (alist-get :id (alist-get :session agent-shell--state))
+             :title title)
+   :on-success (lambda (response)
+                 (agent-shell--set-session-title
+                  (or (alist-get 'title response) title)))
+   :on-failure (lambda (err _raw)
+                 (message "Could not send the name to the agent: %s"
+                          (or (alist-get 'message err) err)))))
+
+(defun major-pane--push-label-to-agent (buffer)
+  "Send BUFFER's typed name to its agent as the session title.
+Does nothing for placeholder or missing names, before the session
+exists, for agents that cannot rename sessions, when the title already
+matches, or when this name was already sent for this session."
+  (when (and major-pane-sync-labels-to-agent
+             (buffer-live-p buffer)
+             (not (major-pane-label-provisional-p buffer)))
+    (when-let* ((label (gethash buffer major-pane--labels)))
+      (with-current-buffer buffer
+        (let* ((state (bound-and-true-p agent-shell--state))
+               (session (alist-get :session state))
+               (id (alist-get :id session)))
+          (when (and id
+                     (alist-get :supports-session-set-title state)
+                     (not (equal label (alist-get :title session)))
+                     (not (equal major-pane--pushed-title (cons id label))))
+            (setq major-pane--pushed-title (cons id label))
+            (major-pane--send-agent-title label)))))))
+
+(defun major-pane--label-push-event (&rest args)
+  "Send a typed name once the agent can take it.
+Advice on `agent-shell--emit-event'.  A name typed when the chat opens
+predates the session, so it goes when the session is ready, restored,
+or first titled."
+  (when (memq (plist-get args :event)
+              '(init-finished session-restored session-title-changed))
+    (major-pane--push-label-to-agent (current-buffer))))
+
+(with-eval-after-load 'agent-shell
+  (advice-add 'agent-shell--emit-event :after #'major-pane--label-push-event))
 
 (defun major-pane--display-name (buf)
   "Return display name for buffer BUF.

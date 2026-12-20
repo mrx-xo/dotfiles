@@ -906,7 +906,18 @@
             (let ((mr-x/quick-ask-placement 'bottom))
               (mr-x/quick-ask--show buf))
             (should-not calls)
-            (should (window-live-p (get-buffer-window buf))))
+            (should (window-live-p (get-buffer-window buf)))
+            ;; The window is as tall as the card, not a fixed share of the
+            ;; frame: a short card leaves no empty space under its footer.
+            (let* ((window (get-buffer-window buf))
+                   (cap (round (* 0.4 (window-total-height (frame-root-window)))))
+                   (short (window-total-height window)))
+              (should (< short cap))
+              (with-current-buffer buf
+                (let ((inhibit-read-only t)) (dotimes (_ 60) (insert "line\n"))))
+              (mr-x/quick-ask--refit buf)
+              (should (> (window-total-height window) short))
+              (should (<= (window-total-height window) cap))))
         (kill-buffer buf) (kill-buffer source)))))
 
 (ert-deftest quick-ask-hides-and-comes-back-with-its-state ()
@@ -946,6 +957,113 @@
               (should-not (get-buffer-window buf))))
         (kill-buffer buf) (kill-buffer source)))))
 
+(ert-deftest quick-ask-docks-in-the-files-frame-after-the-bottom ()
+  ;; Closest case: quick-ask-switches-between-float-and-bottom.  It runs
+  ;; outside a review, where the files frame is not a stop at all; this one
+  ;; needs a review whose files panel has a frame.  Batch has one frame, so
+  ;; it plays the files frame, as in diff-haven-thread-view-test.
+  (diff-haven-session-test--with s
+    (setf (diff-haven-session-panel-frame s) (selected-frame))
+    (unwind-protect
+        (let* (calls hidden
+               (buf (quick-ask-test--answer-buffer (diff-haven-session-new-buffer s))))
+          (diff-haven-panel-open s)
+          (unwind-protect
+              (quick-ask-test--posframes calls hidden
+                (with-current-buffer buf (setq mr-x/quick-ask--placement 'bottom))
+                (mr-x/quick-ask--show buf)
+                (with-current-buffer buf (mr-x/quick-ask-toggle-placement))
+                (let ((window (get-buffer-window buf))
+                      (panel (get-buffer-window (diff-haven-session-panel s))))
+                  (should (eq (buffer-local-value 'mr-x/quick-ask--placement buf) 'files))
+                  (should (window-live-p panel))
+                  (should (eq (window-in-direction 'below panel) window))
+                  ;; The panel keeps this window when it lays its frame out again.
+                  (should (window-parameter window 'diff-haven-panel-keep))
+                  (should (eq (selected-window) window)))
+                (with-current-buffer buf (mr-x/quick-ask-toggle-placement))
+                (should (eq (buffer-local-value 'mr-x/quick-ask--placement buf) 'float)))
+            (kill-buffer buf)))
+      (setf (diff-haven-session-panel-frame s) nil))))
+
+;; Closest: quick-ask-docks-in-the-files-frame-after-the-bottom, where the
+;; review chat is closed and the box has the frame's lower window alone.
+;; Sharing one window with an open chat is a second set of states (who is
+;; in front, who leaves), so it is its own case.
+(ert-deftest quick-ask-shares-the-chat-window-as-tabs ()
+  (diff-haven-thread-test--with s "qa-tabs"
+    ;; Batch has one frame, so it plays the files frame, as in
+    ;; diff-haven-thread-view-test; the chat gets a fake agent.
+    (let* (calls hidden
+           (agent (generate-new-buffer " *qa-fake-agent*"))
+           (diff-haven-thread-agent-function (lambda (_s) agent))
+           (diff-haven-thread-agent-send-function #'ignore)
+           (diff-haven-thread-view-markdown-function nil)
+           (mr-x/quick-ask-files-layout 'stack)
+           (diff-haven-thread-view-slot-function #'mr-x/quick-ask--offer-slot)
+           (diff-haven-thread-view-release-function #'mr-x/quick-ask--take-slot)
+           (panel (progn (setf (diff-haven-session-panel-frame s) (selected-frame))
+                         (diff-haven-panel-open s)
+                         (diff-haven-session-panel s)))
+           (slot (diff-haven-thread-view-show s))
+           (chat (window-buffer slot))
+           (buf (quick-ask-test--answer-buffer (diff-haven-session-new-buffer s)))
+           ;; What the window's tab line draws (batch formats no mode lines).
+           (strip (lambda (window)
+                    (and (equal (window-parameter window 'tab-line-format)
+                                '(:eval (mr-x/quick-ask--slot-tab-line)))
+                         (with-selected-window window (mr-x/quick-ask--slot-tab-line))))))
+      (unwind-protect
+          (quick-ask-test--posframes calls hidden
+            (with-current-buffer buf
+              (setq mr-x/quick-ask--placement 'files
+                    mr-x/quick-ask--thread-session s))
+            ;; Stacked, the default: the box gets a window of its own.
+            (mr-x/quick-ask--show buf)
+            (should-not (eq (get-buffer-window buf) slot))
+            (should (eq (window-buffer slot) chat))
+            (with-current-buffer buf (mr-x/quick-ask-hide))
+            ;; As tabs: one window under the panel, the box in front.
+            (setq mr-x/quick-ask-files-layout 'tabs)
+            (mr-x/quick-ask--show buf)
+            (should (eq (get-buffer-window buf) slot))
+            (should (eq (window-in-direction 'below (get-buffer-window panel)) slot))
+            (should-not (window-in-direction 'below slot))
+            (should (string-match-p "Chat.*Ask" (funcall strip slot)))
+            ;; The chat still has its place: the panel stays compact.
+            (with-selected-frame (diff-haven-session-panel-frame s)
+              (run-hooks 'window-configuration-change-hook))
+            (should (buffer-local-value 'diff-haven-panel--compact panel))
+            (with-selected-window slot (mr-x/quick-ask-slot-next))
+            (should (eq (window-buffer slot) chat))
+            ;; An answer leaves the chat in front and marks the Ask tab.
+            (mr-x/quick-ask--display-response buf)
+            (should (eq (window-buffer slot) chat))
+            (should (string-match-p "Ask •" (funcall strip slot)))
+            (with-selected-window slot (mr-x/quick-ask-slot-next))
+            (should (eq (window-buffer slot) buf))
+            (should-not (string-match-p "•" (funcall strip slot)))
+            ;; Hidden, the box gives the window back and the strip goes.
+            (with-current-buffer buf (mr-x/quick-ask-hide))
+            (should (eq (window-buffer slot) chat))
+            (should-not (funcall strip slot))
+            ;; The other order: the box alone, then the chat joins it and leaves.
+            (diff-haven-thread-view-toggle)
+            (mr-x/quick-ask--show buf)
+            (let ((alone (get-buffer-window buf)))
+              (should (window-live-p alone))
+              (should-not (funcall strip alone))
+              (should (eq (diff-haven-thread-view-show s) alone))
+              (should (eq (window-buffer alone) chat))
+              (should (string-match-p "Chat.*Ask" (funcall strip alone)))
+              (diff-haven-thread-view-toggle)
+              (should (eq (window-buffer alone) buf))
+              (should-not (funcall strip alone))))
+        (kill-buffer buf)
+        (kill-buffer agent)
+        ;; Quitting deletes the files frame: here it is the only one.
+        (setf (diff-haven-session-panel-frame s) nil)))))
+
 (ert-deftest quick-ask-answer-waits-while-hidden-and-notifies ()
   (save-window-excursion
     (let* ((source (get-buffer-create " *qa-code*")) calls hidden notes
@@ -975,8 +1093,12 @@
             (with-current-buffer "*quick-ask*"
               (should-not header-line-format)
               (should (string-match-p "ASK" (buffer-string)))
-              (dolist (hint '("RET" "ask" "C-c C-q" "hide" "C-c C-t" "dock"))
+              (dolist (hint '("C-c f" "file" "C-c C-t" "dock" "C-c C-q" "hide" "C-c C-k" "dismiss"))
                 (should (string-match-p (regexp-quote hint) (buffer-string))))
+              ;; Asking, a newline and cancelling keep their keys without a hint.
+              (let ((case-fold-search nil))
+                (dolist (hint '("RET" "newline" "C-g" "cancel"))
+                  (should-not (string-match-p (regexp-quote hint) (buffer-string)))))
               (should (eq (lookup-key mr-x/quick-ask-input-map (kbd "C-c C-q")) #'mr-x/quick-ask-hide))
               (should (eq (lookup-key mr-x/quick-ask-input-map (kbd "C-c C-t")) #'mr-x/quick-ask-toggle-placement))))
         (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*"))
@@ -1358,24 +1480,25 @@ through in the body colour, a light notch at the left of the second line."
   "BODY in a review VAR with a fake answering agent, a pane selected and posframes stubbed."
   (declare (indent 1))
   `(save-window-excursion
-     (diff-haven-thread-test--with ,var "qa-thread"
-       (select-window (diff-haven-session-new-window ,var))
-       (let* ((calls nil) (hidden nil) (touched nil)
-              (mr-x/quick-ask--shell-buffer nil)
-              (quick-ask-review-test--sent nil)
-              (agent (generate-new-buffer " *qa-fake-agent*"))
-              (diff-haven-thread-agent-function (lambda (_s) agent))
-              (diff-haven-thread-agent-send-function
-               (lambda (&rest args) (push args quick-ask-review-test--sent))))
-         (add-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed)
-         (unwind-protect
-             (quick-ask-test--posframes calls hidden
-               (cl-letf (((symbol-function 'mr-x/quick-ask--ensure-session)
-                          (lambda (&rest _) (setq touched t) nil)))
-                 ,@body))
-           (remove-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed)
-           (kill-buffer agent)
-           (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*")))))))
+     (let ((diff-haven-comment--carried (make-hash-table :test #'equal)))
+       (diff-haven-thread-test--with ,var "qa-thread"
+         (select-window (diff-haven-session-new-window ,var))
+         (let* ((calls nil) (hidden nil) (touched nil)
+                (mr-x/quick-ask--shell-buffer nil)
+                (quick-ask-review-test--sent nil)
+                (agent (generate-new-buffer " *qa-fake-agent*"))
+                (diff-haven-thread-agent-function (lambda (_s) agent))
+                (diff-haven-thread-agent-send-function
+                 (lambda (&rest args) (push args quick-ask-review-test--sent))))
+           (add-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed)
+           (unwind-protect
+               (quick-ask-test--posframes calls hidden
+                 (cl-letf (((symbol-function 'mr-x/quick-ask--ensure-session)
+                            (lambda (&rest _) (setq touched t) nil)))
+                   ,@body))
+             (remove-hook 'diff-haven-thread-changed-functions #'mr-x/quick-ask--on-thread-changed)
+             (kill-buffer agent)
+             (when (get-buffer "*quick-ask*") (kill-buffer "*quick-ask*"))))))))
 
 (defun quick-ask-review-test--streams-exactly ()
   (quick-ask-review-test--in-review s
@@ -1470,6 +1593,7 @@ through in the body colour, a light notch at the left of the second line."
 (ert-deftest quick-ask-files-panel-defaults-to-the-entire-pr ()
   (quick-ask-review-test--in-review s
     (setf (diff-haven-changeset-number (diff-haven-session-changeset s)) 142)
+    (dotimes (i 3) (diff-haven-session-load s i #'ignore))
     (diff-haven-panel-open s)
     (with-current-buffer (diff-haven-session-panel s)
       (goto-char (text-property-any (point-min) (point-max) 'diff-haven-file 1))
@@ -1477,7 +1601,24 @@ through in the body colour, a light notch at the left of the second line."
     (with-current-buffer "*quick-ask*"
       (should (string-match-p "Entire PR · #142 · 3 files" (buffer-string)))
       (mr-x/quick-ask)
-      (should (string-match-p "File changes · b.el" (buffer-string))))))
+      (should (string-match-p "File changes · b.el" (buffer-string)))
+      (mr-x/quick-ask)
+      (quick-ask-review-test--type "Across files?"))
+    (quick-ask-review-test--chunk "Yes.")
+    (quick-ask-review-test--done 'ok)
+    (with-current-buffer "*quick-ask*"
+      (mr-x/quick-ask-fix-from-answer)
+      (quick-ask-review-test--type-only "Apply across files.")
+      (mr-x/quick-ask-request-queue)
+      (let ((draft (car (diff-haven-fix--queued s))))
+        (should (string-match-p "Entire PR · #142" (plist-get draft :scope-label)))
+        (should (string-match-p "b.el" (plist-get draft :conversation)))
+        (diff-haven-fix-send s)
+        (unwind-protect
+            (with-current-buffer diff-haven-fix--preview-name
+              (should (string-match-p "Apply across files." (buffer-string)))
+              (should (string-match-p "Across files" (buffer-string))))
+          (diff-haven-fix-preview-cancel))))))
 
 ;; Closest: quick-ask-sends-both-sides-of-a-review-selection. Here an ordinary
 ;; file has no selection and its unsaved buffer is narrowed.
@@ -1586,8 +1727,7 @@ through in the body colour, a light notch at the left of the second line."
     (should (= 1 (length quick-ask-review-test--sent)))))
 
 ;; Closest: quick-ask-review-test--streams-exactly, which draws a finished
-;; answer in the box.  Making a fix request from it is the chat's action
-;; (diff-haven-thread-view-fix-from-answer), new to the box.
+;; answer in the box. Requesting changes preserves the selection and both turns.
 (ert-deftest quick-ask-review-box-makes-a-fix-request-from-an-answer ()
   (quick-ask-review-test--in-review s
     (let ((transient-mark-mode t))
@@ -1601,28 +1741,98 @@ through in the body colour, a light notch at the left of the second line."
       (quick-ask-review-test--type "and then?"))
     (quick-ask-review-test--chunk "Then this.")
     (quick-ask-review-test--done 'ok)
-    (let* ((answers (seq-filter (lambda (e) (eq (plist-get e :kind) 'answer)) (diff-haven-thread-entries s)))
-           (first (plist-get (car answers) :id))
-           (last (plist-get (cadr answers) :id))
-           asked)
-      (with-current-buffer "*quick-ask*"
-        ;; Offered in the footer, on a key the response map left free.
-        (should (string-match-p "f.*fix request" (quick-ask-review-test--box)))
-        (should (eq (lookup-key mr-x/quick-ask-response-map "f") #'mr-x/quick-ask-fix-from-answer))
-        (should (eq (lookup-key (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal t) "f")
-                    #'mr-x/quick-ask-fix-from-answer))
-        ;; The answers carry their thread ids.
-        (should (eql (get-text-property (1+ (string-match "Because" (buffer-string))) 'diff-haven-answer-id) first))
-        (should (equal mr-x/quick-ask--response "Then this."))
-        (cl-letf (((symbol-function 'diff-haven-thread-view-fix-from-answer)
-                   (lambda (id) (push (list id diff-haven-thread-view--session) asked))))
-          ;; Point on an answer: that one.
-          (goto-char (1+ (string-match "Because" (buffer-string))))
-          (mr-x/quick-ask-fix-from-answer)
-          ;; Elsewhere: the box's latest finished answer.
-          (goto-char (point-min))
-          (mr-x/quick-ask-fix-from-answer))
-        (should (equal asked (list (list last s) (list first s))))))))
+    (with-current-buffer "*quick-ask*"
+      (should (string-match-p "f.*Request changes" (quick-ask-review-test--box)))
+      (should (eq (lookup-key mr-x/quick-ask-response-map "f") #'mr-x/quick-ask-fix-from-answer))
+      (should (eq (lookup-key (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal t) "f")
+                  #'mr-x/quick-ask-fix-from-answer))
+      (let ((first (get-text-property (1+ (string-match "Because" (buffer-string))) 'diff-haven-answer-id)))
+        (should first)
+        (goto-char (1+ (string-match "Because" (buffer-string))))
+        (mr-x/quick-ask-fix-from-answer)
+        (should (equal first (plist-get mr-x/quick-ask--request :answer)))
+        (should-not (mr-x/quick-ask--input-text))
+        (should-error (mr-x/quick-ask-request-queue) :type 'user-error)
+        (quick-ask-review-test--type-only "Use the second idea.")
+        (call-interactively (key-binding (kbd "C-c C-c")))
+        (let ((draft (car (diff-haven-fix--queued s))))
+          (should (equal "Use the second idea." (plist-get draft :body)))
+          (should (equal "a.el" (plist-get draft :path)))
+          (should (numberp (plist-get draft :line)))
+          (should (string-match-p "Because." (plist-get draft :conversation)))
+          (should (string-match-p "Then this." (plist-get draft :conversation)))
+          (should (= 2 (length quick-ask-review-test--sent))))))))
+
+(ert-deftest quick-ask-request-send-only-this-request ()
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "Use a guard.")
+    (quick-ask-review-test--done 'ok)
+    (diff-haven-comment--add s '(:to author :path "a.el" :line 1 :side new :body "Unrelated"))
+    (with-temp-buffer
+      (let ((author (current-buffer)))
+        (cl-letf (((symbol-function 'diff-haven-author-agent-author) (lambda (_) (list :buffer author)))
+                  ((symbol-function 'diff-haven-thread-agent--initialized-p) (lambda (_) t))
+                  ((symbol-function 'diff-haven-author-agent--mode-of) (lambda (_) "workspace-write")))
+          (with-current-buffer "*quick-ask*"
+            (quick-ask-review-test--type-only "Another question")
+            (mr-x/quick-ask-fix-from-answer)
+            (should-not (mr-x/quick-ask--input-text))
+            (quick-ask-review-test--type-only "Add it.")
+            (let ((diff-haven-thread-agent--registered (list (cons author s))))
+              (should-error (mr-x/quick-ask-request-send) :type 'user-error))
+            (let ((diff-haven-thread-agent-send-function
+                   (lambda (&rest _)
+                     (should-error (mr-x/quick-ask-request-queue) :type 'user-error)
+                     (error "busy"))))
+              (should-error (mr-x/quick-ask-request-send) :type 'user-error))
+            (should (equal "Add it." (mr-x/quick-ask--input-text)))
+            (call-interactively (key-binding (kbd "s-<return>")))
+            (should-error (mr-x/quick-ask-request-send) :type 'user-error)
+            (should (equal "Another question" (mr-x/quick-ask--input-text)))
+            (pcase-let ((`(,target ,prompt . ,_) (quick-ask-review-test--last-send)))
+              (should (eq target author))
+              (should (string-match-p "Add it." prompt))
+              (should (string-match-p "Use a guard." prompt))
+              (should (string-match-p "File changes · a.el" prompt))
+              (should-not (string-match-p "Unrelated" prompt))
+              (should-not (string-match-p "Another question" prompt)))
+            (should (= 2 (length quick-ask-review-test--sent)))
+            (should (= 1 (length (diff-haven-fix--queued s))))))))))
+
+(ert-deftest quick-ask-request-outside-review-keeps-source-until-sent ()
+  (let ((mr-x/quick-ask-request-directory (make-temp-file "qa-queue" t))
+        sent)
+    (unwind-protect
+        (with-temp-buffer
+          (mr-x/quick-ask-mode)
+          (setq mr-x/quick-ask--exchanges '(("What changed?" . "The timeout."))
+                mr-x/quick-ask--context-items '((:type file :label "file.el" :content "unsaved text")))
+          (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
+            (mr-x/quick-ask--show-exchanges mr-x/quick-ask--exchanges)
+            (mr-x/quick-ask-fix-from-answer)
+            (quick-ask-review-test--type-only "Double it.")
+            (mr-x/quick-ask-request-queue)
+            (should (= 1 (length (mr-x/quick-ask--queued-files))))
+            (let ((root (mr-x/quick-ask--project-directory default-directory))
+                  launch)
+              (cl-letf (((symbol-function 'mr-x/quick-ask--pick-recipient) (lambda () 'new))
+                        ((symbol-function 'agent-shell--resolve-preferred-config) (lambda () '(fake)))
+                        ((symbol-function 'agent-shell--start)
+                         (lambda (&rest args) (setq launch args) (current-buffer)))
+                        ((symbol-function 'run-at-time) #'ignore)
+                        ((symbol-function 'diff-haven-thread-agent--initialized-p) (lambda (_) t))
+                        ((symbol-function 'diff-haven-author-agent--mode-of) (lambda (_) "workspace-write"))
+                        ((symbol-function 'diff-haven-fix-submit) (lambda (_ text) (setq sent text) nil)))
+                (mr-x/quick-ask-send-queued)
+                (should (string-match-p "unsaved text" sent))
+                (should (string-match-p "The timeout." sent))
+                (should (string-match-p "Double it." sent))
+                (should (equal root (plist-get launch :cwd)))
+                (should (plist-get launch :new-session))
+                (should-not (mr-x/quick-ask--queued-files))))))
+      (delete-directory mr-x/quick-ask-request-directory t))))
 
 (ert-deftest quick-ask-follow-up-outside-a-review-reuses-the-session ()
   (let* ((shell (generate-new-buffer " *qa-shell*"))
@@ -1684,8 +1894,12 @@ through in the body colour, a light notch at the left of the second line."
         (should (equal (mapcar (lambda (e) (plist-get e :text)) questions) '("why?" "and then?")))
         ;; A file question has no artificial line range for a fix request.
         (with-current-buffer "*quick-ask*"
-          (should-not (string-match-p "fix request" (quick-ask-review-test--box)))
-          (should-error (mr-x/quick-ask-fix-from-answer) :type 'user-error))
+          (mr-x/quick-ask-fix-from-answer)
+          (quick-ask-review-test--type-only "Simplify this file.")
+          (mr-x/quick-ask-request-queue)
+          (let ((draft (car (diff-haven-fix--queued s))))
+            (should (string-match-p "a.el" (plist-get draft :scope-label)))
+            (should-not (plist-get draft :line))))
         (dolist (q questions)
           (should (eq (plist-get (car (plist-get q :context)) :scope) 'file))
           (should (equal (plist-get (car (plist-get q :context)) :path) "a.el"))

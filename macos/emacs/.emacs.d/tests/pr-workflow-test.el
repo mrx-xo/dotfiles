@@ -269,7 +269,9 @@
       (unwind-protect
           (save-window-excursion
             (let ((shown (window-buffer (selected-window))))
-              (mr-x/pr-review-open "https://forge.example/team/project/pulls/7")
+              (dolist (suffix '("" "/" "/files#diff-1" "?tab=files" "#issuecomment-1"))
+                (mr-x/pr-review-open
+                 (concat "https://forge.example/team/project/pulls/7" suffix)))
               ;; Only the review frames appear; the invoking window keeps its buffer.
               (should (eq (window-buffer (selected-window)) shown)))
             (should (equal requested '("https://forge.example/api/v1/repos/team/project/pulls/7.diff"
@@ -291,7 +293,46 @@
         (should (equal token-host "https://forge.example"))))))
 
 (ert-deftest pr-workflow-review-open-rejects-non-pr-url ()
-  (should-error (mr-x/pr-review-open "https://forge.example/team/project") :type 'user-error))
+  (dolist (url '("https://forge.example/team/project"
+                 "https://forge.example/team/project/pulls/7.diff"
+                 "https://forge.example/team/project/pulls/0"
+                 "https://forge.example/team/project/issues/7"
+                 "https://github.com/team/project/pulls/7"
+                 "https://example.org/team/project/pull/7"))
+    (should-error (mr-x/pr-review-open url) :type 'user-error)))
+
+(ert-deftest pr-workflow-review-open-github-uses-linked-repository ()
+  "Closest case: `pr-workflow-review-open-fetches-diff-and-starts-session'.
+GitHub resolves a tracked repository and local clone rather than fetching
+Forgejo's diff; it must never choose the invoking chat's repository."
+  (pr-test--github
+    (let (lookup reviewed opened)
+      (cl-letf (((symbol-function 'forge-get-repository)
+                 (lambda (&rest args) (setq lookup args) repo))
+                ((symbol-function 'forge-get-pullreq)
+                 (lambda (repository number)
+                   (should (eq repository repo))
+                   (should (= number 11))
+                   pr))
+                ((symbol-function 'forge-get-worktree)
+                 (lambda (_) temporary-file-directory))
+                ((symbol-function 'mr-x/pr--github-review-changeset)
+                 (lambda (context) (setq reviewed context) 'changeset))
+                ((symbol-function 'diff-haven-store-open)
+                 (lambda (changeset) (setq opened changeset))))
+        (mr-x/pr-review-open "https://github.com/team/project/pull/11/files#diff-1")
+        (should (equal lookup '(("github.com" "team" "project") nil :tracked?)))
+        (should (eq (plist-get reviewed :repository) repo))
+        (should (eq (plist-get reviewed :pullreq) pr))
+        (should (eq opened 'changeset))
+        (setq opened nil)
+        (cl-letf (((symbol-function 'forge-get-pullreq) (lambda (&rest _) nil)))
+          (should-error (mr-x/pr-review-open "https://github.com/team/project/pull/11")
+                        :type 'user-error))
+        (cl-letf (((symbol-function 'forge-get-worktree) (lambda (_) nil)))
+          (should-error (mr-x/pr-review-open "https://github.com/team/project/pull/11")
+                        :type 'user-error))
+        (should-not opened)))))
 
 (ert-deftest pr-workflow-refresh-fetches-fresh-changeset-before-restoring-extensions ()
   (let ((diff-haven-session--current nil) callback opened completed)
@@ -811,7 +852,7 @@
                 ((symbol-function 'mr-x/review-pr-action)
                  (lambda (command &rest _) (setq called (list 'plain command)))))
         (mr-x/review-pr-request-changes)
-        (should (equal called '(plain mr-x/pr-request-changes)))
+        (should (equal called '(drafts t request-changes)))
         (setf (diff-haven-session-comments session) '((:id 1)))
         (mr-x/review-pr-request-changes)
         (should (equal called '(drafts t request-changes)))
@@ -820,10 +861,10 @@
         (mr-x/review-pr-comment)
         (should (equal called '(drafts t comment)))
         ;; Fix requests for the author are not forge drafts: with only those,
-        ;; each verdict is the plain one.
+        ;; request changes still uses the review composer; other actions stay plain.
         (setf (diff-haven-session-comments session) '((:id 2 :to author)))
         (mr-x/review-pr-request-changes)
-        (should (equal called '(plain mr-x/pr-request-changes)))
+        (should (equal called '(drafts t request-changes)))
         (mr-x/review-pr-approve)
         (should (equal called '(plain mr-x/pr-approve)))
         (mr-x/review-pr-comment)
