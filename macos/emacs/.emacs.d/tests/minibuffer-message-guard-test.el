@@ -56,6 +56,30 @@
    (message "Prompt guard: after cancellation")
    (should (equal (current-message) "Prompt guard: after cancellation"))))
 
+;; Unlike the before/after-cancel case, the prompt stays active while
+;; another frame uses its own echo area.
+(ert-deftest minibuffer-message-guard-allows-messages-in-another-frame ()
+  "A picker left open in one frame must not silence a separate review."
+  (minibuffer-message-guard-test--with-gui
+   (let ((review (save-selected-window
+                   (make-frame '((visibility . nil) (no-focus-on-map . t)
+                                 (minibuffer . t)))))
+         (minibuffer-follows-selected-frame nil)
+         echoed)
+     (unwind-protect
+         (minibuffer-with-setup-hook
+             (lambda ()
+               (run-at-time
+                0 nil
+                (lambda ()
+                  (with-selected-frame review
+                    (message "Review: long lines wrap")
+                    (setq echoed (current-message)))
+                  (exit-minibuffer))))
+           (read-from-minibuffer "Picker: "))
+       (delete-frame review))
+     (should (equal echoed "Review: long lines wrap")))))
+
 (ert-deftest minibuffer-message-guard-protects-bookmark-popup ()
   "Notifications cannot add inline text to the minibuffer-only picker."
   (minibuffer-message-guard-test--with-gui

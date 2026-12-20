@@ -8,8 +8,12 @@
 ;;; Code:
 
 (defun mr-x/suppress-message-in-minibuffer (_message)
-  "Suppress message display only while a minibuffer prompt is active."
-  (when (active-minibuffer-window) t))
+  "Protect the active prompt without muting another frame's echo area."
+  (when-let* ((prompt (active-minibuffer-window)))
+    ;; `set-minibuffer-message' also targets minibuffer-only popups
+    ;; when the message comes from a different frame.
+    (or (eq prompt (minibuffer-window))
+        (eq (frame-parameter (window-frame prompt) 'minibuffer) 'only))))
 
 ;; Run before set-minibuffer-message, which would create the inline overlay.
 (add-hook 'set-message-functions #'mr-x/suppress-message-in-minibuffer -90)
