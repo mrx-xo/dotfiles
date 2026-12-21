@@ -59,15 +59,27 @@ SYZYGY continues to capture turn diffs. The shared reader can inspect
 SYZYGY's live-session roots and selected machine. A saved turn does not
 retain complete historical files; current disk content is labeled accordingly.
 
-Public releases use a reviewed acp-mobile commit pushed to the fork, then
+acp-mobile uses three stable branches: `master` tracks upstream, `dev` is
+public development (`fork/dev`), and `prod` is the complete private release
+source (`forge/prod`). The main checkout uses `dev`; the production worktree
+is `~/worktrees/acp-mobile/prod`. Promote reviewed public changes into `prod`
+while preserving the reader; never merge private source back into `dev` or
+push it to `fork`. Existing `release/*` branches are historical snapshots.
+acp-multiplex keeps its existing `syzygy` branch.
+
+Public releases use a reviewed acp-mobile commit pushed to `fork/dev`, then
 the exact pin update and existing `build-acp-tools.sh` procedure. A private
-local build can instead set `acpMobileCommit` to a full lowercase commit ID in
+local build selects a tested commit pushed to `forge/prod` by setting
+`acpMobileCommit` to its full lowercase commit ID in
 `~/.config/syzygy/build-pins.json` (or a file selected by `ACP_PINS_FILE`).
 The commit must already exist in the local checkout or its configured remote.
 Invalid pins stop the script before building. The default checked-in pin
 remains unchanged; keep private source backups outside this public repository.
 
 The build helper restarts acp-mobile, so account for active phone chats.
+It leaves the main source checkout detached at the pin; after live verification,
+switch that checkout back to `dev`. Branch changes and pushes alone do not
+change the installed version; the private pin records the exact deployed commit.
 The independent reader has its own process and registered roots. Roll back
 each binary/pin separately; set the override to the previous reviewed commit
 and rerun the helper. No main Emacs restart is involved. Public source
