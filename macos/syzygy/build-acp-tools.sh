@@ -145,7 +145,8 @@ ACP_MULTIPLEX_COMMIT="2383bebbe5787441ddacb58ea612b3077e11f804"
 # + local b1cdbf8 (New chat attaches photos with the composer plus button); e78f465 documents the control
 # + local 3b32a25 (photo plus inside the shared prompt bubble at top left)
 # + local 41f295e (open a new conversation immediately with startup progress, retry and draft recovery)
-ACP_MOBILE_COMMIT="41f295e5f248174662d452c2a27edee92aa43dec"
+# + local 398ca81 (document stable dev and private prod branches)
+ACP_MOBILE_COMMIT="398ca81bf72559842f4431633372442437d60bfd"
 
 # Optional machine-local pin for a reviewed private build. Its commit must
 # already be available in the local checkout (or its configured remote).
