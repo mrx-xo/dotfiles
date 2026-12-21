@@ -6,6 +6,8 @@
 const { spawn, execFile } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const {pathToFileURL} = require('node:url');
 
 const PORT = process.env.AGENT_HEADLESS_BROWSER_PORT || '9334';
 const HERE = path.dirname(fs.realpathSync(__filename));
@@ -18,9 +20,91 @@ if (extra.some(arg => /^--(?:browser-?url|ws-?endpoint|auto-?connect|executable-
 
 const child = spawn('npx', ['-y', 'chrome-devtools-mcp@latest',
   '--browserUrl', `http://127.0.0.1:${PORT}`, ...extra],
-  { stdio: ['pipe', 'inherit', 'inherit'] });
-child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  { stdio: ['pipe', 'pipe', 'inherit'] });
+// Wait for stdout to drain, including the last tool response, before exiting.
+child.on('close', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 child.stdin.on('error', () => {});
+
+const pending = new Map();
+const screenshotTypes = {png:'image/png', jpeg:'image/jpeg', webp:'image/webp'};
+function toolError(id, message) {
+  return {jsonrpc:'2.0', id, result:{isError:true, content:[{type:'text', text:message}]}};
+}
+
+function savedScreenshotTool(original) {
+  const tool = JSON.parse(JSON.stringify(original));
+  tool.name = 'save_screenshot';
+  tool.title = 'Save screenshot';
+  tool.description = 'Capture a screenshot directly to a unique local temporary file. ' +
+    'Returns its path, MIME type, byte count and file link, never base64. ' +
+    'Prefer this tool when a screenshot needs to be saved, compared or attached. ' +
+    'Open the returned path with an image viewer to inspect it; use authorized file ' +
+    'operations to preserve it before OS temporary-file cleanup. Do not embed image bytes in commands.';
+  delete tool.inputSchema.properties.filePath;
+  tool.inputSchema.properties.format = {...tool.inputSchema.properties.format,
+    default:'png', description:'Saved image format. Default is png.'};
+  if (tool.inputSchema.required) {
+    tool.inputSchema.required = tool.inputSchema.required.filter(key => key !== 'filePath');
+  }
+  delete tool.outputSchema;
+  tool.annotations = {...tool.annotations, readOnlyHint:false, destructiveHint:false};
+  return tool;
+}
+
+function receive(line) {
+  let msg;
+  try { msg = JSON.parse(line); } catch {}
+  // Server-initiated requests have a separate ID namespace; forward unchanged.
+  const request = msg && !msg.method && pending.get(msg.id);
+  if (request) {
+    pending.delete(msg.id);
+    if (request.kind === 'list' && Array.isArray(msg.result?.tools)) {
+      const tools = msg.result.tools;
+      const screenshot = tools.find(tool => tool.name === 'take_screenshot');
+      if (screenshot && !tools.some(tool => tool.name === 'save_screenshot')) {
+        tools.push(savedScreenshotTool(screenshot));
+      }
+    }
+    if (request.kind === 'screenshot') {
+      try {
+        if (msg.result?.content?.some(block => block.type !== 'text')) {
+          throw new Error('Screenshot server returned unexpected content instead of a saved file.');
+        }
+        if (msg.result && !msg.result.isError) {
+          const stat = fs.lstatSync(request.filePath);
+          if (!stat.isFile() || !stat.size) throw new Error('Screenshot file is missing or empty.');
+          msg.result = {
+            content:[...(msg.result.content || []),
+              {type:'text', text:`Saved screenshot (${stat.size} bytes). Temporary file: ${request.filePath}\n` +
+                'Inspect this path with an image viewer. Preserve the file before OS temporary cleanup.'},
+              {type:'resource_link', uri:pathToFileURL(request.filePath).href,
+                name:path.basename(request.filePath), mimeType:request.mimeType, size:stat.size}],
+            structuredContent:{path:request.filePath, mimeType:request.mimeType, sizeBytes:stat.size},
+          };
+        }
+      } catch (error) {
+        msg = toolError(msg.id, `Could not save screenshot: ${error.message}`);
+      }
+      // Only empty directories from failed requests can be removed here.
+      try { fs.rmdirSync(path.dirname(request.filePath)); } catch {}
+    }
+    line = JSON.stringify(msg);
+  }
+  process.stdout.write(line + '\n');
+}
+
+let responseBuffer = '';
+child.stdout.setEncoding('utf8');
+child.stdout.on('data', chunk => {
+  responseBuffer += chunk;
+  let i;
+  while ((i = responseBuffer.indexOf('\n')) >= 0) {
+    const line = responseBuffer.slice(0, i);
+    responseBuffer = responseBuffer.slice(i + 1);
+    if (line.trim()) receive(line);
+  }
+});
+child.stdout.on('end', () => { if (responseBuffer.trim()) receive(responseBuffer); });
 
 function ensureBrowser() {
   return new Promise((resolve, reject) => {
@@ -38,6 +122,7 @@ function forward(line) {
   queue = queue.then(async () => {
     let msg;
     try { msg = JSON.parse(line); } catch {}
+    if (msg?.method === 'tools/list') pending.set(msg.id, {kind:'list'});
     if (msg && msg.method === 'tools/call') {
       try {
         await ensureBrowser();
@@ -49,6 +134,24 @@ function forward(line) {
       }
       const args = msg.params && msg.params.arguments;
       const name = msg.params && msg.params.name;
+      if (name === 'save_screenshot') {
+        try {
+          if (!args || typeof args !== 'object' || Array.isArray(args) || 'filePath' in args) {
+            throw new Error('save_screenshot chooses its own temporary path; filePath is not accepted.');
+          }
+          const format = args.format ?? 'png';
+          if (!Object.hasOwn(screenshotTypes, format)) throw new Error('Unsupported screenshot format.');
+          // Upstream always permits its OS temporary root, even when the MCP
+          // client supplies no workspace roots. Do not relax path validation.
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-screenshot-'));
+          const filePath = path.join(dir, `screenshot.${format}`);
+          pending.set(msg.id, {kind:'screenshot', filePath, mimeType:screenshotTypes[format]});
+          msg.params = {...msg.params, name:'take_screenshot', arguments:{...args, format, filePath}};
+        } catch (error) {
+          process.stdout.write(JSON.stringify(toolError(msg.id, error.message)) + '\n');
+          return;
+        }
+      }
       if (args && name === 'new_page') args.background = true;
       if (args && name === 'select_page') args.bringToFront = false;
       line = JSON.stringify(msg);

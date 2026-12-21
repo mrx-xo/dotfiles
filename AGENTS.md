@@ -304,6 +304,32 @@ Regression checks: `tests/agent-headless-browser.test.py`,
 Run the MCP routing tests with
 `node --test macos/scripts/tests/agent-devtools-mcp.test.cjs`.
 
+### Saving browser screenshots
+
+The same MCP wrapper exposes `save_screenshot` alongside `take_screenshot`.
+Use `save_screenshot` for evidence, comparisons and attachments. It accepts the
+upstream capture options (page, element, full page, format, quality and
+background), except `filePath`; PNG is its default. It creates a unique file
+under the OS temporary directory and returns text, a file resource link, and
+`structuredContent` with `path`, `mimeType` and `sizeBytes`. Open that path with
+an image viewer to inspect the capture. Preserve needed evidence with normal,
+authorized file operations before temporary-file cleanup. It never embeds
+image bytes in tool arguments or re-encodes the screenshot.
+
+`take_screenshot` still supports inline images and explicit destinations within
+upstream's allowed roots. Clients without MCP roots are restricted to the OS
+temporary directory; a project path can therefore be rejected even when shell
+tools can access it. `save_screenshot` uses that supported temporary destination
+without changing roots, disabling path validation or retrying denied writes.
+Capture errors remain errors; there is no base64 shell fallback.
+
+Existing MCP processes do not gain the tool by rereading the tool list: start a
+new or resumed agent session with a fresh browser MCP connection. A healthy
+unchanged connection may survive `/mcp reconnect`. Do not kill active browser
+tools or restart Emacs to install this addition. Rollback is the wrapper and
+its focused tests together, followed by a fresh connection; already saved
+files are unaffected.
+
 ## Showing work: the stage
 
 Stage lives in a separate private checkout at `~/src/stage`. Read
