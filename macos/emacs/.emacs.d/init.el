@@ -8449,6 +8449,7 @@ The chat stays open; a hidden one is shown first."
     (mr-x/review--sync-chat-prompt))
 
   (with-eval-after-load 'diff-haven-thread-view
+    (require 'mr-x-review-chat)
     (evil-define-key* '(normal insert) diff-haven-chat-mode-map (kbd "RET") #'diff-haven-thread-view-send)
     (evil-define-key* 'normal diff-haven-chat-mode-map (kbd "f") #'diff-haven-thread-view-fix-from-answer))
 
