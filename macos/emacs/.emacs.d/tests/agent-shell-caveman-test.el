@@ -79,3 +79,40 @@
    (setq agent-shell-openai-codex-environment '("CODEX_PATH=/later-codex" "KEEP=codex"))
    (agent-shell-caveman-disable)
    (should (equal agent-shell-openai-codex-environment '("CODEX_PATH=/later-codex" "KEEP=codex")))))
+
+(ert-deftest agent-shell-caveman-resumed-codex-chat-keeps-its-recorded-provider ()
+  "Closest case: `agent-shell-caveman-routes-both-and-restores-owned-keys'.
+That one covers the global route; this covers the per-chat route a resume
+picks, which fails separately (Codex rejects the chat, new chats still work)."
+  (caveman-test--isolated
+   (let* ((agent-shell-caveman-codex-sessions-dir
+           (expand-file-name "sessions/" agent-shell-caveman-dir))
+          (day (expand-file-name "2026/12/12/" agent-shell-caveman-codex-sessions-dir))
+          (unrouted (copy-sequence agent-shell-openai-codex-environment))
+          (routed nil))
+     (make-directory day t)
+     (dolist (chat '(("direct" . "openai") ("proxied" . "caveman")))
+       (write-region
+        (format "{\"type\":\"session_meta\",\"payload\":{\"id\":\"%s\",\"model_provider\":\"%s\"}}\n{\"type\":\"turn\"}\n"
+                (car chat) (cdr chat))
+        nil (expand-file-name (format "rollout-2026-12-12T20-19-15-%s.jsonl" (car chat)) day)
+        nil 'silent))
+     (cl-flet ((environment-for (session-id)
+                 (with-temp-buffer
+                   (setq-local agent-shell--state (list (cons :resume-session-id session-id)))
+                   (agent-shell-caveman--codex-client-for-session
+                    (lambda (&rest _) agent-shell-openai-codex-environment)
+                    :buffer (current-buffer)))))
+       (should (equal unrouted (environment-for "direct")))
+       (should (equal unrouted agent-shell-openai-codex-environment))
+       (agent-shell-caveman-enable)
+       (setq routed (copy-sequence agent-shell-openai-codex-environment))
+       (should (equal unrouted (environment-for "direct")))
+       (should (equal routed (environment-for "proxied")))
+       (should (equal routed (environment-for nil)))
+       (should (equal routed (environment-for "never-recorded")))
+       (should (equal routed agent-shell-openai-codex-environment))
+       (agent-shell-caveman-disable)
+       (should (equal unrouted (environment-for "direct")))
+       (should (equal (sort (copy-sequence routed) #'string<)
+                      (sort (environment-for "proxied") #'string<)))))))
