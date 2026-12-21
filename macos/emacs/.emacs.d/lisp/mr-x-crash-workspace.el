@@ -198,7 +198,7 @@ here relies on the call's return value beyond a genuinely pending result."
                   (if (not (eq (alist-get 'ok result) t))
                       (mr-x/crash-workspace--record-failure
                        attempt entry (alist-get 'error result))
-                    (let* ((buffer (get-buffer (alist-get 'bufferName result)))
+                    (let* ((buffer (syzygy-bridge-session-buffer (alist-get 'bufferName result)))
                            (mr-x/crash-workspace--attempt attempt))
                       (setf (mr-x/crash-workspace-attempt-current attempt) nil)
                       (unless (eq (alist-get 'existing result) t)
@@ -215,7 +215,7 @@ here relies on the call's return value beyond a genuinely pending result."
       (setf (mr-x/crash-workspace-attempt-token attempt) (alist-get 'operation pending))
       (unless (eq (alist-get 'existing pending) t)
         (let ((mr-x/crash-workspace--attempt attempt)
-              (buffer (get-buffer (alist-get 'bufferName pending))))
+              (buffer (syzygy-bridge-session-buffer (alist-get 'bufferName pending))))
           (mr-x/crash-workspace-own-buffer buffer)
           (setf (mr-x/crash-workspace-attempt-current attempt)
                 (cons (mr-x/crash-workspace--entry-key entry) buffer)))))

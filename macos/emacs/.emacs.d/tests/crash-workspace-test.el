@@ -2,6 +2,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'mr-x-crash-workspace nil t)
+(defvar agent-shell--state)
 
 (ert-deftest crash-workspace-waits-before-frame-replay ()
   (let ((buf (generate-new-buffer " *recovery-agent*")) callback replayed completed)
@@ -22,7 +23,13 @@
            #'ignore (lambda (r) (setq completed r)))
           (should-not replayed)
           (should-not completed)
-          (funcall callback `((ok . t) (status . "ready") (bufferName . ,(buffer-name buf)) (existing . :false)))
+          ;; A title has renamed the chat by the time it is ready: the result
+          ;; still names the socket identity, not the buffer.
+          (with-current-buffer buf
+            (setq major-mode 'agent-shell-mode)
+            (setq-local agent-shell--state
+                        '((:client . ((:environment-variables . ("ACP_MULTIPLEX_NAME=Codex @ tmp")))))))
+          (funcall callback '((ok . t) (status . "ready") (bufferName . "Codex @ tmp") (existing . :false)))
           (should (eq replayed buf))
           (should (eq (plist-get completed :status) 'restored)))
       (when (buffer-live-p buf) (kill-buffer buf)))))

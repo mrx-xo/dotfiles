@@ -225,7 +225,7 @@ agent-recall's and a bookmark's resume (`mr-x/review-fix--offer-after-resume')."
    (lambda (result)
      (if (not (eq (alist-get 'ok result) t))
          (message "Workspace resume failed: %s" (alist-get 'error result))
-       (let ((buffer (get-buffer (alist-get 'bufferName result))))
+       (let ((buffer (syzygy-bridge-session-buffer (alist-get 'bufferName result))))
          (major-pane-set-buffer-label buffer (plist-get entry :label))
          (with-current-buffer buffer
            (setq-local major-pane--excluded
