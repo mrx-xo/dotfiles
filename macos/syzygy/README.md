@@ -59,22 +59,24 @@ SYZYGY continues to capture turn diffs. The shared reader can inspect
 SYZYGY's live-session roots and selected machine. A saved turn does not
 retain complete historical files; current disk content is labeled accordingly.
 
-acp-mobile uses three stable branches: `master` tracks upstream, `dev` is
-public development (`fork/dev`), and `prod` is the complete private release
-source (`forge/prod`). The main checkout uses `dev`; the production worktree
-is `~/worktrees/acp-mobile/prod`. Promote reviewed public changes into `prod`
-while preserving the reader; never merge private source back into `dev` or
-push it to `fork`. Existing `release/*` branches are historical snapshots.
-acp-multiplex keeps its existing `syzygy` branch.
+acp-mobile has one private repository and two working branches: `dev` for
+ongoing work and `prod` for the released version. Both contain the complete
+app, including the reader, and track `forge/dev` and `forge/prod`. The main
+checkout uses `dev`; `~/worktrees/acp-mobile/prod` uses `prod`.
 
-Public releases use a reviewed acp-mobile commit pushed to `fork/dev`, then
-the exact pin update and existing `build-acp-tools.sh` procedure. A private
-local build selects a tested commit pushed to `forge/prod` by setting
-`acpMobileCommit` to its full lowercase commit ID in
-`~/.config/syzygy/build-pins.json` (or a file selected by `ACP_PINS_FILE`).
-The commit must already exist in the local checkout or its configured remote.
-Invalid pins stop the script before building. The default checked-in pin
-remains unchanged; keep private source backups outside this public repository.
+Develop and test on `dev`, then fast-forward `prod` to the tested commit and
+push it. Select that exact commit with `acpMobileCommit` in
+`~/.config/syzygy/build-pins.json` (or the file selected by `ACP_PINS_FILE`).
+Run `build-acp-tools.sh` and verify the live release. Both branches match at
+release completion; `dev` advances as new work begins. The main project
+`CLAUDE.md` owns the step-by-step procedure.
+
+The public GitHub fork and checked-in acp-mobile fallback pin are historical;
+neither complete-app branch is published there. Keep private commit IDs out
+of the public build script. `master` tracks upstream and old `release/*`
+branches are historical snapshots. acp-multiplex keeps its `syzygy` workflow.
+The private pinned commit must exist locally or in a configured remote;
+invalid pins stop the script before building.
 
 The build helper restarts acp-mobile, so account for active phone chats.
 It leaves the main source checkout detached at the pin; after live verification,

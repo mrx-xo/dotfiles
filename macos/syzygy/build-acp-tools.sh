@@ -2,11 +2,10 @@
 # Build acp-multiplex + acp-mobile at the reviewed/pinned commits (R2.4/R2.5,
 # ~/docs/prd-remote-agent-access.md). Installs into ~/.local/bin.
 #
-# Reviewed public commits come from the mrx-xo forks and may not exist on
-# ElleNajt's upstream. acp-mobile uses `dev` (push to `fork dev`);
-# acp-multiplex still uses `syzygy` (push to `fork syzygy`). Pin exact public
-# commits here. The complete private acp-mobile release lives on `prod`,
-# pushed only to `forge prod`; select it with the machine-local override below.
+# acp-mobile uses private `dev` and `prod` branches, both containing the full
+# app. Push both only to `forge`; select the reviewed prod commit through the
+# machine-local override below. The public acp-mobile fallback pin is historical.
+# acp-multiplex still uses `syzygy` (push to `fork syzygy`) and its public pin.
 # After this script, restore the acp-mobile main checkout to `dev`.
 #
 # Usage: ./build-acp-tools.sh
