@@ -1,9 +1,81 @@
 ;;; agent-shell-link-hint.el --- Hint rendered agent links -*- lexical-binding: t; -*-
 
 (require 'link-hint)
+(require 'stage-links)
 
 (declare-function agent-shell-markdown--open-link "agent-shell-markdown" (url))
 (declare-function mr-x/markdown-mermaid-pop-out nil (source))
+(declare-function mr-x/pr-review-url-p "pr-workflow" (url))
+(declare-function mr-x/link-hint--page-file "init" (target))
+
+(defface mr-x/agent-shell-special-link
+  '((t :inherit link :foreground "#83a598"))
+  "Links with a special destination through `SPC f'."
+  :group 'link-hint)
+
+(defun mr-x/agent-shell-special-link-p (target)
+  "Whether TARGET uses a special `SPC f' destination.
+Use the routing predicates for Stage, Diff Haven and local HTML previews.
+An unavailable classifier must not interrupt rendering a response."
+  (save-match-data
+    (ignore-errors
+      (and (stringp target)
+           (or (mr-x/stage-link-p target)
+               (and (string-match-p "\\`https?://.*/pulls?/" target)
+                    (require 'pr-workflow nil t)
+                    (mr-x/pr-review-url-p target))
+               (and (fboundp 'mr-x/link-hint--page-file)
+                    (mr-x/link-hint--page-file target)))))))
+
+(cl-defun mr-x/agent-shell-link-color (&key start end url &allow-other-keys)
+  "Color the rendered link from START to END according to URL's destination."
+  (mr-x/agent-shell--set-link-color
+   start end (mr-x/agent-shell-special-link-p url)))
+
+(defun mr-x/agent-shell--set-link-color (start end special)
+  "Set the link face from START to END according to SPECIAL.
+Keep emphasis and link behavior intact, including when streaming reapplies
+properties to an existing link."
+  (let ((pos start))
+    (with-silent-modifications
+      (while (< pos end)
+        (let* ((next (next-single-property-change pos 'face nil end))
+               (face (get-text-property pos 'face))
+               (faces (remq 'mr-x/agent-shell-special-link
+                            (if (and (listp face) (not (keywordp (car face))))
+                                (copy-sequence face)
+                              (and face (list face))))))
+          (put-text-property pos next 'face
+                             (if special
+                                 (cons 'mr-x/agent-shell-special-link faces)
+                               faces))
+          (setq pos next))))))
+
+(defun mr-x/agent-shell-refresh-link-colors ()
+  "Refresh existing rendered links without rerendering chat contents."
+  (interactive)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (let ((pos (point-min))
+              ;; Classify repeated destinations only once per buffer.
+              (targets (make-hash-table :test #'equal)))
+          (while (< pos (point-max))
+            (let ((end (next-single-property-change
+                        pos 'agent-shell-markdown-url nil (point-max)))
+                  (url (get-text-property pos 'agent-shell-markdown-url)))
+              (when url
+                (let ((special (gethash url targets 'unknown)))
+                  (when (eq special 'unknown)
+                    (setq special (mr-x/agent-shell-special-link-p url))
+                    (puthash url special targets))
+                  (mr-x/agent-shell--set-link-color pos end special)))
+              (setq pos end))))))))
+
+(with-eval-after-load 'agent-shell-markdown
+  (advice-add 'agent-shell-markdown--apply-link-properties :after
+              #'mr-x/agent-shell-link-color))
 
 (defun mr-x/agent-shell-mermaid--legacy-source-at-label (pos)
   "Recover Mermaid source at an older rendered code label at POS."

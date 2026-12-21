@@ -238,6 +238,15 @@ visit instead of opening a duplicate. `SPC F` remains an explicit destination
 override. Background `agent-open` and `agent-show` still preserve selection
 and focus.
 
+Rendered chat links with special `SPC f` destinations use blue: Stage,
+supported Diff Haven PRs, and local HTML previews. Ordinary links retain the
+theme's pink/purple. Styling lives in `lisp/agent-shell-link-hint.el`;
+`M-x mr-x/agent-shell-refresh-link-colors` updates already-rendered links
+after loading a change. Classification failures leave links in the ordinary
+color without interrupting chat rendering. The focused regression suite is
+`tests/agent-shell-link-hint-test.el`. To roll back, remove the
+`mr-x/agent-shell-link-color` renderer advice and rerender affected chats.
+
 The explicit action is `agent-stage-visit <Stage URL>`. Its `--inspect` flag
 reports counts and reuse eligibility without changing tabs or focus. macOS
 must allow the invoking application to automate Brave; an automation failure
