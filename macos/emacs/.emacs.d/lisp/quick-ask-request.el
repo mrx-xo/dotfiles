@@ -4,6 +4,8 @@
 (require 'subr-x)
 (require 'seq)
 
+(defvar diff-haven-fix-agent-name)
+
 (defvar mr-x/quick-ask--delivering nil
   "Non-nil inside a request submission, including agent startup.")
 (defvar-local mr-x/quick-ask--request nil
@@ -61,17 +63,26 @@
   (and (buffer-live-p buffer)
        (not (diff-haven-thread-agent--registered-p buffer))
        (not (assq buffer diff-haven-thread-agent--owned))
+       (not (and mr-x/quick-ask--thread-session
+                 (memq buffer (diff-haven-author-agent--owned mr-x/quick-ask--thread-session))))
        (not (memq buffer (hash-table-values mr-x/quick-ask--sessions)))
        (not (member (diff-haven-author-agent--mode-of buffer)
                     '("read-only" "plan" "ask" "readonly")))))
 
+(defun mr-x/quick-ask--request-destination (chat)
+  "Show the review agent's display name alongside the actual CHAT."
+  (if mr-x/quick-ask--thread-session
+      (format "%s (%s)" diff-haven-fix-agent-name chat)
+    chat))
+
 (defun mr-x/quick-ask--recipient-name (target)
-  (cond ((eq target 'new) "To new agent")
+  (cond ((eq target 'new)
+         (concat "To " (mr-x/quick-ask--request-destination "new agent")))
         ((buffer-live-p target)
-         (concat "To " (if (featurep 'major-pane)
-                           (major-pane--tab-label target)
-                         (buffer-name target))))
+         (let ((chat (if (featurep 'major-pane) (major-pane--tab-label target) (buffer-name target))))
+           (concat "To " (mr-x/quick-ask--request-destination chat))))
         (target "Chat closed")
+        (mr-x/quick-ask--thread-session (format "Choose a chat for %s on send" diff-haven-fix-agent-name))
         (t "Choose agent on send")))
 
 (defun mr-x/quick-ask--request-label ()
@@ -159,7 +170,7 @@
                      (user-error "Choose an agent"))))
     (agent-shell--start :config config :cwd default-directory :new-session t :no-focus t)))
 
-(defun mr-x/quick-ask--deliver-request (text target)
+(defun mr-x/quick-ask--deliver-request (text target &optional session)
   "Submit TEXT once.  Keep the composer or queued file on any failure."
   (when mr-x/quick-ask--delivering (user-error "Already sending a request"))
   (let* ((mr-x/quick-ask--delivering t)
@@ -180,7 +191,8 @@
             (and (derived-mode-p 'agent-shell-mode)
                  (not (string-blank-p (or (agent-shell--input) "")))))
       (user-error "Agent has unsent input. Choose another chat"))
-    (when-let* ((why (diff-haven-fix-submit buffer text)))
+    (when-let* ((why (if session (diff-haven-fix-submit buffer text session)
+                       (diff-haven-fix-submit buffer text))))
       (user-error "Request not sent: %s" why))
     (when new
       (run-at-time 0 nil
@@ -193,11 +205,21 @@
   "Send just this request and leave earlier queued requests untouched."
   (interactive)
   (let* ((draft (mr-x/quick-ask--request-draft))
+         (session mr-x/quick-ask--thread-session)
          (name (mr-x/quick-ask--deliver-request
                 (mr-x/quick-ask--request-message draft)
-                (plist-get mr-x/quick-ask--request :target))))
+                (plist-get mr-x/quick-ask--request :target) session))
+         (destination (mr-x/quick-ask--request-destination name)))
     (mr-x/quick-ask-request-cancel)
-    (message "Change request sent to %s" name)))
+    (message "Change request sent to %s" destination)
+    (when (and session (eq session diff-haven-session--current)
+               (plist-get (diff-haven-session-extensions session) :rereview))
+      ;; Return focus to the review before asking, outside the child frame.
+      (mr-x/quick-ask-hide)
+      (when (and (diff-haven-rereview-pause-p session)
+                 (eq session diff-haven-session--current))
+        (mr-x/quick-ask--dismiss)
+        (diff-haven-session-pause)))))
 
 (defun mr-x/quick-ask--queue-directory ()
   (expand-file-name (secure-hash 'sha256 (mr-x/quick-ask--project-directory default-directory))
@@ -220,8 +242,9 @@
         (make-temp-file (expand-file-name "request-" dir) nil ".txt"
                         (mr-x/quick-ask--request-message draft))))
     (mr-x/quick-ask-request-cancel)
-    (message "%s" (if session "Queued for the author. SPC , X previews the batch"
-                    "Queued for this project. M-x mr-x/quick-ask-send-queued sends it"))))
+    (if session
+        (message "Queued for %s. SPC , X previews the batch" diff-haven-fix-agent-name)
+      (message "Queued for this project. M-x mr-x/quick-ask-send-queued sends it"))))
 
 (defun mr-x/quick-ask-send-queued ()
   "Send a saved Quick Ask request from this project to a coding agent."

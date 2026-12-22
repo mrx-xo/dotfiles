@@ -22,6 +22,67 @@
 (require 'diff-haven-walkthrough)
 (require 'diff-haven-walkthrough-agent)
 (require 'diff-haven-comment)
+(require 'diff-haven-rereview)
+
+(declare-function mr-x/review-inbox-forgejo-open "review-inbox")
+(declare-function agent-shell-notify--deliver-plain "agent-shell-notify")
+(defvar agent-shell-notify-display-asleep-function)
+
+(defun mr-x/pr-rereview--github (recipe &optional callback)
+  "Fetch RECIPE's PR directly from GitHub, asynchronously with CALLBACK."
+  (let* ((default-directory (plist-get recipe :directory))
+         (repo (or (forge-get-repository :tracked?)
+                   (user-error "No Forge repository for this clone")))
+         (path (format "/repos/:owner/:repo/pulls/%d" (plist-get recipe :number))))
+    (if callback
+        (forge--rest repo "GET" path nil
+          :callback (lambda (pr &rest _) (funcall callback pr))
+          :errorback (lambda (&rest _) (funcall callback nil)))
+      (forge--rest repo "GET" path nil))))
+
+(defun mr-x/pr-rereview-fetch (recipe callback)
+  "Check only the PR named by RECIPE once the author finishes."
+  (pcase (plist-get recipe :kind)
+    ('forgejo
+     (forgejo-api-get
+      (plist-get recipe :host)
+      (format "repos/%s/%s/pulls/%d" (plist-get recipe :owner)
+              (plist-get recipe :repo) (plist-get recipe :number))
+      nil (lambda (pr _headers) (funcall callback pr))
+      :error-callback (lambda (_error) (funcall callback nil))))
+    ('github (mr-x/pr-rereview--github recipe callback))
+    (_ (funcall callback nil))))
+
+(defun mr-x/pr-rereview-open (record)
+  "Build the latest full PR for RECORD before replacing the current review."
+  (let ((recipe (plist-get record :recipe)))
+    (pcase (plist-get recipe :kind)
+      ('forgejo
+       (require 'review-inbox)
+       (mr-x/review-inbox-forgejo-open (list :recipe recipe :title (plist-get record :title))))
+      ('github
+       (let* ((pr (mr-x/pr-rereview--github recipe))
+              (base (alist-get 'base pr))
+              (head (alist-get 'head pr))
+              (request (plist-get (plist-get record :extensions) :rereview))
+              (dir (plist-get request :directory)))
+         (diff-haven-changeset-github-pr
+          (if (and dir (file-directory-p dir)) dir (plist-get recipe :directory))
+          (plist-get recipe :owner) (plist-get recipe :name) (plist-get recipe :number)
+          :title (alist-get 'title pr)
+          :base-ref (alist-get 'ref base) :head-ref (alist-get 'ref head)
+          :base-rev (alist-get 'sha base) :head-rev (alist-get 'sha head))))
+      (_ (user-error "No PR provider for this review")))))
+
+(defun mr-x/pr-rereview-notify (title body)
+  "Send a background macOS notification without waking a sleeping display."
+  (require 'agent-shell-notify)
+  (unless (funcall agent-shell-notify-display-asleep-function)
+    (agent-shell-notify--deliver-plain title body)))
+
+(setq diff-haven-rereview-fetch-function #'mr-x/pr-rereview-fetch
+      diff-haven-rereview-open-function #'mr-x/pr-rereview-open
+      diff-haven-rereview-notify-function #'mr-x/pr-rereview-notify)
 
 (with-eval-after-load 'diff-haven-store
   (add-to-list 'diff-haven-store-refresh-functions

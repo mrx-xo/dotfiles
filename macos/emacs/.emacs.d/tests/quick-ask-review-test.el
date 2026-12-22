@@ -1,5 +1,6 @@
 ;;; quick-ask-review-test.el --- Quick ask from review panes -*- lexical-binding: t; -*-
 (require 'ert)
+(require 'ert-x)
 (require 'diff-haven-session-test)
 (require 'syzygy-park)
 (require 'posframe)
@@ -1754,7 +1755,9 @@ through in the body colour, a light notch at the left of the second line."
         (should-not (mr-x/quick-ask--input-text))
         (should-error (mr-x/quick-ask-request-queue) :type 'user-error)
         (quick-ask-review-test--type-only "Use the second idea.")
-        (call-interactively (key-binding (kbd "C-c C-c")))
+        (ert-with-message-capture messages
+          (call-interactively (key-binding (kbd "C-c C-c")))
+          (should (string-match-p "Queued for Angel" messages)))
         (let ((draft (car (diff-haven-fix--queued s))))
           (should (equal "Use the second idea." (plist-get draft :body)))
           (should (equal "a.el" (plist-get draft :path)))
@@ -1771,13 +1774,15 @@ through in the body colour, a light notch at the left of the second line."
     (quick-ask-review-test--done 'ok)
     (diff-haven-comment--add s '(:to author :path "a.el" :line 1 :side new :body "Unrelated"))
     (with-temp-buffer
-      (let ((author (current-buffer)))
+      (let ((author (current-buffer))
+            (diff-haven-fix-agent-name "Robin"))
         (cl-letf (((symbol-function 'diff-haven-author-agent-author) (lambda (_) (list :buffer author)))
                   ((symbol-function 'diff-haven-thread-agent--initialized-p) (lambda (_) t))
                   ((symbol-function 'diff-haven-author-agent--mode-of) (lambda (_) "workspace-write")))
           (with-current-buffer "*quick-ask*"
             (quick-ask-review-test--type-only "Another question")
             (mr-x/quick-ask-fix-from-answer)
+            (should (string-match-p "To Robin (" (quick-ask-review-test--box)))
             (should-not (mr-x/quick-ask--input-text))
             (quick-ask-review-test--type-only "Add it.")
             (let ((diff-haven-thread-agent--registered (list (cons author s))))
@@ -1788,11 +1793,15 @@ through in the body colour, a light notch at the left of the second line."
                      (error "busy"))))
               (should-error (mr-x/quick-ask-request-send) :type 'user-error))
             (should (equal "Add it." (mr-x/quick-ask--input-text)))
-            (call-interactively (key-binding (kbd "s-<return>")))
+            (ert-with-message-capture messages
+              (call-interactively (key-binding (kbd "s-<return>")))
+              (should (string-search (format "Change request sent to Robin (%s)" (buffer-name author))
+                                     messages)))
             (should-error (mr-x/quick-ask-request-send) :type 'user-error)
             (should (equal "Another question" (mr-x/quick-ask--input-text)))
             (pcase-let ((`(,target ,prompt . ,_) (quick-ask-review-test--last-send)))
               (should (eq target author))
+              (should-not (string-match-p "Robin" prompt))
               (should (string-match-p "Add it." prompt))
               (should (string-match-p "Use a guard." prompt))
               (should (string-match-p "File changes · a.el" prompt))
@@ -1800,6 +1809,50 @@ through in the body colour, a light notch at the left of the second line."
               (should-not (string-match-p "Another question" prompt)))
             (should (= 2 (length quick-ask-review-test--sent)))
             (should (= 1 (length (diff-haven-fix--queued s))))))))))
+
+;; quick-ask-request-send-only-this-request covers delivery.  The PR-only
+;; decision that can close the whole review needs its own session per choice.
+(ert-deftest quick-ask-pr-offers-pause-only-after-successful-immediate-send ()
+  (dolist (choice '(pause continue nil))
+    (quick-ask-review-test--in-review s
+      (mr-x/quick-ask)
+      (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+      (quick-ask-review-test--chunk "Add a guard.")
+      (quick-ask-review-test--done 'ok)
+      (let* ((recipe '(:kind forgejo :host "https://fixture.test" :owner "team" :repo "proj"
+                             :number 11 :revs ("a" "b")))
+             (key (diff-haven-changeset-key recipe))
+             (diff-haven-fix-agent-name "Robin")
+             (asked 0)
+             (diff-haven-fix-choose-function
+              (lambda (prompt choices)
+                (cl-incf asked)
+                (should (string-search "Robin" prompt))
+                (should (string-search "#11" prompt))
+                (should (equal (mapcar #'car choices) '("Continue reviewing" "Pause until ready")))
+                choice)))
+        (setf (diff-haven-changeset-recipe (diff-haven-session-changeset s)) recipe)
+        (with-temp-buffer
+          (let ((author (current-buffer)))
+            (cl-letf (((symbol-function 'diff-haven-author-agent-author) (lambda (_) (list :buffer author)))
+                      ((symbol-function 'diff-haven-thread-agent--initialized-p) (lambda (_) t))
+                      ((symbol-function 'diff-haven-author-agent--mode-of) (lambda (_) "workspace-write")))
+              (with-current-buffer "*quick-ask*"
+                (mr-x/quick-ask-fix-from-answer)
+                (quick-ask-review-test--type-only "Do it.")
+                ;; A temporary author resumed only to create a fork is
+                ;; due to be closed. Never entrust it with the request.
+                (cl-letf (((symbol-function 'diff-haven-author-agent--owned) (lambda (_) (list author))))
+                  (should-error (mr-x/quick-ask-request-send) :type 'user-error))
+                (let ((diff-haven-thread-agent-send-function (lambda (&rest _) (error "busy"))))
+                  (should-error (mr-x/quick-ask-request-send) :type 'user-error))
+                (should (zerop asked))
+                (call-interactively (key-binding (kbd "s-<return>")))))))
+        (should (= asked 1))
+        (should (= (length quick-ask-review-test--sent) 2))
+        (should (eq diff-haven-session--current (unless (eq choice 'pause) s)))
+        (should (eq 'waiting (plist-get (plist-get (plist-get (diff-haven-store-load key) :extensions)
+                                                   :rereview) :state)))))))
 
 (ert-deftest quick-ask-request-outside-review-keeps-source-until-sent ()
   (let ((mr-x/quick-ask-request-directory (make-temp-file "qa-queue" t))
@@ -1812,6 +1865,8 @@ through in the body colour, a light notch at the left of the second line."
           (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
             (mr-x/quick-ask--show-exchanges mr-x/quick-ask--exchanges)
             (mr-x/quick-ask-fix-from-answer)
+            (should (string-match-p " /  Choose agent on send$" (quick-ask-review-test--box)))
+            (should (equal "To new agent" (mr-x/quick-ask--recipient-name 'new)))
             (quick-ask-review-test--type-only "Double it.")
             (mr-x/quick-ask-request-queue)
             (should (= 1 (length (mr-x/quick-ask--queued-files))))

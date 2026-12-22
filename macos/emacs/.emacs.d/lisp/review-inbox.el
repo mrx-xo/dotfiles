@@ -856,7 +856,8 @@ The rest follow as they came; text before any heading is called Notes."
 (defun mr-x/review-inbox--state (item)
   "ITEM's state for the second line: paused with its place, reviewed, closed."
   (let ((place (plist-get (plist-get item :paused) :place)))
-    (string-join (delq nil (list (cond ((plist-get item :paused)
+    (string-join (delq nil (list (diff-haven-inbox-rereview-label item)
+                                 (cond ((plist-get item :paused)
                                         (if place (format "paused, %s" place) "paused"))
                                        ((plist-get item :finished)
                                         ;; "reviewed, updated since" when the PR

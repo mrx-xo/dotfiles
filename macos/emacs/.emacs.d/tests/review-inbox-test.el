@@ -983,7 +983,9 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                        (review-inbox-test--pr-item)))
          (text (review-inbox-test--page item (review-inbox-test--page-details))))
     (should (string-search "paused, step 4 of 9" text))
-    (should (string-prefix-p "RET resume   a approve" (review-inbox-test--keys-line text))))
+    (should (string-prefix-p "RET resume   a approve" (review-inbox-test--keys-line text)))
+    (setf (plist-get (plist-get item :paused) :record) '(:extensions (:rereview (:state ready))))
+    (should (string-search "Ready for re-review" (review-inbox-test--page item (review-inbox-test--page-details)))))
   ;; A local range: no pull request actions.
   (let* ((item (review-inbox-test--local-item))
          (text (review-inbox-test--page
