@@ -488,7 +488,7 @@ With AFTER-REFRESH, open fresh changeset content and call it with the new sessio
               (condition-case err
                   (if (and after-refresh diff-haven-session--current)
                       (message "PR refresh skipped: another review is already open")
-                    (if-let ((failure (plist-get status :error)))
+                    (if-let* ((failure (plist-get status :error)))
                         (message "PR review: fetching %s/%s#%d failed: %S" owner repo number failure)
                       (let ((text (mr-x/pr--response-body))
                             (name (format "*forgejo-diff: %s/%s#%d*" owner repo number)))
@@ -636,7 +636,7 @@ those, a verdict is the plain one."
 With draft line comments, post them as one review; else compose a
 general comment in the main frame."
   (interactive)
-  (if-let ((session (mr-x/review-pr--draft-session)))
+  (if-let* ((session (mr-x/review-pr--draft-session)))
       (diff-haven-comment-submit session 'comment)
     (mr-x/review-pr-action #'mr-x/pr-comment)))
 
@@ -644,7 +644,7 @@ general comment in the main frame."
 (defun mr-x/review-pr-approve ()
   "Approve the PR this review shows, with its draft line comments if any."
   (interactive)
-  (if-let ((session (mr-x/review-pr--draft-session)))
+  (if-let* ((session (mr-x/review-pr--draft-session)))
       (diff-haven-comment-submit session 'approve)
     (mr-x/review-pr-action #'mr-x/pr-approve)))
 

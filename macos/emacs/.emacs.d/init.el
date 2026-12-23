@@ -3243,7 +3243,7 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
     (defun mr-x/surf-link-at-point ()
       "Open URL at point in the external browser."
       (interactive)
-      (if-let ((url (thing-at-point 'url)))
+      (if-let* ((url (thing-at-point 'url)))
           (browse-url url)
         (message "No URL at point")))
 
@@ -3571,7 +3571,7 @@ padding otherwise."
 Unwraps consult's `multi-category' text property (consult-buffer
 candidates carry (buffer . NAME) there); non-buffer multi candidates
 resolve to nil."
-    (if-let ((multi (get-text-property 0 'multi-category cand)))
+    (if-let* ((multi (get-text-property 0 'multi-category cand)))
         (and (eq (car multi) 'buffer) (cdr multi))
       cand))
 
@@ -7347,7 +7347,7 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     (defun mr-x/embark-markup-file (file)
       "Open FILE in Preview with the Markup toolbar showing."
       (call-process "open" nil 0 nil "-a" "Preview" (expand-file-name file))
-      (if-let ((hs (executable-find "hs")))
+      (if-let* ((hs (executable-find "hs")))
           (call-process hs nil 0 nil "-c" mr-x/embark-markup-lua)
         (message "Opened in Preview (Cmd+Shift+A for markup tools)")))
     (define-key embark-file-map (kbd "M") #'mr-x/embark-markup-file)

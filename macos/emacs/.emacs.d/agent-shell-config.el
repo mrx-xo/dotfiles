@@ -667,7 +667,7 @@ Resolves agent config once, then spawns shells staggered 3s apart."
                                (t (seq-first (agent-shell-project-buffers))))))
             (unless shell-buffer
               (user-error "No agent shell buffers available for current project"))
-            (if-let ((window (get-buffer-window shell-buffer)))
+            (if-let* ((window (get-buffer-window shell-buffer)))
                 (if (and (> (count-windows) 1)
                          (not (bound-and-true-p transient--prefix)))
                     (delete-window window)
@@ -751,7 +751,7 @@ agent-shell writing to one transcript together corrupts it."
         (defun mr-x/bash-watcher-toggle ()
           "Toggle the Bash watcher buffer."
           (interactive)
-          (if-let ((win (get-buffer-window mr-x/bash-watcher-buffer)))
+          (if-let* ((win (get-buffer-window mr-x/bash-watcher-buffer)))
               (delete-window win)
             (display-buffer (get-buffer-create mr-x/bash-watcher-buffer)
                             '((display-buffer-in-side-window)

@@ -3460,7 +3460,7 @@ Including `evil', `overwrite', `god', `ryo' and `xha-fly-kyes', etc."
     (defun mr-x/surf-link-at-point ()
       "Open URL at point in the external browser."
       (interactive)
-      (if-let ((url (thing-at-point 'url)))
+      (if-let* ((url (thing-at-point 'url)))
           (browse-url url)
         (message "No URL at point")))
 
@@ -3816,7 +3816,7 @@ padding otherwise."
 Unwraps consult's `multi-category' text property (consult-buffer
 candidates carry (buffer . NAME) there); non-buffer multi candidates
 resolve to nil."
-    (if-let ((multi (get-text-property 0 'multi-category cand)))
+    (if-let* ((multi (get-text-property 0 'multi-category cand)))
         (and (eq (car multi) 'buffer) (cdr multi))
       cand))
 
@@ -7773,7 +7773,7 @@ Pasteable into Finder, Slack, Mail, etc.  (\"w\" copies the path as text.)"
     (defun mr-x/embark-markup-file (file)
       "Open FILE in Preview with the Markup toolbar showing."
       (call-process "open" nil 0 nil "-a" "Preview" (expand-file-name file))
-      (if-let ((hs (executable-find "hs")))
+      (if-let* ((hs (executable-find "hs")))
           (call-process hs nil 0 nil "-c" mr-x/embark-markup-lua)
         (message "Opened in Preview (Cmd+Shift+A for markup tools)")))
     (define-key embark-file-map (kbd "M") #'mr-x/embark-markup-file)
@@ -11497,7 +11497,7 @@ Resolves agent config once, then spawns shells staggered 3s apart."
                                (t (seq-first (agent-shell-project-buffers))))))
             (unless shell-buffer
               (user-error "No agent shell buffers available for current project"))
-            (if-let ((window (get-buffer-window shell-buffer)))
+            (if-let* ((window (get-buffer-window shell-buffer)))
                 (if (and (> (count-windows) 1)
                          (not (bound-and-true-p transient--prefix)))
                     (delete-window window)
@@ -11581,7 +11581,7 @@ agent-shell writing to one transcript together corrupts it."
         (defun mr-x/bash-watcher-toggle ()
           "Toggle the Bash watcher buffer."
           (interactive)
-          (if-let ((win (get-buffer-window mr-x/bash-watcher-buffer)))
+          (if-let* ((win (get-buffer-window mr-x/bash-watcher-buffer)))
               (delete-window win)
             (display-buffer (get-buffer-create mr-x/bash-watcher-buffer)
                             '((display-buffer-in-side-window)
