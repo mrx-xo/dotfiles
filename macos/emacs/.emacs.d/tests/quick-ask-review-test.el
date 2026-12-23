@@ -137,8 +137,18 @@
       (should (eq (lookup-key mr-x/quick-ask-response-map (kbd (car binding))) (cdr binding)))))
   (with-temp-buffer
     (mr-x/quick-ask-mode)
-    (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
-      (mr-x/quick-ask--show-response "why?" "because"))
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (let ((find-char (key-binding "f")))
+      (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
+        (mr-x/quick-ask--show-response "why?" "because"))
+      (dolist (pos (list mr-x/quick-ask--input-start (point-min)))
+        (goto-char pos)
+        (should (eq (key-binding "f") find-char))
+        (should (eq (key-binding (kbd "C-c C-f")) #'mr-x/quick-ask-fix-from-answer))))
+    (goto-char mr-x/quick-ask--input-start)
+    (evil-insert-state)
+    (should (eq (key-binding (kbd "C-c C-f")) #'mr-x/quick-ask-fix-from-answer))
     (should (eq (lookup-key (overlay-get mr-x/quick-ask--field-overlay 'local-map) (kbd "RET"))
                 #'mr-x/quick-ask--submit))
     (should (eq (lookup-key mr-x/quick-ask-input-map (kbd "RET")) #'mr-x/quick-ask--submit))))
@@ -661,8 +671,12 @@
               ((symbol-function 'set-frame-position) #'ignore)
               ((symbol-function 'set-frame-height) (lambda (_f h &rest _) (setq height h)))
               ((symbol-function 'mr-x/quick-ask--review-place) (lambda (&rest _) '(0 100 nil nil (400 300)))))
-      (with-temp-buffer (mr-x/quick-ask--settle-float (current-buffer)))
-      (should (= height 296)))))
+      (with-temp-buffer
+        (mr-x/quick-ask--settle-float (current-buffer))
+        (should (= height 296))
+        ;; Later chunks must not grow the frame past the reserve and shrink it again.
+        (should mr-x/quick-ask--float-full)
+        (should (= mr-x/quick-ask--float-height 296))))))
 
 (ert-deftest quick-ask-reopening-drops-the-accent ()
   (let ((source (generate-new-buffer " *qa-source*")) (buf (generate-new-buffer " *qa-box*")))
@@ -694,20 +708,30 @@
                     ((symbol-function 'posframe-poshandler-point-bottom-left-corner)
                      (lambda (_info) (cons 10 100)))
                     ((symbol-function 'mr-x/quick-ask--posframe-frame) (lambda (_buf) (selected-frame)))
-                    ((symbol-function 'frame-parent) (lambda (&rest _) (selected-frame)))
+                    ((symbol-function 'frame-parent) (lambda (&rest _) 'parent))
+                    ((symbol-function 'frame-live-p) (lambda (_) t))
                     ((symbol-function 'frame-pixel-width) (lambda (&rest _) 1000))
-                    ((symbol-function 'frame-pixel-height) (lambda (&rest _) 1000))
+                    ((symbol-function 'frame-pixel-height)
+                     (lambda (frame) (if (eq frame 'parent) 1000 50)))
                     ((symbol-function 'frame-position) (lambda (&rest _) (cons 10 100)))
                     ((symbol-function 'redisplay) #'ignore)
                     ((symbol-function 'set-frame-position) (lambda (_f x y) (setq moved (cons x y)))))
             (let ((info (list :posframe-buffer buf :posframe-height 50 :posframe-width 200
                               :parent-frame-height 1000 :parent-frame-width 1000)))
               ;; A review place wins; nil leaves the old position.
+              ;; While posframe measures the card it can still be too tall
+              ;; for the held position. Keep even that first pass in bounds.
+              (setq place '(7 980 t))
+              (should (<= (+ 50 (cdr (mr-x/quick-ask--poshandler info))) 1000))
               (setq place '(7 5 nil))
               (should (equal (mr-x/quick-ask--poshandler info) '(7 . 5)))
               (setq place nil)
               (should (equal (mr-x/quick-ask--poshandler info) '(10 . 100)))
               ;; Settling: an away place gets the accent, a beside one clears it.
+              ;; Final pixel sizing can differ from posframe's estimate.
+              (setq place '(3 980 t))
+              (mr-x/quick-ask--settle-float buf)
+              (should (<= (+ 50 (cdr moved)) 1000))
               (setq place '(3 4 t))
               (mr-x/quick-ask--settle-float buf)
               (should (equal moved '(3 . 4)))
@@ -818,7 +842,43 @@
         (mr-x/quick-ask--fit-float (current-buffer) 20)
         (should (= (car sizes) 240))
         (mr-x/quick-ask--fit-float (current-buffer) 9)
-        (should (= (car sizes) 180))))))
+        (should (= (car sizes) 180))
+        ;; A short parent outranks even the usual six-line minimum.
+        (cl-letf (((symbol-function 'frame-parent) (lambda (_) (selected-frame)))
+                  ((symbol-function 'frame-pixel-height) (lambda (_) 100)))
+          (mr-x/quick-ask--fit-float (current-buffer) 6)
+          (should (= (car sizes) 96)))))))
+
+;; quick-ask-scroll-keeps-context-field-and-footer covers an already full
+;; window.  A growing popup can flash an unpinned card between chunks.
+(ert-deftest quick-ask-growing-popup-keeps-the-prompt-stable-while-streaming ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (mr-x/quick-ask-mode)
+      (let (flashes)
+        ;; Use the batch frame for the popup, without resizing the terminal.
+        (cl-letf (((symbol-function 'mr-x/quick-ask--start-thinking-animation) #'ignore)
+                  ((symbol-function 'frame-parent) (lambda (&rest _) (selected-frame)))
+                  ((symbol-function 'set-frame-height) #'ignore)
+                  ((symbol-function 'redisplay)
+                   (lambda (&rest _)
+                     (unless (or inhibit-redisplay (window-live-p mr-x/quick-ask--prompt-window))
+                       (push (length (window-list)) flashes)))))
+          (setq-local posframe--frame (selected-frame)
+                      mr-x/quick-ask--posframe t)
+          (mr-x/quick-ask--draw-waiting "why?")
+          (setq flashes nil)
+          (mr-x/quick-ask--append-answer "First")
+          (let ((field mr-x/quick-ask--prompt-window)
+                (height mr-x/quick-ask--float-height))
+            (should (window-live-p field))
+            (should-not mr-x/quick-ask--float-full)
+            (mr-x/quick-ask--append-answer " line")
+            (should (eq field mr-x/quick-ask--prompt-window))
+            (mr-x/quick-ask--append-answer "\nSecond line")
+            (should (> mr-x/quick-ask--float-height height))
+            (should-not flashes)))))))
 
 (ert-deftest quick-ask-popup-that-fits-cannot-scroll ()
   ;; Emacs lets any window scroll its last line to the top; a card that
@@ -1509,8 +1569,11 @@
             (should (= (y '(100 . 200) 800 300) 200))
             ;; Room only above: the card ends just short of the first row.
             (should (= (y '(500 . 700) 800 400) 96))
-            ;; Room nowhere: the larger gap, still clear of the rows.
-            (should (= (y '(516 . 686) 1357 972) 686))
+            ;; Neither gap fits. Choose the larger gap, but keep the
+            ;; measurement pass inside the frame until the card shrinks.
+            (should (= (mr-x/quick-ask--float-y '(516 . 686) 972 1357) 686))
+            (should (<= (+ 972 (y '(516 . 686) 1357 972)) 1357))
+            (should (= (y '(516 . 686) 1357 660) 686))
             (should (= (y '(600 . 700) 800 650) 0))))
       (kill-buffer buf))))
 
@@ -1522,6 +1585,10 @@
   (should (= (mr-x/quick-ask--float-cap '(100 . 200) 800 20 10) 29))
   ;; The larger gap when it fits in neither.
   (should (= (mr-x/quick-ask--float-cap '(516 . 686) 1357 20 60) 33))
+  ;; The selected row ends at 255, but the review chose a blank stretch
+  ;; starting at 860. Only 17 lines fit there as the answer streams in.
+  (should (= (mr-x/quick-ask--float-cap '(220 . 255) 1385 30 42
+                                      '(1500 860 t nil nil nil)) 17))
   ;; Never too small to read, even when the rows fill the frame.
   (should (= (mr-x/quick-ask--float-cap '(10 . 790) 800 20 10) 6)))
 
@@ -2136,14 +2203,11 @@ through in the body colour, a light notch at the left of the second line."
     (quick-ask-review-test--chunk "Then this.")
     (quick-ask-review-test--done 'ok)
     (with-current-buffer "*quick-ask*"
-      (should (string-match-p "f.*Request changes" (quick-ask-review-test--box)))
-      (should (eq (lookup-key mr-x/quick-ask-response-map "f") #'mr-x/quick-ask-fix-from-answer))
-      (should (eq (lookup-key (evil-get-auxiliary-keymap mr-x/quick-ask-response-map 'normal t) "f")
-                  #'mr-x/quick-ask-fix-from-answer))
+      (should (string-match-p "C-c C-f.*Request changes" (quick-ask-review-test--box)))
       (let ((first (get-text-property (1+ (string-match "Because" (buffer-string))) 'diff-haven-answer-id)))
         (should first)
         (goto-char (1+ (string-match "Because" (buffer-string))))
-        (mr-x/quick-ask-fix-from-answer)
+        (call-interactively (key-binding (kbd "C-c C-f")))
         (should (equal first (plist-get mr-x/quick-ask--request :answer)))
         (should-not (mr-x/quick-ask--input-text))
         (should-error (mr-x/quick-ask-request-queue) :type 'user-error)
@@ -2246,6 +2310,103 @@ through in the body colour, a light notch at the left of the second line."
         (should (eq diff-haven-session--current (unless (eq choice 'pause) s)))
         (should (eq 'waiting (plist-get (plist-get (plist-get (diff-haven-store-load key) :extensions)
                                                    :rereview) :state)))))))
+
+;; Unlike quick-ask-request-send-only-this-request, a new chat must
+;; receive a pending ref and an empty prompt, never a submitted fix.
+(ert-deftest quick-ask-new-chat-attaches-only-the-box-in-the-chosen-directory ()
+  (require 'major-pane)
+  (quick-ask-review-test--in-review s
+    (mr-x/quick-ask)
+    (with-current-buffer "*quick-ask*" (quick-ask-review-test--type "why?"))
+    (quick-ask-review-test--chunk "Use a guard.")
+    (quick-ask-review-test--done 'ok)
+    (diff-haven-thread-add s 'question :text "Other review question" :context nil)
+    (with-temp-buffer
+      (setq-local comint-prompt-regexp "^> ")
+      (insert "> ")
+      (let ((target (current-buffer)) (origin (expand-file-name "~/"))
+            (destination (file-name-as-directory (expand-file-name temporary-file-directory)))
+            launch focused)
+        (cl-letf (((symbol-function 'diff-haven-author-agent--entry)
+                   (lambda (_) (list :cwd origin)))
+                  ((symbol-function 'completing-read)
+                   (lambda (_prompt _table _pred _match initial _history default &rest _)
+                     (should (equal (expand-file-name initial) origin))
+                     (should (equal initial default))
+                     destination))
+                  ((symbol-function 'agent-shell--resolve-preferred-config) (lambda () '(fake)))
+                  ((symbol-function 'agent-shell--start)
+                   (lambda (&rest args) (setq launch args) target))
+                  ((symbol-function 'major-pane-goto-conversation)
+                   (lambda (buf) (setq focused buf) (set-buffer buf)))
+                  ((symbol-function 'mr-x/agent-shell-smart-insert) #'ignore)
+                  ((symbol-function 'agent-shell--insert-to-shell-buffer)
+                   (lambda (&rest _) (ert-fail "Sent input to the new chat"))))
+          (with-current-buffer "*quick-ask*"
+            (quick-ask-review-test--type-only "Unsent follow-up")
+            (mr-x/quick-ask-new-chat))
+          (should (eq focused target))
+          (should (equal destination (plist-get launch :cwd)))
+          (should (plist-get launch :new-session))
+          (should (equal (buffer-string) "> "))
+          (should (= 1 (length agent-shell-refs--list)))
+          (should (string-match-p "Quick Ask · 1 exchange"
+                                  (overlay-get agent-shell-refs--preview-overlay 'before-string)))
+          (let ((context (agent-shell-refs--format-for-send agent-shell-refs--list)))
+            (should (string-match-p "File changes · a.el" context))
+            (should (string-match-p "Q: why[?]" context))
+            (should (string-match-p "A: Use a guard" context))
+            (should-not (string-match-p "Other review question\\|Unsent follow-up\\|Please implement" context)))
+          (with-current-buffer "*quick-ask*"
+            (should mr-x/quick-ask--hidden)
+            (should (equal "Unsent follow-up" (mr-x/quick-ask--input-text)))))))))
+
+;; Review sources come from thread entries. Outside reviews, attaching a
+;; file to a draft after a context-free question must not leak that file.
+(ert-deftest quick-ask-new-chat-default-keeps-unsent-attachments-private ()
+  (require 'major-pane)
+  (with-temp-buffer
+    (let ((target (current-buffer)) (root (mr-x/quick-ask--project-directory default-directory)))
+      (with-temp-buffer
+        (mr-x/quick-ask-mode)
+        (setq mr-x/quick-ask--exchanges '(("First" . "One") ("Second" . "Two"))
+              mr-x/quick-ask--phase 'response
+              mr-x/quick-ask--context-items '((:type file :label "pending" :content "Private")))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt _table _pred _match initial &rest _) initial))
+                  ((symbol-function 'mr-x/quick-ask--new-recipient)
+                   (lambda (directory) (should (equal directory root)) target))
+                  ((symbol-function 'mr-x/quick-ask-hide) #'ignore)
+                  ((symbol-function 'major-pane-goto-conversation) #'ignore)
+                  ((symbol-function 'mr-x/agent-shell-smart-insert) #'ignore))
+          (mr-x/quick-ask-new-chat)))
+      (let ((context (agent-shell-refs--format-for-send agent-shell-refs--list)))
+        (should (string-match-p "Quick Ask · 2 exchanges" context))
+        (should (string-match-p "Q: First\nA: One\n\nQ: Second\nA: Two"
+                                (agent-shell-refs--ref-text (car agent-shell-refs--list))))
+        (should-not (string-match-p "Private" context))))))
+
+;; The queue test below has no interactive directory selection. Cancelling
+;; this picker must leave the original box visible and start no agent.
+(ert-deftest quick-ask-new-chat-keeps-the-box-on-cancel-or-invalid-directory ()
+  (require 'major-pane)
+  (with-temp-buffer
+    (mr-x/quick-ask-mode)
+    (setq mr-x/quick-ask--exchanges '(("why?" . "because"))
+          mr-x/quick-ask--phase 'response)
+    (let ((root (mr-x/quick-ask--project-directory default-directory)) cancel)
+      (cl-letf (((symbol-function 'agent-shell--start)
+                 (lambda (&rest _) (ert-fail "Started a chat without a destination")))
+                ((symbol-function 'mr-x/quick-ask-hide)
+                 (lambda () (ert-fail "Hid the box before launch")))
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt _table _pred _match initial &rest _)
+                   (should (equal (expand-file-name initial) root))
+                   (if cancel (signal 'quit nil) (make-temp-name "/tmp/qa-missing-")))))
+        (should-error (mr-x/quick-ask-new-chat) :type 'user-error)
+        (setq cancel t)
+        (should (eq 'cancelled (condition-case nil (mr-x/quick-ask-new-chat)
+                                 (quit 'cancelled))))))))
 
 (ert-deftest quick-ask-request-outside-review-keeps-source-until-sent ()
   (let ((mr-x/quick-ask-request-directory (make-temp-file "qa-queue" t))
@@ -2449,8 +2610,16 @@ through in the body colour, a light notch at the left of the second line."
           (should (string-match-p "C-c 1 *allow" text))
           (should (string-match-p "C-c 2 *deny" text))
           ;; A review request is allowed once or denied: no "always".
-          (should-not (string-match-p "always" text)))
-        (quick-ask-permission-allow))
+          (should-not (string-match-p "always" text))))
+      ;; The test posframe has no real window. Show the same box next
+      ;; to the selected review pane and answer from that pane.
+      (save-window-excursion
+        (let ((before (key-binding (kbd "C-c 3"))))
+          (set-window-buffer (split-window-below) (get-buffer "*quick-ask*"))
+          (should (eq (key-binding (kbd "C-c 3")) before))
+          (should-error (quick-ask-permission-always) :type 'user-error)
+          (should (eq (key-binding (kbd "C-c 1")) #'quick-ask-permission-allow))
+          (call-interactively (key-binding (kbd "C-c 1")))))
       (should (equal (car got) '("yes")))
       (should-not (diff-haven-thread-permission-waiting-id s))
       (with-current-buffer "*quick-ask*"

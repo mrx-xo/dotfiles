@@ -2781,8 +2781,9 @@ are listed in tab order."
   (setf (major-pane-state-mode major-pane--state) 'side)
   (funcall start-fn))
 
-(defun major-pane-launcher--read-dir ()
+(defun major-pane-launcher--read-dir (&optional directory)
   "Read a project/directory for a new agent-shell.
+When DIRECTORY is supplied, prefill it and accept it with RET.
 Uses `project-dashboard-projects' when available, merged with plain
 file-name completion so any path is still reachable."
   (let* ((projects (when (bound-and-true-p project-dashboard-projects)
@@ -2792,7 +2793,8 @@ file-name completion so any path is still reachable."
                      projects
                      #'completion-file-name-table)
                   #'completion-file-name-table))
-         (choice (completing-read "Project/dir: " table nil nil))
+         (initial (and directory (abbreviate-file-name (file-name-as-directory directory))))
+         (choice (completing-read "Project/dir: " table nil nil initial nil initial))
          (entry (and projects (assoc choice projects))))
     (expand-file-name (if entry (cdr entry) choice))))
 

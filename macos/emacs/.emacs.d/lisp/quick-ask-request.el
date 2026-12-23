@@ -38,8 +38,9 @@
               (question (diff-haven-thread--entry session (plist-get answer :question-id))))
     (car (plist-get question :context))))
 
-(defun mr-x/quick-ask--conversation (session)
-  "Quote only this box's turns and their distinct sources."
+(defun mr-x/quick-ask--conversation (session &optional sent-only)
+  "Quote this box's turns and their distinct sources.
+With SENT-ONLY, exclude attachments pending on an unsent follow-up."
   (let ((sources (when session
                    (delete-dups
                     (cl-loop for turn in mr-x/quick-ask--exchanges
@@ -52,7 +53,8 @@
                       (delq nil sources))
               (unless session
                 (or (reverse mr-x/quick-ask--sent-contexts)
-                    (list (mr-x/quick-ask--format-context-preamble))))
+                    (unless sent-only
+                      (list (mr-x/quick-ask--format-context-preamble)))))
               (cl-loop for turn in mr-x/quick-ask--exchanges
                        collect (format "Q: %s\nA: %s" (car turn)
                                        (mr-x/quick-ask--exchange-answer turn))))
@@ -155,20 +157,56 @@
     (concat "Please implement the following change.\n\n"
             (diff-haven-fix--request-text 1 draft))))
 
-(defun mr-x/quick-ask--new-recipient ()
-  "Start a regular agent in the source project, never in the review fork."
-  (require 'agent-shell)
+(defun mr-x/quick-ask--recipient-directory ()
+  "Prefer the review author's checkout, then the review or source project."
   (let* ((session mr-x/quick-ask--thread-session)
-         (cwd (and session (plist-get (diff-haven-author-agent--entry session) :cwd)))
-         (default-directory
-          (file-name-as-directory
-           (or (and cwd (file-directory-p cwd) cwd)
-               (and session (diff-haven-session-directory session))
-               (mr-x/quick-ask--project-directory default-directory))))
+         (cwd (and session (plist-get (diff-haven-author-agent--entry session) :cwd))))
+    (file-name-as-directory
+     (or (and cwd (file-directory-p cwd) cwd)
+         (and session (diff-haven-session-directory session))
+         (mr-x/quick-ask--project-directory default-directory)))))
+
+(defun mr-x/quick-ask--new-recipient (&optional directory)
+  "Start a regular agent in DIRECTORY or the source project."
+  (require 'agent-shell)
+  (let* ((default-directory (or directory (mr-x/quick-ask--recipient-directory)))
          (config (or (agent-shell--resolve-preferred-config)
                      (agent-shell-select-config :prompt "Start new agent: ")
                      (user-error "Choose an agent"))))
     (agent-shell--start :config config :cwd default-directory :new-session t :no-focus t)))
+
+(defun mr-x/quick-ask-new-chat ()
+  "Open a fresh chat with this box's exchanges attached to the next prompt."
+  (interactive)
+  (unless (and (derived-mode-p 'mr-x/quick-ask-mode)
+               (eq mr-x/quick-ask--phase 'response) mr-x/quick-ask--exchanges)
+    (user-error "Use this from a Quick Ask answer"))
+  (when mr-x/quick-ask--delivering (user-error "Already starting a chat"))
+  (require 'major-pane)
+  (require 'agent-shell-refs)
+  (require 'diff-haven-thread-view)
+  (let* ((mr-x/quick-ask--delivering t)
+         (origin (mr-x/quick-ask--recipient-directory))
+         (directory (file-name-as-directory (major-pane-launcher--read-dir origin)))
+         (count (length mr-x/quick-ask--exchanges))
+         (label (format "Quick Ask · %d %s · %s" count
+                        (if (= count 1) "exchange" "exchanges")
+                        (file-name-nondirectory (directory-file-name origin)))))
+    (unless (file-directory-p directory)
+      (user-error "No such directory: %s" directory))
+    (message "Starting chat in %s…" (abbreviate-file-name directory))
+    (let* ((context (mr-x/quick-ask--conversation mr-x/quick-ask--thread-session t))
+           (chat (mr-x/quick-ask--new-recipient directory)))
+      (unless (buffer-live-p chat) (user-error "New chat failed to open"))
+      (with-current-buffer chat
+        (push (list :type 'text :source label :preview-label label :text context)
+              agent-shell-refs--list)
+        (agent-shell-refs--update-input-preview)
+        (force-mode-line-update))
+      (mr-x/quick-ask-hide)
+      (major-pane-goto-conversation chat)
+      (mr-x/agent-shell-smart-insert)
+      (message "%s attached in %s" label (abbreviate-file-name directory)))))
 
 (defun mr-x/quick-ask--deliver-request (text target &optional session)
   "Submit TEXT once.  Keep the composer or queued file on any failure."

@@ -27,6 +27,7 @@
 (defvar-local agent-shell-refs--list nil
   "List of references attached to this agent-shell buffer.
 Each entry is a plist (:type TYPE :text TEXT :source SOURCE :line LINE).
+An optional :preview-label replaces the snippet on the pending chip.
 Legacy entries may be bare strings; treat those as :type `quote'.
 Always go through the `agent-shell-refs--ref-*' accessors.")
 
@@ -727,8 +728,9 @@ before and after send; carries no keymap since there's nothing to
 toggle until it's been sent.  INDEX is the number `[ref N]' markers
 and `agent-shell-refs-insert-marker' address."
   (agent-shell-refs-chip (agent-shell-refs--ref-type ref)
-                         (agent-shell-refs--truncate (agent-shell-refs--ref-text ref)
-                                                     agent-shell-refs-pill-snippet-length)
+                         (or (and (listp ref) (plist-get ref :preview-label))
+                             (agent-shell-refs--truncate (agent-shell-refs--ref-text ref)
+                                                         agent-shell-refs-pill-snippet-length))
                          index))
 
 (defconst agent-shell-refs--reply-quote-regexp

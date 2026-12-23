@@ -4,7 +4,7 @@
 ;; needed permission: agent-shell drew the prompt in a buffer nobody sees,
 ;; and the Quick Ask box kept saying "thinking".  Now a Quick Ask agent
 ;; may read and search on its own, and anything else asks in the box,
-;; answered with 1 allow, 2 deny, 3 always.  Other agents are untouched.
+;; answered from any window with C-c 1/2/3 while the box is visible.
 
 ;; Loaded from the Quick Ask block of emacs.org, after its waiting keymap.
 ;; It does not require agent-shell (see AGENTS.md): the advice waits for
@@ -16,7 +16,7 @@
 
 (defvar agent-shell-permission-responder-function)
 (defvar mr-x/quick-ask--shell-buffer)
-(declare-function diff-haven-panel-ask-permission "diff-haven-panel" (title detail &optional queued))
+(declare-function diff-haven-panel-ask-permission "diff-haven-panel" (title detail &optional queued keys))
 (declare-function mr-x/quick-ask--refit "agent-shell-config" (buf))
 
 (defgroup quick-ask-permission nil
@@ -29,9 +29,7 @@
     (define-key map (kbd "C-c 2") #'quick-ask-permission-deny)
     (define-key map (kbd "C-c 3") #'quick-ask-permission-always)
     map)
-  "Keys that answer a permission request shown in the Quick Ask box.
-Make it the parent of the box's waiting keymap, or copy its bindings.
-Rebind here; the box's prompt labels its keys from this map.")
+  "Bindings under C-c for the visible Quick Ask request and its key labels.")
 
 (defvar quick-ask-permission-queued-functions nil
   "Called with a permission request when the Quick Ask box starts showing it.
@@ -48,6 +46,48 @@ search, execute, think, fetch and other."
 
 (defvar-local quick-ask-permission--pending nil
   "Permission requests waiting in this Quick Ask box, oldest first.")
+
+(defconst quick-ask-permission--actions
+  '((quick-ask-permission-allow "allow" fg "allow_once")
+    (quick-ask-permission-deny "deny" dim "reject_once")
+    (quick-ask-permission-always "always" dim "allow_always"))
+  "Each action's command, label, face token and required permission option.")
+
+(defun quick-ask-permission--visible-request ()
+  "Return the displayed request, even when another window has focus."
+  (when-let* ((box (get-buffer "*quick-ask*"))
+              (request (car (buffer-local-value 'quick-ask-permission--pending box)))
+              ((get-buffer-window box 'visible)))
+    (with-current-buffer box
+      (and (eq (bound-and-true-p mr-x/quick-ask--phase) 'waiting)
+           (not (bound-and-true-p mr-x/quick-ask--hidden))
+           (text-property-any (point-min) (point-max) 'quick-ask-permission t)
+           request))))
+
+(defun quick-ask-permission--option (request kind)
+  (seq-find (lambda (option) (equal (map-elt option :kind) kind))
+            (map-elt request :options)))
+
+(defun quick-ask-permission--visible-prefix (_binding)
+  "Offer only the displayed choices, leaving other C-c keys to their modes."
+  (when-let* ((request (quick-ask-permission--visible-request)))
+    (let ((map (make-sparse-keymap)))
+      (map-keymap
+       (lambda (key command)
+         (when-let* ((action (assq command quick-ask-permission--actions))
+                     ((quick-ask-permission--option request (nth 3 action))))
+           (define-key map (vector key) command)))
+       (lookup-key quick-ask-permission-map (kbd "C-c")))
+      map)))
+
+;; Resolve on key lookup so hiding, switching tabs or answering elsewhere
+;; restores the underlying bindings without changing any buffer's local map.
+(defvar quick-ask-permission--emulation-alist
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c")
+                '(menu-item "" nil :filter quick-ask-permission--visible-prefix))
+    (list (cons 'mr-x/quick-ask-open-mode map))))
+(add-to-list 'emulation-mode-map-alists 'quick-ask-permission--emulation-alist)
 
 (defun quick-ask-permission--session-p (buffer)
   "Non-nil when BUFFER is a hidden Quick Ask session."
@@ -66,8 +106,7 @@ search, execute, think, fetch and other."
 
 (defun quick-ask-permission--answer (permission kind)
   "Answer PERMISSION with its option of KIND; nil when it has none."
-  (when-let ((option (seq-find (lambda (o) (equal (map-elt o :kind) kind))
-                               (map-elt permission :options))))
+  (when-let* ((option (quick-ask-permission--option permission kind)))
     (funcall (map-elt permission :respond) (map-elt option :option-id))
     t))
 
@@ -86,15 +125,10 @@ search, execute, think, fetch and other."
 (defun quick-ask-permission--keys (&optional permission)
   "The prompt's keycaps, (KEY LABEL TOKEN) each, from `quick-ask-permission-map'.
 With PERMISSION, only the answers it has an option for."
-  (let ((kinds (mapcar (lambda (o) (map-elt o :kind)) (map-elt permission :options))))
-    (delq nil
-          (mapcar (lambda (entry)
-                    (when (or (null permission) (member (nth 3 entry) kinds))
-                      (let ((key (where-is-internal (car entry) quick-ask-permission-map t)))
-                        (list (if key (key-description key) "") (cadr entry) (caddr entry)))))
-                  '((quick-ask-permission-allow "allow" fg "allow_once")
-                    (quick-ask-permission-deny "deny" dim "reject_once")
-                    (quick-ask-permission-always "always" dim "allow_always"))))))
+  (cl-loop for (command label token kind) in quick-ask-permission--actions
+           when (or (null permission) (quick-ask-permission--option permission kind))
+           collect (let ((key (where-is-internal command quick-ask-permission-map t)))
+                     (list (if key (key-description key) "") label token))))
 
 (defun quick-ask-permission--draw ()
   "Show the oldest waiting request in this Quick Ask box, above its busy indicator."
@@ -104,7 +138,7 @@ With PERMISSION, only the answers it has an option for."
         (delete-region start (or (next-single-property-change start 'quick-ask-permission)
                                  (point-max))))
       (when-let ((permission (car quick-ask-permission--pending)))
-        (goto-char (if-let ((anim (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
+        (goto-char (if-let* ((anim (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
                        (progn (goto-char anim) (line-beginning-position))
                      (point-max)))
         (let ((start (point)))
@@ -160,16 +194,13 @@ The responder is wrapped for this one request, so a later `setq' of
         (quick-ask-permission--draw)))))
 
 (defun quick-ask-permission--choose (kind)
-  "Answer the oldest waiting request in this box with its option of KIND."
-  (let ((buffer (or (and (local-variable-p 'quick-ask-permission--pending) (current-buffer))
-                    (get-buffer "*quick-ask*"))))
-    (with-current-buffer (or buffer (user-error "No Quick Ask box"))
-      (let ((permission (or (car quick-ask-permission--pending)
-                            (user-error "Nothing is waiting for permission"))))
-        (setq quick-ask-permission--pending (cdr quick-ask-permission--pending))
-        (unless (quick-ask-permission--answer permission kind)
-          (message "Quick Ask: this request has no %s option" kind))
-        (quick-ask-permission--draw)))))
+  "Answer only the visible Quick Ask request, never the shared queue."
+  (let ((request (or (quick-ask-permission--visible-request)
+                     (user-error "No visible Quick Ask request"))))
+    (with-current-buffer "*quick-ask*"
+      (unless (quick-ask-permission--answer request kind)
+        (user-error "Quick Ask: this request has no %s option" kind))
+      (quick-ask-permission-drop request))))
 
 (defun quick-ask-permission-allow ()
   "Allow the Quick Ask agent's waiting tool call once."

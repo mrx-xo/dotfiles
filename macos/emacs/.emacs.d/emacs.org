@@ -12634,6 +12634,7 @@ picker-free on purpose."
          "c a R" '(agent-shell-refs-capture :wk "Capture ref")
          "c a c" '(agent-shell-refs-clear :wk "Clear refs")
          "c a p" '(agent-shell-refs-preview :wk "Preview refs")
+         "c a q" '(mr-x/quick-ask-new-chat :wk "Quick Ask → new chat")
          "c a d" '(agent-shell-refs-remove :wk "Remove ref")
          ;; SPC c a 1..9 — pair the next words you type with queued ref N
          "c a n" '(mr-x/agent-shell-refs-reply-and-go :wk "Reply to ref…"))
@@ -13163,7 +13164,9 @@ picker-free on purpose."
                       t))
             (user-error "Ollama failed to start")))
         t)
+#+end_src
 
+#+begin_src emacs-lisp :tangle agent-shell-config.el
       ;;; Quick Ask - context-aware AI popup powered by agent-shell
 
       (require 'quick-ask-scroll)
@@ -13715,12 +13718,10 @@ Return non-nil when handled.  Other sources keep their usual capture target."
         "Keep editing and abort available without starting a second turn.")
 
       ;; Permission requests from the hidden agent: reads go through, the
-      ;; rest ask in the box (lisp/quick-ask-permission.el).  The package's
-      ;; keys, C-c 1 / 2 / 3 by default, answer from the box; the prompt
-      ;; also joins the SPC c 1 / 2 / 3 queue, so it can be answered from
-      ;; anywhere, and answering there clears it from the box.
+      ;; rest ask in the box (lisp/quick-ask-permission.el).
+      ;; C-c 1 / 2 / 3 target the visible request from any Emacs window.
+      ;; SPC c 1 / 2 / 3 still use the shared queue, even with the box hidden.
       (require 'quick-ask-permission)
-      (set-keymap-parent mr-x/quick-ask-waiting-map quick-ask-permission-map)
 
       (defun mr-x/quick-ask--queue-permission (permission)
         "Offer PERMISSION to SPC c 1 / 2 / 3 as well as the box."
@@ -13761,13 +13762,13 @@ Return non-nil when handled.  Other sources keep their usual capture target."
           (define-key map (kbd "c") #'mr-x/quick-ask--surface-session)
           (define-key map (kbd "u") #'mr-x/quick-ask--park)
           ;; Request changes with this conversation attached.
-          (define-key map (kbd "f") #'mr-x/quick-ask-fix-from-answer)
+          (define-key map (kbd "C-c C-f") #'mr-x/quick-ask-fix-from-answer)
           (define-key map (kbd "C-c C-q") #'mr-x/quick-ask-hide)
           (define-key map (kbd "C-c C-t") #'mr-x/quick-ask-toggle-placement)
           (define-key map (kbd "C-c C-n") #'mr-x/quick-ask-slot-next)
           map)
         "Keymap for response viewing. C-c C-k dismiss, R reset+again, C surface agent-shell.
-f composes a change request from this conversation.")
+C-c C-f composes a change request from this conversation.")
 
       (defun mr-x/quick-ask-clear-prompt ()
         "Clear the entire Quick Ask draft and leave point at its start."
@@ -13788,7 +13789,7 @@ f composes a change request from this conversation.")
         (define-key map (kbd "s-DEL") #'mr-x/quick-ask-clear-prompt))
 
       (define-minor-mode mr-x/quick-ask-open-mode
-        "Dismiss Quick Ask from any window while its box exists."
+        "Dismiss Quick Ask or answer a visible permission request from any window."
         :global t
         :group 'convenience
         :keymap (let ((map (make-sparse-keymap)))
@@ -13857,6 +13858,7 @@ f composes a change request from this conversation.")
       (defvar mr-x/quick-ask-follow-up-map
         (let ((map (make-sparse-keymap)))
           (set-keymap-parent map mr-x/quick-ask-input-map)
+          (define-key map (kbd "C-c C-f") #'mr-x/quick-ask-fix-from-answer)
           map)
         "Input bindings plus the answer actions in Evil normal state.")
 
@@ -13869,7 +13871,6 @@ f composes a change request from this conversation.")
           (kbd "C") #'mr-x/quick-ask--surface-session
           (kbd "c") #'mr-x/quick-ask--surface-session
           (kbd "u") #'mr-x/quick-ask--park
-          (kbd "f") #'mr-x/quick-ask-fix-from-answer
           (kbd "j") #'next-line
           (kbd "k") #'previous-line
           (kbd "G") #'end-of-buffer
@@ -14117,7 +14118,11 @@ f composes a change request from this conversation.")
           (when (and (frame-live-p frame) px)
             ;; Hold the largest size seen during this showing. The current
             ;; geometry still wins if the available space gets smaller.
-            (let* ((ceiling (* cap (frame-char-height frame)))
+            (let* ((parent (frame-parent frame))
+                   (ceiling (* cap (frame-char-height frame)))
+                   ;; Even the minimum line count can exceed a short parent.
+                   (ceiling (if parent (min ceiling (max 1 (- (frame-pixel-height parent) 4)))
+                              ceiling))
                    (fits (<= px ceiling))
                    (target (with-current-buffer buf
                              (if mr-x/quick-ask--fixed-lines ceiling
@@ -14441,10 +14446,13 @@ beside its rows as before."
 
       (defun mr-x/quick-ask--float-cap (rows frame-height line want &optional place)
         "Most lines the popup may take beside ROWS in a FRAME-HEIGHT px frame.
-LINE is a line's pixel height.  A PLACE in the facing pane has its own
-room.  Otherwise fit WANT lines below the rows or take the larger gap."
-        (if-let* ((height (nth 5 place)))
-            (max 1 (floor (- height 4) line))
+LINE is a line's pixel height.  A review PLACE growing down keeps its
+own top, which can be far below ROWS.  Otherwise fit WANT lines below
+the rows or take the larger gap."
+        (if (and place (not (nth 4 place)))
+            (let ((room (min (- frame-height (cadr place))
+                             (or (nth 5 place) frame-height))))
+              (max 1 (floor (- room 4) line)))
           (let ((above (floor (- (car rows) 4) line))
                 (below (floor (- frame-height (cdr rows) 4) line)))
             (max 6 (if (or (<= want below) (>= below above)) below above)))))
@@ -14458,7 +14466,7 @@ room.  Otherwise fit WANT lines below the rows or take the larger gap."
                            (mr-x/quick-ask--review-place
                             buf (frame-pixel-width frame) (* line (min want fallback))
                             (buffer-local-value 'mr-x/quick-ask--anchor-x buf)))))
-          (if (or rows (nth 5 place))
+          (if (or rows (and place (not (nth 4 place))))
               (mr-x/quick-ask--float-cap rows (frame-pixel-height parent) line want place)
             fallback)))
 
@@ -14472,6 +14480,10 @@ room.  Otherwise fit WANT lines below the rows or take the larger gap."
                    (> (car rows) (- frame-height (cdr rows))))
                (max 0 (- (car rows) height 4)))
               (t (cdr rows))))
+
+      (defun mr-x/quick-ask--bounded-y (y height frame-height)
+        "Keep a HEIGHT pixel popup at Y inside FRAME-HEIGHT, allowing for its border."
+        (max 0 (min y (- frame-height height 4))))
 
       (defun mr-x/quick-ask--poshandler (info)
         "Beside the rows asked about (`mr-x/quick-ask--float-y'); without
@@ -14495,7 +14507,8 @@ room.  Otherwise fit WANT lines below the rows or take the larger gap."
                            (progn (with-current-buffer buf (setq mr-x/quick-ask--anchor-x x))
                                   (mr-x/quick-ask--review-place buf (plist-get info :posframe-width)
                                                                 height x)))))
-          (if place (cons (car place) (cadr place)) (cons x y))))
+          (cons (or (car place) x)
+                (mr-x/quick-ask--bounded-y (or (cadr place) y) height frame-height))))
 
       (defun mr-x/quick-ask--settle-float (buf)
         "Move BUF's popup to its place once its height is final.
@@ -14514,18 +14527,26 @@ that was tall a moment ago ends up over the rows it should avoid."
                                 (car (frame-position frame)))))))
           (with-current-buffer buf (setq mr-x/quick-ask--place place))
           (mr-x/quick-ask--set-accent buf (and place (nth 2 place)))
-          (cond (place
-                 ;; A box above the rows may take only the rows reserved for it.
-                 (when-let* ((above (nth 4 place))
-                             ((> (frame-pixel-height frame) (nth 1 above))))
-                   (set-frame-height frame (- (nth 1 above) 4) nil t))
-                 (redisplay t)
-                 (set-frame-position frame (car place) (cadr place)))
-                ((and rows (frame-live-p parent))
-                 (redisplay t)
-                 (set-frame-position frame (car (frame-position frame))
-                                     (mr-x/quick-ask--float-y rows (frame-pixel-height frame)
-                                                              (frame-pixel-height parent)))))))
+          ;; A box above the rows may take only the rows reserved for it.
+          (when-let* ((above (nth 4 place))
+                      ((> (frame-pixel-height frame) (nth 1 above))))
+            (let ((height (- (nth 1 above) 4)))
+              (set-frame-height frame height nil t)
+              ;; The reserve can be smaller than the parent frame's cap.
+              (with-current-buffer buf
+                (setq mr-x/quick-ask--float-height height
+                      mr-x/quick-ask--float-full t))))
+          (when (frame-live-p parent)
+            (redisplay t)
+            (let* ((height (frame-pixel-height frame))
+                   (frame-height (frame-pixel-height parent))
+                   (position (frame-position frame))
+                   (y (or (cadr place)
+                          (and rows (mr-x/quick-ask--float-y rows height frame-height))
+                          (cdr position)))
+                   (top (mr-x/quick-ask--bounded-y y height frame-height)))
+              (when (or place rows (/= top (cdr position)))
+                (set-frame-position frame (or (car place) (car position)) top))))))
 
       (defun mr-x/quick-ask--show-float (buf source-window)
         "Show BUF as a card popup anchored at its source in SOURCE-WINDOW."
@@ -14958,7 +14979,10 @@ that was tall a moment ago ends up over the rows it should avoid."
         "Fit BUF without letting a temporary redisplay move the editing point."
         (when (and (buffer-live-p buf) (not (buffer-local-value 'mr-x/quick-ask--hidden buf)))
           (with-current-buffer buf
-            (let ((pos (point)))
+            ;; A visible child is already measurable.  Keep its temporary
+            ;; single window off screen until the fixed rows are back.
+            (let ((pos (point))
+                  (inhibit-redisplay (or inhibit-redisplay mr-x/quick-ask--posframe)))
               (mr-x/quick-ask--unpin)
               (if mr-x/quick-ask--posframe
                   (when-let* ((frame (mr-x/quick-ask--posframe-frame buf))
@@ -15185,7 +15209,15 @@ Keep unfinished Markdown as text until the final render."
               (set-marker mr-x/quick-ask--stream-end (point))
               (cl-incf mr-x/quick-ask--stream-length (length delta)))
             (when (and (not mr-x/quick-ask--hidden) (get-buffer-window (current-buffer) t))
-              (unless (and mr-x/quick-ask--float-full (window-live-p mr-x/quick-ask--body))
+              ;; The prompt shows the same buffer at full width, without
+              ;; the body window's mask.  Measure there before disturbing
+              ;; the pinned rows for a chunk that still fits.
+              (unless (and (window-live-p mr-x/quick-ask--body)
+                           (or mr-x/quick-ask--float-full
+                               (and mr-x/quick-ask--posframe
+                                    (window-live-p mr-x/quick-ask--prompt-window)
+                                    (<= (cdr (window-text-pixel-size mr-x/quick-ask--prompt-window))
+                                        mr-x/quick-ask--float-height))))
                 (mr-x/quick-ask--refit (current-buffer)))
               (mr-x/quick-ask--restore-page page)))))
 
@@ -15531,7 +15563,7 @@ Keep unfinished Markdown as text until the final render."
            (t
             (diff-haven-panel-ask-thread
              (mr-x/quick-ask--context-label) exchanges #'mr-x/quick-ask--render-markdown
-             (append diff-haven-panel-ask-default-exits '(("f" "Request changes" yellow))))))
+             (append diff-haven-panel-ask-default-exits '(("C-c C-f" "Request changes" yellow))))))
           (setq mr-x/quick-ask--context-end
                 (copy-marker (or (text-property-not-all (point-min) (point-max)
                                                         'diff-haven-ask-context t)

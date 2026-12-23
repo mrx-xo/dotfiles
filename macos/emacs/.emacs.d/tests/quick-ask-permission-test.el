@@ -6,9 +6,7 @@
 ;; The config defines these; a focused run stands them in first.
 (defvar agent-shell-permission-responder-function nil)
 (require 'quick-ask-permission)
-;; The config makes the package map the parent of the box's waiting map.
-(defvar mr-x/quick-ask-waiting-map
-  (let ((map (make-sparse-keymap))) (set-keymap-parent map quick-ask-permission-map) map))
+(defvar mr-x/quick-ask-open-mode nil)
 
 (defvar mr-x/quick-ask--shell-buffer nil)
 (defvar-local mr-x/quick-ask--session-root nil)
@@ -31,7 +29,8 @@
   (declare (indent 0))
   `(let* ((shell (generate-new-buffer " *qap-shell*"))
           (popup (get-buffer-create "*quick-ask*"))
-          (mr-x/quick-ask--shell-buffer shell))
+          (mr-x/quick-ask--shell-buffer shell)
+          (mr-x/quick-ask-open-mode t))
      (unwind-protect
          (progn
            (with-current-buffer shell (setq mr-x/quick-ask--session-root "/tmp/"))
@@ -80,12 +79,13 @@
           ;; The request belongs to the answer, above the pinned spinner.
           (should (< (string-search "Allow tool?" text) (string-search "*" text)
                      (string-search "footer" text))))
-        ;; Defaults stay out of evil's way: C-c is free in every state.
-        (should (eq (lookup-key mr-x/quick-ask-waiting-map (kbd "C-c 1")) #'quick-ask-permission-allow))
-        (should (eq (lookup-key mr-x/quick-ask-waiting-map (kbd "C-c 3")) #'quick-ask-permission-always))
         ;; The prompt labels its keys from the map, so a rebinding shows.
         (should (string-match-p "C-c 1 *allow" (buffer-string)))
-        (quick-ask-permission-allow)
+        (save-window-excursion
+          (switch-to-buffer popup)
+          (should (eq (key-binding (kbd "C-c 1")) #'quick-ask-permission-allow))
+          (should (eq (key-binding (kbd "C-c 3")) #'quick-ask-permission-always))
+          (call-interactively (key-binding (kbd "C-c 1"))))
         (should (equal (car answer) "allow"))
         (should-not quick-ask-permission--pending)
         (should-not (string-match-p "Allow tool?" (buffer-string)))
@@ -98,15 +98,35 @@
       (let ((quick-ask-permission--shell-buffer shell))
         (quick-ask-permission-respond first)
         (quick-ask-permission-respond second))
-      (with-current-buffer popup
-        (should (string-match-p "1 more waiting" (buffer-string)))
-        (quick-ask-permission-deny)
-        (should (equal (car first-answer) "reject"))
-        (should (string-match-p "/tmp/x" (buffer-string)))
-        (should-not (string-match-p "more waiting" (buffer-string)))
-        (quick-ask-permission-always)
-        (should (equal (car second-answer) "always"))
-        (should-not (string-match-p "Allow tool?" (buffer-string)))))))
+      (save-window-excursion
+        (with-temp-buffer
+          (switch-to-buffer (current-buffer))
+          (use-local-map (make-sparse-keymap))
+          (let ((keys (mapcar #'kbd '("C-c 1" "C-c 2" "C-c 3")))
+                (other (current-buffer))
+                (window (split-window-below)))
+            (dolist (key keys) (local-set-key key #'ignore))
+            ;; An invisible request must not take over the source window.
+            (dolist (key keys) (should (eq (key-binding key) #'ignore)))
+            (set-window-buffer window popup)
+            (should (eq (key-binding (kbd "C-c 1")) #'quick-ask-permission-allow))
+            (with-current-buffer popup
+              (should (string-match-p "1 more waiting" (buffer-string))))
+            (set-window-buffer window other)
+            (dolist (key keys) (should (eq (key-binding key) #'ignore)))
+            (set-window-buffer window popup)
+            (call-interactively (key-binding (kbd "C-c 2")))
+            (should (equal (car first-answer) "reject"))
+            (should-not (car second-answer))
+            (with-current-buffer popup
+              (should (string-match-p "/tmp/x" (buffer-string)))
+              (should-not (string-match-p "more waiting" (buffer-string))))
+            (call-interactively (key-binding (kbd "C-c 3")))
+            (should (equal (car second-answer) "always"))
+            (should (eq (window-buffer (selected-window)) other))
+            (dolist (key keys) (should (eq (key-binding key) #'ignore)))
+            (with-current-buffer popup
+              (should-not (string-match-p "Allow tool?" (buffer-string))))))))))
 
 (ert-deftest quick-ask-permission-offers-queued-requests-and-drops-answered-ones ()
   ;; Another answer path (the config's SPC c queue) learns of each request
@@ -118,7 +138,16 @@
               (quick-ask-permission--shell-buffer shell))
           (quick-ask-permission-respond permission))
         (should (equal seen (list permission)))
-        (quick-ask-permission-drop permission)
+        (save-window-excursion
+          (let ((before (key-binding (kbd "C-c 1"))))
+            (set-window-buffer (split-window-below) popup)
+            ;; A queued request alone must not claim the keys between redraws.
+            (with-current-buffer popup (erase-buffer))
+            (should (eq (key-binding (kbd "C-c 1")) before))
+            (with-current-buffer popup (quick-ask-permission--draw))
+            (should (eq (key-binding (kbd "C-c 1")) #'quick-ask-permission-allow))
+            (quick-ask-permission-drop permission)
+            (should (eq (key-binding (kbd "C-c 1")) before))))
         (with-current-buffer popup
           (should-not quick-ask-permission--pending)
           (should-not (string-match-p "Allow tool?" (buffer-string))))
