@@ -140,5 +140,26 @@
          (syzygy-busy-submit-test--notification "session_info_update")))
       (should (numberp syzygy-live--last-rx)))))
 
+(ert-deftest syzygy-live-phone-bar-styles-body-like-a-typed-prompt ()
+  "A phone prompt's body carries the bar and the sent-input face.
+Only the body: the label line keeps its own face."
+  (with-temp-buffer
+    (insert (propertize "DAEMON\n" 'agent-shell-ui-state
+                        '((:qualified-id . "out-of-turn-phone-turn-1"))))
+    (let ((body-start (point)))
+      (insert "sent from the phone\n")
+      (let ((body-end (point)))
+        (cl-letf (((symbol-function 'agent-shell-ui--block-range)
+                   (lambda (&rest _) `((:start . 1) (:end . ,body-end))))
+                  ((symbol-function
+                    'agent-shell-ui--nearest-range-matching-property)
+                   (lambda (&rest _)
+                     `((:start . ,body-start) (:end . ,body-end)))))
+          (syzygy-live--apply-phone-bar "out-of-turn" "phone-turn-1"))
+        (should (eq (get-text-property body-start 'font-lock-face)
+                    'comint-highlight-input))
+        (should (get-text-property body-start 'line-prefix))
+        (should-not (get-text-property (point-min) 'font-lock-face))))))
+
 (provide 'syzygy-busy-submit-test)
 ;;; syzygy-busy-submit-test.el ends here

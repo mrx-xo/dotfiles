@@ -158,7 +158,10 @@ beforehand do not survive.  Visual only, the copied text is untouched."
                          :from start :to end)))
         (let ((inhibit-read-only t))
           (add-text-properties (map-elt body :start) (map-elt body :end)
-                               (list 'line-prefix bar 'wrap-prefix bar)))))))
+                               (list 'line-prefix bar 'wrap-prefix bar
+                                     ;; Same face, and the same property,
+                                     ;; comint puts on prompts typed here.
+                                     'font-lock-face 'comint-highlight-input)))))))
 
 ;;;###autoload
 (define-minor-mode syzygy-live-mode
