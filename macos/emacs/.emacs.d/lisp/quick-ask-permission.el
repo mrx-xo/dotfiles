@@ -97,7 +97,7 @@ With PERMISSION, only the answers it has an option for."
                     (quick-ask-permission-always "always" dim "allow_always"))))))
 
 (defun quick-ask-permission--draw ()
-  "Show the oldest waiting request in this Quick Ask box, below its status line."
+  "Show the oldest waiting request in this Quick Ask box, above its busy indicator."
   (let ((inhibit-read-only t))
     (save-excursion
       (when-let ((start (text-property-any (point-min) (point-max) 'quick-ask-permission t)))
@@ -105,7 +105,7 @@ With PERMISSION, only the answers it has an option for."
                                  (point-max))))
       (when-let ((permission (car quick-ask-permission--pending)))
         (goto-char (if-let ((anim (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
-                       (progn (goto-char anim) (line-beginning-position 2))
+                       (progn (goto-char anim) (line-beginning-position))
                      (point-max)))
         (let ((start (point)))
           (diff-haven-panel-ask-permission (or (map-elt (map-elt permission :tool-call) :title) "a tool")

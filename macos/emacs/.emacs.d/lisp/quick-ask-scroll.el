@@ -11,9 +11,22 @@
 (defvar-local mr-x/quick-ask--body nil)
 (defvar-local mr-x/quick-ask--fixed nil)
 (defvar-local mr-x/quick-ask--prompt-window nil)
+(defvar-local mr-x/quick-ask--body-mask nil
+  "Hide the duplicate prompt and footer below a short answer in its body window.")
+(defvar-local mr-x/quick-ask--pane nil
+  "Borrowed (WINDOW . ORIGINAL-BUFFER) while using an empty review pane.")
+(defvar-local mr-x/quick-ask--fixed-lines nil
+  "Whole lines available in an empty left pane, or nil for a growing popup.")
+(defvar-local mr-x/quick-ask--float-height 0
+  "Largest fitted content height in pixels during this showing.")
+(defvar-local mr-x/quick-ask--float-full nil
+  "Non-nil when the popup has reached its current height limit.")
 
 (defun mr-x/quick-ask--unpin ()
   "Return the card to one window before fitting, moving or redrawing it."
+  (when (overlayp mr-x/quick-ask--body-mask)
+    (delete-overlay mr-x/quick-ask--body-mask)
+    (setq mr-x/quick-ask--body-mask nil))
   (when mr-x/quick-ask--body
     (let ((body mr-x/quick-ask--body)
           (fixed mr-x/quick-ask--fixed)
@@ -110,7 +123,9 @@ within its own view when it outgrows the available space."
            (line (frame-char-height (window-frame window)))
            (start (text-property-not-all (point-min) (point-max) 'diff-haven-ask-context t))
            (keys (text-property-any (point-min) (point-max) 'diff-haven-ask-footer t))
-           (follow (and (eq mr-x/quick-ask--phase 'response) mr-x/quick-ask--input-start)))
+           (initial (eq mr-x/quick-ask--phase 'input))
+           (follow (and (or (not initial) mr-x/quick-ask--pane mr-x/quick-ask--fixed-lines)
+                        mr-x/quick-ask--input-start)))
       (when (and start (> start (point-min)) keys)
         (add-hook 'window-scroll-functions #'mr-x/quick-ask--clamp-scroll nil t)
         (add-hook 'pre-redisplay-functions #'mr-x/quick-ask--clamp-scroll nil t)
@@ -121,12 +136,19 @@ within its own view when it outgrows the available space."
         (setq-local cursor-in-non-selected-windows nil)
         ;; Pixel measurements include any partly scrolled first line.
         (set-window-vscroll window 0 t)
-        (if (<= (cdr (window-text-pixel-size window)) height)
+        (if (and (not (and follow (or mr-x/quick-ask--pane mr-x/quick-ask--fixed-lines
+                                       (> mr-x/quick-ask--float-height 0))))
+                 (<= (cdr (window-text-pixel-size window)) height))
             (setq mr-x/quick-ask--scroll-limit (cons (point-min) 0))
-          ;; Both strips start with the divider and spacer before their text.
+          ;; Pin the busy star with the divider, above the editable prompt.
           (let* ((strip (lambda (pos) (save-excursion (goto-char pos) (forward-line -2) (point))))
                  (footer (funcall strip keys))
-                 (end (if follow (funcall strip follow) footer))
+                 (icon (and (eq mr-x/quick-ask--phase 'waiting)
+                            (text-property-any start footer 'diff-haven-ask-anim t)))
+                 (end (cond ((not follow) footer)
+                            (initial start)
+                            (icon (save-excursion (goto-char icon) (line-beginning-position)))
+                            (t (funcall strip follow))))
                  (pixels (lambda (a b) (max line (cdr (window-text-pixel-size window a b nil nil nil t)))))
                  (top (funcall pixels (point-min) start))
                  (bottom (funcall pixels footer (point-max)))
@@ -142,10 +164,11 @@ within its own view when it outgrows the available space."
                                     (min top (max line (- height key-height (* line (if follow 2 1)))))
                                   top))
                  (room (- height header-height key-height))
-                 (body-end (if (and compact follow)
-                               (save-excursion (goto-char end) (forward-line -1) (point))
-                             end))
-                 (field-start (if (and compact follow) follow end))
+                 (body-end (copy-marker
+                            (if (and compact follow (not initial) (not icon))
+                                (save-excursion (goto-char end) (forward-line -1) (point))
+                              end)))
+                 (field-start (copy-marker (if (and compact follow) follow end)))
                  (field-end (if (and compact follow) mr-x/quick-ask--input-end footer))
                  (field (if follow (min (funcall pixels field-start field-end)
                                         (max line (/ room 2))) 0))
@@ -168,6 +191,16 @@ within its own view when it outgrows the available space."
                       (set-window-parameter mr-x/quick-ask--prompt-window 'mr-x/quick-ask-range
                                             (cons field-start (copy-marker field-end t))))
                     (set-window-parameter window 'mr-x/quick-ask-range (cons start body-end))
+                    ;; A short conversation leaves space in this window.  The
+                    ;; same buffer's field and keys have views of their own.
+                    ;; Start at the preceding spacer newline so the gold rule's
+                    ;; display property cannot paint through the invisible text.
+                    (setq mr-x/quick-ask--body-mask
+                          (make-overlay (if (and follow (not initial) (> body-end start))
+                                            (1- body-end) body-end)
+                                        (point-max) nil nil t))
+                    (overlay-put mr-x/quick-ask--body-mask 'window window)
+                    (overlay-put mr-x/quick-ask--body-mask 'invisible t)
                     (setq mr-x/quick-ask--scroll-limit
                           (mr-x/quick-ask--measure-scroll-limit window nil body-end))
                     (if (and follow (>= pos end))
@@ -192,6 +225,35 @@ within its own view when it outgrows the available space."
                           (set-frame-selected-window (window-frame window) mr-x/quick-ask--prompt-window)))))
                 (error (mr-x/quick-ask--unpin)
                        (message "Quick Ask could not pin rows: %s" (error-message-string err)))))))))))
+
+(defun mr-x/quick-ask--reading-position ()
+  "Return the current page if the user has scrolled up from the live tail."
+  (let ((body mr-x/quick-ask--body) (limit mr-x/quick-ask--scroll-limit))
+    (when (and (window-live-p body) limit)
+      (let ((top (window-start body))
+            (last (max (car (window-parameter body 'mr-x/quick-ask-range)) (car limit)))
+            (offset (window-vscroll body t)))
+        (when (or (< top last) (and (= top last) (< offset (cdr limit))))
+          (list top offset (window-point body) (eq body (selected-window))))))))
+
+(defun mr-x/quick-ask--restore-page (page)
+  "Keep PAGE visible after reformatting, or follow the answer when PAGE is nil."
+  (let ((body mr-x/quick-ask--body))
+    (when (window-live-p body)
+      (let* ((range (window-parameter body 'mr-x/quick-ask-range))
+             (first (car range)) (end (cdr range))
+             (limit (mr-x/quick-ask--measure-scroll-limit body nil end))
+             (last (max first (car limit)))
+             (top (if page (max first (min (car page) last)) last))
+             (pos (if page (nth 2 page)
+                    (save-excursion (goto-char end) (skip-chars-backward " \t\n" first)
+                                    (1- (point))))))
+        (setq mr-x/quick-ask--scroll-limit limit)
+        (set-window-point body (max top (min pos (1- end))))
+        (set-window-start body top t)
+        (set-window-vscroll body (if page (cadr page) (cdr limit)) t)
+        (when (and (nth 3 page) (eq (selected-window) mr-x/quick-ask--prompt-window))
+          (select-window body 'norecord))))))
 
 (provide 'quick-ask-scroll)
 ;;; quick-ask-scroll.el ends here

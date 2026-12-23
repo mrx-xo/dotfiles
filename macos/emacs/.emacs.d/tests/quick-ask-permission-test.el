@@ -39,7 +39,7 @@
              (let ((inhibit-read-only t)) (erase-buffer))
              (setq mr-x/quick-ask--phase 'waiting)
              (insert "ASK origin\nquestion\n"
-                     (propertize "*" 'diff-haven-ask-anim t) " thinking\n"
+                     (propertize "*" 'diff-haven-ask-anim t) "\n"
                      "footer\n"))
            ,@body)
        (let ((kill-buffer-query-functions nil))
@@ -77,8 +77,8 @@
           (should (string-match-p "Allow tool?" text))
           (should (string-match-p "Inspect the eval cases" text))
           (should (string-match-p "git show HEAD:cases.yaml" text))
-          ;; Below the thinking line, above the footer.
-          (should (< (string-search "thinking" text) (string-search "Allow tool?" text)
+          ;; The request belongs to the answer, above the pinned spinner.
+          (should (< (string-search "Allow tool?" text) (string-search "*" text)
                      (string-search "footer" text))))
         ;; Defaults stay out of evil's way: C-c is free in every state.
         (should (eq (lookup-key mr-x/quick-ask-waiting-map (kbd "C-c 1")) #'quick-ask-permission-allow))
@@ -89,7 +89,7 @@
         (should (equal (car answer) "allow"))
         (should-not quick-ask-permission--pending)
         (should-not (string-match-p "Allow tool?" (buffer-string)))
-        (should (string-match-p "thinking" (buffer-string)))))))
+        (should (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))))))
 
 (ert-deftest quick-ask-permission-queues-and-denies ()
   (qap-test--with-session

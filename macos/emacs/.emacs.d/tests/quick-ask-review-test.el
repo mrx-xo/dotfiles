@@ -2,6 +2,7 @@
 (require 'ert)
 (require 'ert-x)
 (require 'diff-haven-session-test)
+(require 'diff-haven-file-pane-test)
 (require 'syzygy-park)
 (require 'posframe)
 (require 'display-line-numbers)
@@ -77,16 +78,34 @@
       (mr-x/quick-ask--draw-waiting "again?")
       (should-not (eq (key-binding (kbd "c")) #'mr-x/quick-ask--surface-session)))))
 
-(ert-deftest quick-ask-waiting-point-sits-on-the-thinking-line ()
-  ;; After sending, the cursor waits by the spinner, not on the tall
-  ;; context row at the top.
+(ert-deftest quick-ask-waiting-keeps-the-cursor-in-the-draft-below-the-spinner ()
   (with-temp-buffer
     (mr-x/quick-ask-mode)
-    (diff-haven-panel-ask-waiting "origin" "why?")
+    (mr-x/quick-ask--draw-waiting "why?")
+    (should (= (point) mr-x/quick-ask--input-start))
+    (should-not (string-match-p "thinking" (buffer-string)))
+    (should (text-property-any (point-min) (point) 'diff-haven-ask-anim t))
+    (should (eq display-line-numbers 'visual))
+    (insert "draft")
+    (mr-x/quick-ask--stream-answer "first")
+    (mr-x/quick-ask--stream-answer "first chunk")
+    (should (text-property-any (point-min) (point-max) 'diff-haven-ask-rule 'busy))
+    (let ((step (timer--function mr-x/quick-ask--thinking-timer))
+          (pos (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
+          (tick (buffer-chars-modified-tick))
+          (cursor (point)))
+      (funcall step)
+      (let ((first (get-char-property pos 'display)))
+        (funcall step)
+        (should-not (equal first (get-char-property pos 'display))))
+      (should (= (point) cursor))
+      (should (= tick (buffer-chars-modified-tick))))
+    (should (equal (mr-x/quick-ask--input-text) "draft"))
+    (should (= 1 (how-many "first" (point-min) (point-max))))
     (goto-char (point-min))
-    (mr-x/quick-ask--wait-point)
-    (should (= (point) (line-beginning-position)))
-    (should (text-property-any (point) (line-end-position) 'diff-haven-ask-anim t))))
+    (search-forward "first chunk")
+    (should-not (get-char-property (line-beginning-position) 'display-line-numbers-disable))
+    (should-error (insert "edit") :type 'text-read-only)))
 
 (ert-deftest quick-ask-response-map-keeps-the-answer-actions ()
   ;; The answer is read in normal state, where the answer actions live; the
@@ -444,6 +463,55 @@
                                             20 5 (list 1 4 5) 45)))
     (should (<= (+ (car place) 20) 40))))
 
+;; quick-ask-best-place-takes-the-opposite-pane-of-an-added-file supplies
+;; facts directly.  Exercise real file windows through sizing and growth.
+(ert-deftest quick-ask-file-panes-use-the-empty-side-for-a-growing-answer ()
+  (dolist (kind '(added deleted))
+    (let* ((text (apply #'concat (make-list 60 "line of code\n")))
+           (added (eq kind 'added))
+           (rows (diff-haven-file-pane-test--rows (if added "" text) (if added text ""))))
+      (diff-haven-file-pane-test--with-files
+          (session (list (list :path "code.txt" :kind kind :rows rows)))
+        (diff-haven-file-pane-test--write dir "code.txt" text)
+        (save-window-excursion
+          (delete-other-windows)
+          (let* ((left (selected-window)) (right (split-window-right))
+                 (old (diff-haven-file-pane-buffer session 0 'old))
+                 (new (diff-haven-file-pane-buffer session 0 'new))
+                 (empty (if added left right)))
+            (unwind-protect
+                (progn
+                  (setf (diff-haven-session-old-buffer session) old
+                        (diff-haven-session-new-buffer session) new)
+                  (set-window-buffer left old)
+                  (set-window-buffer right new)
+                  (setf (diff-haven-session-old-window session) left
+                        (diff-haven-session-new-window session) right)
+                  (should (eq empty (diff-haven-session-empty-pane (if added right left))))
+                  (with-temp-buffer
+                    (setq-local mr-x/quick-ask--source-buffer (if added new old)
+                                mr-x/quick-ask--source-region (cons 66 131))
+                    (let* ((geometry (mr-x/quick-ask--review-geometry (current-buffer)))
+                           (edges (window-body-pixel-edges empty))
+                           (line (frame-char-height))
+                           (width (* 24 (frame-char-width)))
+                           (anchor (if added (car (window-body-pixel-edges right)) 0)))
+                      (should (equal (plist-get geometry :selection) (list (if added 1 0) 5 9)))
+                      (setq-local mr-x/quick-ask--place
+                                  (mr-x/quick-ask--review-place (current-buffer) width (* line 3) anchor))
+                      (let ((place (mr-x/quick-ask--review-place (current-buffer) width (* line 60) anchor)))
+                        (should (equal (seq-take place 2) (seq-take edges 2)))
+                        ;; Batch Emacs has no child frames.  Supply just the
+                        ;; popup's measured width and the source pixel rows.
+                        (setq-local mr-x/quick-ask--source-rows (cons (* 5 line) (* 11 line)))
+                        (cl-letf (((symbol-function 'mr-x/quick-ask--posframe-frame)
+                                   (lambda (_) (selected-frame)))
+                                  ((symbol-function 'frame-pixel-width) (lambda (&rest _) width)))
+                          (should (= (mr-x/quick-ask--popup-cap (current-buffer) (selected-frame) 60 20)
+                                     (floor (- (nth 3 edges) (nth 1 edges) 4) line))))))))
+              (diff-haven-file-pane-release old)
+              (diff-haven-file-pane-release new))))))))
+
 (ert-deftest quick-ask-best-place-uses-a-margin-wide-enough-for-the-box ()
   ;; Text fills 10 of 40 columns; flush right the box covers none of it.
   (let* ((facts (quick-ask-test--facts 20 '(0 19 context 10)))
@@ -675,6 +743,36 @@
                 (should-not (get-char-property 1 'face))))))
       (kill-buffer source))))
 
+;; quick-ask-popup-grows-to-its-content checks vertical fitting.  Width
+;; depends on which pane is empty, independent of the length of the answer.
+(ert-deftest quick-ask-widens-only-in-an-empty-left-pane ()
+  (let* ((blank (quick-ask-test--facts 39))
+         (code (quick-ask-test--facts 39 '(0 38 changed 80)))
+         (source (window-buffer (selected-window))))
+    (with-temp-buffer
+      (setq-local mr-x/quick-ask--source-buffer source)
+      (pcase-dolist (`(,index ,other ,pixels ,expected)
+                     `((1 ,blank 1244 102) (1 ,blank 1140 93)
+                       (1 ,blank 960 86) (1 ,code 1244 86) (0 ,blank 1244 86)))
+        (let* ((facing (list (if (= index 1) 1 106) 4 other 104))
+               (selected (list (if (= index 1) 106 1) 4 code 104))
+               (panes (if (= index 1) (list facing selected) (list selected facing)))
+               (x (if (= index 1) 12 1276))
+               widths heights)
+          (quick-ask-test--with-review-geometry
+              (list :panes panes :selection (list index 15 22) :cw 12 :ch 30
+                    :opposite (list x 126 (+ x pixels) 1315))
+            (cl-letf (((symbol-function 'frame-width) (lambda (&rest _) 209))
+                      ((symbol-function 'posframe-show)
+                       (lambda (_buf &rest args)
+                         (push (plist-get args :height) heights)
+                         (push (plist-get args :width) widths)))
+                      ((symbol-function 'frame-height) (lambda (&rest _) 46))
+                      ((symbol-function 'mr-x/quick-ask--content-lines) (lambda (_) 8)))
+              (mr-x/quick-ask--show-float (current-buffer) (selected-window)))
+            (should (seq-every-p (lambda (w) (= w expected)) widths))
+            (should (= (car heights) (if (> expected 86) 39 8)))))))))
+
 (ert-deftest quick-ask-popup-grows-to-its-content ()
   ;; posframe counts lines, but the card pads rows in pixels: a line-count
   ;; height hid the bottom of the answer behind a scroll.
@@ -694,6 +792,25 @@
               (should (= (plist-get last :height) 12))
               (should (>= (plist-get last :max-height) 12))))
         (when (buffer-live-p buf) (kill-buffer buf))))))
+
+;; quick-ask-popup-grows-to-its-content covers a single show. A later
+;; short redraw must retain height while respecting a smaller available gap.
+(ert-deftest quick-ask-float-retains-height-until-hidden-or-constrained ()
+  (with-temp-buffer
+    (let ((px 240) sizes)
+      (cl-letf (((symbol-function 'mr-x/quick-ask--posframe-frame) (lambda (_) (selected-frame)))
+                ((symbol-function 'frame-char-height) (lambda (&rest _) 20))
+                ((symbol-function 'mr-x/quick-ask--content-pixels) (lambda (_) px))
+                ((symbol-function 'mr-x/quick-ask--measure-scroll-limit) #'ignore)
+                ((symbol-function 'mr-x/quick-ask--settle-float) #'ignore)
+                ((symbol-function 'set-frame-height)
+                 (lambda (_ h &optional _horizontal pixels) (push (if pixels h (* h 20)) sizes))))
+        (mr-x/quick-ask--fit-float (current-buffer) 20)
+        (setq px 120)
+        (mr-x/quick-ask--fit-float (current-buffer) 20)
+        (should (= (car sizes) 240))
+        (mr-x/quick-ask--fit-float (current-buffer) 9)
+        (should (= (car sizes) 180))))))
 
 (ert-deftest quick-ask-popup-that-fits-cannot-scroll ()
   ;; Emacs lets any window scroll its last line to the top; a card that
@@ -813,8 +930,30 @@
                   (should (eq (selected-window) field))
                   (should (= (point) (+ 5 mr-x/quick-ask--input-start))))
                 (mr-x/quick-ask--draw-waiting "next")
-                (should (equal (get-buffer-window-list buf) (list body)))
-                (should (eq body (selected-window))))))
+                (let* ((icon (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
+                       (range (window-parameter mr-x/quick-ask--prompt-window 'mr-x/quick-ask-range)))
+                  (should (<= (car range) icon))
+                  (should (< icon mr-x/quick-ask--input-start)))
+                (should (eq mr-x/quick-ask--body body))
+                (should (eq mr-x/quick-ask--prompt-window (selected-window)))
+                (should (string-match-p "Short answer" (buffer-string)))
+                ;; Reading an earlier page must survive new chunks and completion.
+                (let ((start (marker-position mr-x/quick-ask--context-end)))
+                  (set-window-start body start)
+                  (set-window-vscroll body 0 t)
+                  (set-window-point body start)
+                  ;; At maximum height streaming skips refitting the windows.
+                  (let ((mr-x/quick-ask--float-full t))
+                    (mr-x/quick-ask--stream-answer "Here is more.")
+                    (should (< mr-x/quick-ask--stream-end
+                               (overlay-start mr-x/quick-ask--body-mask))))
+                  (should (= (window-start body) start))
+                  (cl-letf (((symbol-function 'mr-x/quick-ask--display-response)
+                             #'mr-x/quick-ask--refit))
+                    (mr-x/quick-ask--show-response "next" "Here is more."))
+                  (should (text-property-any (point-min) (point-max) 'diff-haven-ask-rule 'yellow))
+                  (should-not (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
+                  (should (= (window-start body) start))))))
         (kill-buffer buf)))))
 
 (defmacro quick-ask-test--posframes (calls hidden &rest body)
@@ -839,6 +978,96 @@
                   mr-x/quick-ask--placement nil
                   mr-x/quick-ask--hidden nil))
     buf))
+
+;; The file-pane geometry test checks where a popup fits. Here the original
+;; review window must host the conversation and survive all of its exits.
+(ert-deftest quick-ask-uses-and-returns-the-empty-review-pane ()
+  (dolist (kind '(added deleted))
+    (let* ((added (eq kind 'added))
+           (diff-haven-session-test--spec
+            (let ((text (apply #'concat (make-list 60 "code\n"))))
+              (list (list "code.el" kind (if added "" text) (if added text "")))))
+           (mr-x/quick-ask-placement 'float) (mr-x/quick-ask-notify-functions nil) calls hidden)
+      (diff-haven-session-test--with s
+        (let* ((left (diff-haven-session-old-window s))
+               (right (diff-haven-session-new-window s))
+               (empty (if added left right)) (source (if added right left))
+               (original (window-buffer empty)) (code (window-buffer source))
+               (width (window-total-width source)))
+          (unwind-protect
+              (quick-ask-test--posframes calls hidden
+                (select-window source)
+                (mr-x/quick-ask)
+                (let ((ask (get-buffer "*quick-ask*")))
+                  (should (eq (window-buffer empty) ask))
+                  (should-not calls)
+                  (should (eq (window-buffer (selected-window)) ask))
+                  (should (= width (window-total-width source)))
+                  (should (eq (window-buffer source) code))
+                  (with-current-buffer ask
+                    (insert "draft"))
+                  ;; A scroll while reading must survive returning the pane.
+                  (select-window source)
+                  (set-window-point source (diff-haven-session-test--line-start source 6))
+                  (set-window-start source (diff-haven-session-test--line-start source 5) t)
+                  (diff-haven-session--follow source)
+                  (mr-x/quick-ask-hide)
+                  (should (eq (window-buffer empty) original))
+                  (should (= 5 (diff-haven-session-test--start-line source)
+                             (diff-haven-session-test--start-line empty)))
+                  (should (eq source (selected-window)))
+                  (mr-x/quick-ask-toggle)
+                  (with-current-buffer ask
+                    (should (equal "draft" (mr-x/quick-ask--input-text)))
+                    ;; Batch Emacs 31 can crash measuring visual line numbers
+                    ;; in a narrow split. Exercise that gutter in the GUI.
+                    (let ((lookup (symbol-function 'get-buffer-window)))
+                      (cl-letf (((symbol-function 'mr-x/quick-ask--answer-numbers) #'ignore)
+                                ;; A hidden child frame can still win a global lookup.
+                                ((symbol-function 'get-buffer-window)
+                                 (lambda (buffer &optional frames)
+                                   (if (and (eq buffer ask) (eq frames t)) nil
+                                     (funcall lookup buffer frames)))))
+                        (mr-x/quick-ask--show-response "why?" "Because.")
+                        (should (eq mr-x/quick-ask--body empty)))))
+                  (should (eq (window-buffer empty) ask))
+                  (should-not calls)
+                  (mr-x/quick-ask-toggle-placement)
+                  (should (eq (window-buffer empty) original))
+                  (mr-x/quick-ask-toggle-placement)
+                  (should (eq (window-buffer empty) ask))
+                  (mr-x/quick-ask--dismiss)
+                  (should (eq (window-buffer empty) original))
+                  (should (eq source (selected-window)))
+                  (should (= width (window-total-width source)))))
+            (mr-x/quick-ask--dismiss)))))))
+
+;; Unlike an explicit exit, next-file replaces the borrowed window before
+;; Quick Ask is notified. A late answer must leave the new diff intact.
+(ert-deftest quick-ask-releases-the-pane-when-the-review-moves-on ()
+  (let ((diff-haven-session-test--spec
+         '(("added.el" added "" "new\n") ("both.el" modified "old\n" "new\n")))
+        (mr-x/quick-ask-placement 'float) (mr-x/quick-ask-notify-functions nil) calls hidden)
+    (diff-haven-session-test--with s
+      (unwind-protect
+          (quick-ask-test--posframes calls hidden
+            (select-window (diff-haven-session-new-window s))
+            (mr-x/quick-ask)
+            (select-window (diff-haven-session-new-window s))
+            (diff-haven-session-next-file)
+            (with-current-buffer "*quick-ask*"
+              (should mr-x/quick-ask--hidden)
+              (mr-x/quick-ask--show-response "why?" "Because.")
+              (should-not (get-buffer-window (current-buffer))))
+            (mr-x/quick-ask--dismiss)
+            (should (eq (window-buffer (diff-haven-session-old-window s))
+                        (diff-haven-session-old-buffer s)))
+            (should (eq (window-buffer (diff-haven-session-new-window s))
+                        (diff-haven-session-new-buffer s)))
+            (select-window (diff-haven-session-new-window s))
+            (mr-x/quick-ask)
+            (should calls))
+        (mr-x/quick-ask--dismiss)))))
 
 (ert-deftest quick-ask-floats-over-any-buffer-by-default ()
   (save-window-excursion
@@ -1286,10 +1515,11 @@
             (should-not (get-text-property (line-beginning-position) 'display-line-numbers-disable))
             (search-forward "dismiss")
             (should (get-text-property (line-beginning-position) 'display-line-numbers-disable))
-            ;; A follow-up replaces the answer with a waiting card.
+            ;; Earlier answers keep their numbers during a follow-up.
             (cl-letf (((symbol-function 'mr-x/quick-ask--start-thinking-animation) #'ignore))
               (mr-x/quick-ask--draw-waiting "again?")
-              (should-not display-line-numbers)
+              (should (eq display-line-numbers 'visual))
+              (should (string-search "two" (buffer-string)))
               (mr-x/quick-ask--show-response "again?" "four")
               (should (eq display-line-numbers 'visual)))))
       (kill-buffer buf))))
@@ -1508,12 +1738,21 @@ through in the body colour, a light notch at the left of the second line."
       (quick-ask-review-test--type "why?"))
     (dolist (chunk '("- **Loc" "al selected:** `" "p` stays unchanged.\n" "- `cmd()` passes `'/cmd?'`."))
       (quick-ask-review-test--chunk chunk))
-    ;; While it streams the box waits; nothing half-rendered shows.
+    ;; Text arrives before completion. Final rendering uses the original Markdown.
     (with-current-buffer "*quick-ask*"
       (should (eq mr-x/quick-ask--phase 'waiting))
-      (should-not (string-match-p "selected" (quick-ask-review-test--box))))
+      (should (string-match-p "selected" (quick-ask-review-test--box)))
+      (goto-char mr-x/quick-ask--input-start)
+      (insert " next question ")
+      (backward-char 3)
+      (should-error (mr-x/quick-ask--submit) :type 'user-error)
+      (should (= 1 (length quick-ask-review-test--sent))))
     (quick-ask-review-test--done 'ok)
     (with-current-buffer "*quick-ask*"
+      (should (equal (buffer-substring-no-properties mr-x/quick-ask--input-start
+                                                     (1- mr-x/quick-ask--input-end))
+                     " next question "))
+      (should (= (point) (+ mr-x/quick-ask--input-start 12)))
       (should (equal mr-x/quick-ask--response
                      "- **Local selected:** `p` stays unchanged.\n- `cmd()` passes `'/cmd?'`."))
       (should-not (string-match-p "\\*\\*\\|`" (quick-ask-review-test--box)))
@@ -1653,18 +1892,27 @@ through in the body colour, a light notch at the left of the second line."
 
 (ert-deftest quick-ask-review-follow-up-line-wears-the-agent-shell-prompt ()
   (quick-ask-review-test--in-review s
-    (let ((diff-haven-thread-view-prompt "PROMPT"))
-      (cl-flet ((check-prompt ()
+    (let ((diff-haven-thread-view-prompt "PROMPT")
+          (diff-haven-quick-ask-busy-color "#c678dd"))
+      (cl-flet ((check-prompt (&optional busy)
                   (let* ((prefix (overlay-get mr-x/quick-ask--field-overlay 'line-prefix))
-                         (start (string-match "PROMPT " prefix)))
+                         (start (string-match "PROMPT " prefix))
+                         (face (if busy
+                                   `(:inherit diff-haven-prompt :foreground ,diff-haven-quick-ask-busy-color)
+                                 'diff-haven-prompt)))
                     (should start)
-                    (should (eq (get-text-property start 'face prefix) 'diff-haven-prompt))
-                    (should-not (string-match-p "›" prefix)))))
+                    (should (equal (get-text-property start 'face prefix) face))
+                    (should-not (string-match-p "›" prefix))
+                    (when-let* ((question (string-match "why" (buffer-string))))
+                      (let ((sent (get-text-property (1+ question) 'line-prefix)))
+                        (should (eq (get-text-property start 'face sent) 'diff-haven-prompt)))))))
         (mr-x/quick-ask)
         (with-current-buffer "*quick-ask*"
           (check-prompt)
-          (quick-ask-review-test--type "why?"))
+          (quick-ask-review-test--type "why?")
+          (check-prompt t))
         (quick-ask-review-test--chunk "Because.")
+        (with-current-buffer "*quick-ask*" (check-prompt t))
         (quick-ask-review-test--done 'ok)
         (with-current-buffer "*quick-ask*" (check-prompt))))
     (with-current-buffer "*quick-ask*"
@@ -1918,9 +2166,17 @@ through in the body colour, a light notch at the left of the second line."
               (should (eq mr-x/quick-ask--phase 'waiting))
               (should (eq (plist-get (car sent) :shell-buffer) shell))
               (should (string-match-p "and then\\?\\'" (plist-get (car sent) :text)))
+              (should (string-search "Because." (buffer-string)))
+              (should (markerp mr-x/quick-ask--input-start))
+              (insert "my draft")
               (with-current-buffer shell
-                (setq-local mr-x/quick-ask--response-chunks '((1 . "Then this."))))
+                (setq-local major-mode 'agent-shell-mode
+                            agent-shell--state (list (cons :chunked-group-count 1)))
+                (mr-x/quick-ask--capture-response
+                 '((:event . agent-message-chunk) (:data . ((:text-chunk . "Then this."))))))
+              (should (string-search "Then this." (buffer-string)))
               (funcall turn-done nil)
+              (should (equal (mr-x/quick-ask--input-text) "my draft"))
               (should (eq mr-x/quick-ask--shell-buffer shell))
               (should (equal mr-x/quick-ask--exchanges '(("why?" . "Because.") ("and then?" . "Then this."))))
               (let ((text (quick-ask-review-test--box)))
@@ -1941,7 +2197,11 @@ through in the body colour, a light notch at the left of the second line."
         (should (eq mr-x/quick-ask--phase 'response))
         (should (string-match-p "Because x\\." (quick-ask-review-test--box)))
         (quick-ask-review-test--type "and then?")
-        (should (eq mr-x/quick-ask--phase 'waiting)))
+        (should (eq mr-x/quick-ask--phase 'waiting))
+        (should (string-search "Because x." (buffer-string)))
+        (should (string-search "and then?" (buffer-string)))
+        (should (markerp mr-x/quick-ask--input-start))
+        (should-not (mr-x/quick-ask--input-text)))
       (quick-ask-review-test--chunk "Then this.")
       (quick-ask-review-test--done 'ok)
       (let ((questions (seq-filter (lambda (e) (eq (plist-get e :kind) 'question))
@@ -2038,7 +2298,9 @@ through in the body colour, a light notch at the left of the second line."
           (should (string-match-p "Allow tool\\?" text))
           (should (string-match-p "Run a command" text))
           (should (string-match-p "grep x f" text))
-          (should (< (string-search "thinking" text) (string-search "Allow tool?" text)))
+          (should-not (string-search "thinking" text))
+          (should (< (string-search "Allow tool?" text)
+                     (1- (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))))
           (should (string-match-p "C-c 1 *allow" text))
           (should (string-match-p "C-c 2 *deny" text))
           ;; A review request is allowed once or denied: no "always".

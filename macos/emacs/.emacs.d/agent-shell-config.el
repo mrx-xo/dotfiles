@@ -2380,6 +2380,9 @@ picker-free on purpose."
       (defvar-local mr-x/quick-ask--response-subscription nil
         "Subscription capturing original Markdown before chat renders it.")
 
+      (defvar-local mr-x/quick-ask--stream-target nil
+        "Quick Ask buffer currently receiving this shell's visible text.")
+
       (defun mr-x/quick-ask--capture-response (event)
         "Capture raw agent messages from EVENT in the current shell buffer."
         (pcase (map-elt event :event)
@@ -2389,7 +2392,17 @@ picker-free on purpose."
              (unless (string-empty-p text)
                (push (cons (map-elt (agent-shell--state) :chunked-group-count)
                            (substring-no-properties text))
-                     mr-x/quick-ask--response-chunks))))))
+                     mr-x/quick-ask--response-chunks)
+               (when (buffer-live-p mr-x/quick-ask--stream-target)
+                 (let ((shell (current-buffer)) (chunks mr-x/quick-ask--response-chunks))
+                   (with-current-buffer mr-x/quick-ask--stream-target
+                     (when (and (eq mr-x/quick-ask--phase 'waiting)
+                                (not mr-x/quick-ask--thread-session)
+                                (eq shell mr-x/quick-ask--shell-buffer))
+                       (mr-x/quick-ask--append-answer
+                        (concat (when (and (cdr chunks) (not (equal (caar chunks) (caadr chunks))))
+                                  "\n\n")
+                                (cdar chunks))))))))))))
 
       (defun mr-x/quick-ask--track-response (shell)
         "Capture SHELL's raw messages once, for the lifetime of the session."
@@ -2843,6 +2856,20 @@ Return non-nil when handled.  Other sources keep their usual capture target."
           map)
         "Keymap while waiting for an answer.  C-g aborts.")
 
+      (defun mr-x/quick-ask--busy ()
+        "Keep the next draft in the field while the current answer arrives."
+        (interactive)
+        (user-error "Still answering. Your draft is here until you send it"))
+
+      (defvar mr-x/quick-ask-waiting-field-map
+        (let ((map (make-sparse-keymap)))
+          (set-keymap-parent map mr-x/quick-ask-input-map)
+          (dolist (key '("RET" "<return>" "s-RET" "s-<return>" "C-c C-c"))
+            (define-key map (kbd key) #'mr-x/quick-ask--busy))
+          (define-key map (kbd "C-g") #'mr-x/quick-ask--abort)
+          map)
+        "Keep editing and abort available without starting a second turn.")
+
       ;; Permission requests from the hidden agent: reads go through, the
       ;; rest ask in the box (lisp/quick-ask-permission.el).  The package's
       ;; keys, C-c 1 / 2 / 3 by default, answer from the box; the prompt
@@ -2927,8 +2954,6 @@ f composes a change request from this conversation.")
       (defun mr-x/quick-ask--closed ()
         "Release the dismissal key and any pending hidden-box notice."
         (mr-x/quick-ask-open-mode -1)
-        (when mr-x/quick-ask--thinking-timer
-          (cancel-timer mr-x/quick-ask--thinking-timer))
         (when mr-x/quick-ask-notification (mr-x/quick-ask--notify nil)))
 
       ;; Major mode
@@ -3011,37 +3036,28 @@ f composes a change request from this conversation.")
         (agent-shell-markdown-replace-markup :complete t :render-images nil))
 
       ;; Thinking animation
-      (defvar-local mr-x/quick-ask--anim-tick 0
-        "Frame counter for thinking animation.")
-
       (defconst mr-x/quick-ask--anim-frames
         ["⋅" "˖" "+" "⟡" "✧" "⟡" "+" "˖"]
         "Pulsing star frames for thinking animation.")
 
+      (defun mr-x/quick-ask--stop-thinking-animation ()
+        "Stop animating before the card is replaced or its buffer is reused."
+        (when mr-x/quick-ask--thinking-timer
+          (cancel-timer mr-x/quick-ask--thinking-timer)
+          (setq mr-x/quick-ask--thinking-timer nil)))
+
       (defun mr-x/quick-ask--start-thinking-animation ()
-        "Start a pulsing star animation in the header line. Returns the timer."
-        (when (buffer-live-p (get-buffer "*quick-ask*"))
-          (with-current-buffer "*quick-ask*"
-            (setq mr-x/quick-ask--anim-tick 0)))
-        (run-at-time 0 0.12
-                     (lambda ()
-                       (when (buffer-live-p (get-buffer "*quick-ask*"))
-                         (with-current-buffer "*quick-ask*"
-                           (setq mr-x/quick-ask--anim-tick (mod (1+ mr-x/quick-ask--anim-tick) 8))
-                           (if-let ((pos (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
-                               (let ((inhibit-read-only t)
-                                     (props (text-properties-at pos)))
-                                 (save-excursion
-                                   (goto-char pos)
-                                   (delete-char 1)
-                                   (insert (apply #'propertize
-                                                  (aref mr-x/quick-ask--anim-frames mr-x/quick-ask--anim-tick)
-                                                  props))))
-                           (setq-local header-line-format
-                                       (concat (propertize (format " %s " (aref mr-x/quick-ask--anim-frames mr-x/quick-ask--anim-tick))
-                                                           'face '(:weight bold))
-                                               (propertize "Thinking (Claude)"
-                                                           'face '(:weight bold))))))))))
+        "Animate the star above the prompt without editing the transcript."
+        (let* ((pos (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
+               (icon (make-overlay pos (1+ pos) nil t))
+               (tick 0))
+          (add-hook 'change-major-mode-hook #'mr-x/quick-ask--stop-thinking-animation nil t)
+          (add-hook 'kill-buffer-hook #'mr-x/quick-ask--stop-thinking-animation nil t)
+          (run-at-time 0 0.12
+                       (lambda ()
+                         (when (overlay-buffer icon)
+                           (overlay-put icon 'display (aref mr-x/quick-ask--anim-frames tick))
+                           (setq tick (mod (1+ tick) (length mr-x/quick-ask--anim-frames))))))))
 
       ;; Commands
       (defun mr-x/quick-ask--cancel ()
@@ -3060,10 +3076,7 @@ f composes a change request from this conversation.")
                    (diff-haven-thread-waiting-p mr-x/quick-ask--thread-session))
           (let ((mr-x/quick-ask--submitting t))
             (diff-haven-thread-cancel-waiting mr-x/quick-ask--thread-session)))
-        ;; Cancel thinking animation
-        (when mr-x/quick-ask--thinking-timer
-          (cancel-timer mr-x/quick-ask--thinking-timer)
-          (setq mr-x/quick-ask--thinking-timer nil))
+        (mr-x/quick-ask--stop-thinking-animation)
         ;; Unsubscribe from turn-complete
         (when mr-x/quick-ask--turn-subscription
           (ignore-errors
@@ -3088,11 +3101,11 @@ f composes a change request from this conversation.")
             (let* ((source (buffer-local-value 'mr-x/quick-ask--source-buffer buf))
                    (source-window (and (buffer-live-p source)
                                        (get-buffer-window source t)))
-                   (child (buffer-local-value 'mr-x/quick-ask--posframe buf)))
+                   (child (buffer-local-value 'mr-x/quick-ask--posframe buf))
+                   (pane (buffer-local-value 'mr-x/quick-ask--pane buf)))
               (with-current-buffer buf
                 (mr-x/quick-ask--unpin)
-                (when mr-x/quick-ask--thinking-timer
-                  (cancel-timer mr-x/quick-ask--thinking-timer))
+                (mr-x/quick-ask--return-pane)
                 (when (and child (fboundp 'posframe-hide))
                   (posframe-hide buf)))
               ;; A window shared with the review chat goes back to the chat.
@@ -3102,7 +3115,7 @@ f composes a change request from this conversation.")
                 (unless (frame-parameter (window-frame window) 'parent-frame)
                   (quit-window nil window)))
               (kill-buffer buf)
-              (when (and child (window-live-p source-window))
+              (when (and (or child pane) (window-live-p source-window))
                 (select-window source-window)
                 (when (display-graphic-p (window-frame source-window))
                   (select-frame-set-input-focus (window-frame source-window))))))))
@@ -3191,9 +3204,9 @@ f composes a change request from this conversation.")
                        (set-window-vscroll window 0 t))))))))
 
       (defcustom mr-x/quick-ask-placement 'float
-        "Where Quick Ask opens: `float', a card popup at point, `bottom', a window
-      at the bottom of the frame, or `files', a window under a review's files
-      panel in its own frame (the bottom window where there is no such frame).
+        "Where Quick Ask opens: `float' uses an empty diff pane or a popup at point,
+      `bottom' uses a window at the bottom of the frame, and `files' uses a
+      window under a review's files panel (the bottom window if there is none).
       \\<mr-x/quick-ask-input-map>\\[mr-x/quick-ask-toggle-placement] moves an open one to the next place."
         :type '(choice (const :tag "Popup at point" float) (const :tag "Bottom window" bottom)
                        (const :tag "Review files frame" files))
@@ -3223,23 +3236,26 @@ f composes a change request from this conversation.")
       (defun mr-x/quick-ask--fit-float (buf cap)
         "Size BUF's popup to its card, at most CAP lines, and limit its scrolling.
       posframe sizes by line count, but the card pads rows in pixels."
-        (let ((lines (min cap (mr-x/quick-ask--content-lines buf)))
-              (frame (mr-x/quick-ask--posframe-frame buf))
+        (let ((frame (mr-x/quick-ask--posframe-frame buf))
               (px (mr-x/quick-ask--content-pixels buf)))
           (when (and (frame-live-p frame) px)
-            ;; Lines round up and leave a gap: settle on the exact height.
-            (let ((fits (<= px (* cap (frame-char-height frame)))))
-              (if fits (set-frame-height frame px nil t)
-                (when (and (eq (buffer-local-value 'mr-x/quick-ask--phase buf) 'input)
-                           (< (frame-height frame) cap))
-                  (set-frame-height frame cap)))
+            ;; Hold the largest size seen during this showing. The current
+            ;; geometry still wins if the available space gets smaller.
+            (let* ((ceiling (* cap (frame-char-height frame)))
+                   (fits (<= px ceiling))
+                   (target (with-current-buffer buf
+                             (if mr-x/quick-ask--fixed-lines ceiling
+                               (min ceiling (max px mr-x/quick-ask--float-height))))))
+              (unless (= (frame-pixel-height frame) (+ target 2))
+                (set-frame-height frame target nil t))
               (with-current-buffer buf
+                (setq mr-x/quick-ask--float-height target
+                      mr-x/quick-ask--float-full (= target ceiling))
                 (setq mr-x/quick-ask--scroll-limit
                       (mr-x/quick-ask--measure-scroll-limit (frame-root-window frame) fits))
                 (add-hook 'window-scroll-functions #'mr-x/quick-ask--clamp-scroll nil t)
                 (add-hook 'pre-redisplay-functions #'mr-x/quick-ask--clamp-scroll nil t)))
-            (mr-x/quick-ask--settle-float buf))
-          lines))
+            (mr-x/quick-ask--settle-float buf))))
 
       (defvar-local mr-x/quick-ask--source-rows nil
         "Frame pixel rows of the lines this Quick Ask is about, as (TOP . BOTTOM).
@@ -3365,7 +3381,8 @@ candidate fits or survives."
           result))
 
       (defvar-local mr-x/quick-ask--place nil
-        "The review place of this showing of the popup: (X Y AWAY SIGNATURE ABOVE).
+        "The review place of this showing: (X Y AWAY SIGNATURE ABOVE SIDE-HEIGHT).
+SIDE-HEIGHT is the available pixel height when entirely in the other pane.
 X and Y are frame pixels, AWAY is non-nil when there is a gap to the rows
 asked about, SIGNATURE is the source window's start and size when it was
 chosen.  ABOVE is (BOTTOM CAP), set for a place above the rows: BOTTOM is
@@ -3399,10 +3416,18 @@ still holds; hiding the box forgets it.")
                     (overlay-put overlay 'evaporate t)
                     (with-current-buffer buf (setq mr-x/quick-ask--accent overlay)))))))))
 
+      (defun mr-x/quick-ask--screen-row (window position)
+        "Screen row of POSITION in the current review pane's WINDOW."
+        (if (and (bound-and-true-p diff-haven-file-pane-mode)
+                 (fboundp 'diff-haven-file-pane-screen-row))
+            (diff-haven-file-pane-screen-row window position)
+          (- (line-number-at-pos position) (line-number-at-pos (window-start window)))))
+
       (defun mr-x/quick-ask--review-geometry (buf)
         "Panes and selection of the review BUF asks about, in frame character cells.
 A plist of :panes, :selection (see `mr-x/quick-ask--best-place'), :yoff (the
-pixels the panes' rows sit below a whole row), :cw, :ch and :frame; nil
+pixels the panes' rows sit below a whole row), :cw, :ch, :frame and
+:opposite (the facing pane's body edges in pixels, if present); nil
 outside a review, or when `diff-haven-session-row-facts' has nothing for a pane."
         (let* ((source (buffer-local-value 'mr-x/quick-ask--source-buffer buf))
                (region (buffer-local-value 'mr-x/quick-ask--source-region buf))
@@ -3433,28 +3458,52 @@ outside a review, or when `diff-haven-session-row-facts' has nothing for a pane.
                             (let* ((anchor (min (point-max) (max (point-min) (if region (cdr region) (point)))))
                                    (start (if region (car region) anchor))
                                    (end (if (and (> anchor start) (eq (char-before anchor) ?\n)) (1- anchor) anchor))
-                                   (top (line-number-at-pos (window-start window)))
-                                   (first (- (line-number-at-pos start) top))
-                                   (last (- (line-number-at-pos end) top)))
+                                   (first (mr-x/quick-ask--screen-row window start))
+                                   (last (mr-x/quick-ask--screen-row window end)))
                               (and (>= last 0) (< first (length facts))
                                    (list index (max 0 first) (min (1- (length facts)) last))))))))
                   (when selection
-                    (list :panes panes :selection selection :yoff yoff :cw cw :ch ch :frame frame))))))))
+                    (list :panes panes :selection selection :yoff yoff :cw cw :ch ch :frame frame
+                          :opposite (when (= 2 (length windows))
+                                      (window-body-pixel-edges (nth (- 1 index) windows)))))))))))
 
       (defun mr-x/quick-ask--source-signature (buf)
         "What decides where BUF's rows are: its source window's start and body size."
         (let* ((source (buffer-local-value 'mr-x/quick-ask--source-buffer buf))
                (window (and (buffer-live-p source) (get-buffer-window source t))))
-          (and window (list (window-start window) (window-body-width window)
-                            (window-body-height window)))))
+          (and window (list (window-start window) (window-vscroll window t)
+                            (window-hscroll window) (window-body-pixel-edges window)))))
 
       (defun mr-x/quick-ask--forget-accent ()
         "Drop the accent when a Quick Ask buffer is reset, which loses its variables."
         (when (derived-mode-p 'mr-x/quick-ask-mode) (mr-x/quick-ask--clear-accent)))
       (add-hook 'change-major-mode-hook #'mr-x/quick-ask--forget-accent)
 
+      (defun mr-x/quick-ask--empty-opposite-width (geometry)
+        "Pixel width of the facing pane in GEOMETRY if all visible rows are blank."
+        (when-let* ((edges (plist-get geometry :opposite))
+                    (index (car (plist-get geometry :selection)))
+                    (pane (nth (- 1 index) (plist-get geometry :panes)))
+                    (facts (nth 2 pane)))
+          (when (seq-every-p (lambda (fact) (memq (car fact) '(filler past-end))) facts)
+            (- (nth 2 edges) (car edges)))))
+
+      (defun mr-x/quick-ask--float-size (buf)
+        "Return (COLUMNS . FIXED-LINES) for BUF, fixing only a blank left pane."
+        (let* ((geometry (mr-x/quick-ask--review-geometry buf))
+               (pixels (and (eq (car (plist-get geometry :selection)) 1)
+                            (mr-x/quick-ask--empty-opposite-width geometry)))
+               (cw (plist-get geometry :cw))
+               (edges (plist-get geometry :opposite))
+               ;; One column by the divider plus border clearance.
+               (cols (min (- (frame-width) 4)
+                          (if pixels (max 86 (min 102 (1- (floor (- pixels 6) cw)))) 86))))
+          (cons cols (and pixels (<= (+ (* cols cw) 6) pixels)
+                          (max 1 (floor (- (nth 3 edges) (cadr edges) 4)
+                                        (plist-get geometry :ch)))))))
+
       (defun mr-x/quick-ask--review-place (buf width height anchor-x)
-        "Where BUF's WIDTH by HEIGHT pixel popup goes over a review, as (X Y AWAY SIGNATURE).
+        "Where BUF's WIDTH by HEIGHT pixel popup goes, as in `mr-x/quick-ask--place'.
 X and Y are frame pixels; ANCHOR-X is the pixel column below the anchor.
 The place a showing of the box has stays, in every phase, while the source
 window's start and size (SIGNATURE) are unchanged; hiding the box forgets it.
@@ -3476,40 +3525,66 @@ beside its rows as before."
                        (frame (plist-get geometry :frame))
                        (selection (plist-get geometry :selection))
                        (panes (plist-get geometry :panes))
+                       (opposite (plist-get geometry :opposite))
+                       ;; Reserve the whole blank pane from the first prompt.
+                       ;; Otherwise ties prefer the row below the selection,
+                       ;; leaving no room for the answer to grow downward.
+                       (empty (<= (+ width 4) (or (mr-x/quick-ask--empty-opposite-width geometry) 0)))
                        (cols (ceiling (+ width 4) cw))
                        (actual (ceiling (+ height 4) ch))
                        (max-rows (max 10 (- (frame-height frame) 4)))
                        ;; Chosen for the box's height or the reserve, never past the frame.
                        (rows (min max-rows (max actual mr-x/quick-ask-reserve-lines)))
-                       (place (mr-x/quick-ask--best-place panes cols rows selection
-                                                          (and anchor-x (floor anchor-x cw)))))
-                  (when place
+                       (place (unless empty
+                                (mr-x/quick-ask--best-place panes cols rows selection
+                                                           (and anchor-x (floor anchor-x cw))))))
+                  (cond
+                   (empty (list (car opposite) (cadr opposite) t signature nil
+                                (- (nth 3 opposite) (cadr opposite))))
+                   (place
                     (pcase-let* ((`(,index ,top ,bottom) selection)
                                  (pane (nth index panes))
                                  (row (- (cdr place) (nth 1 pane)))
                                  ;; Above the selection the box's own bottom meets it; it
                                  ;; grows upward into the rows reserved above.
-                                 (above (<= (+ row rows) top))
+                                 (x (max 0 (min (* (car place) cw) (- (frame-pixel-width frame) width 4))))
+                                 (side (and opposite (>= x (car opposite))
+                                            (<= (+ x width 4) (nth 2 opposite))))
+                                 (above (and (not side) (<= (+ row rows) top)))
                                  (row (if above (- top (min actual rows)) row))
+                                 (y (+ (* (+ row (nth 1 pane)) ch) (plist-get geometry :yoff)))
                                  (shown (min actual rows))
                                  (beside (and (< (car place) (+ (car pane) (nth 3 pane)))
                                               (> (+ (car place) cols) (car pane))
                                               (or (= row (1+ bottom)) (= (+ row shown) top)))))
-                      (list (max 0 (min (* (car place) cw) (- (frame-pixel-width frame) width 4)))
-                            (+ (* (+ row (nth 1 pane)) ch) (plist-get geometry :yoff))
-                            (not beside)
-                            signature
+                      (list x y (not beside) signature
                             (and above
                                  (list (+ (* (+ top (nth 1 pane)) ch) (plist-get geometry :yoff))
-                                       (* rows ch))))))))))))
+                                       (* rows ch)))
+                            (and side (- (nth 3 opposite) y))))))))))))
 
-      (defun mr-x/quick-ask--float-cap (rows frame-height line want)
+      (defun mr-x/quick-ask--float-cap (rows frame-height line want &optional place)
         "Most lines the popup may take beside ROWS in a FRAME-HEIGHT px frame.
-      LINE is a line's pixel height.  A card of WANT lines goes below the
-      rows when it fits there, else in the larger gap; never under 6 lines."
-        (let ((above (floor (- (car rows) 4) line))
-              (below (floor (- frame-height (cdr rows) 4) line)))
-          (max 6 (if (or (<= want below) (>= below above)) below above))))
+LINE is a line's pixel height.  A PLACE in the facing pane has its own
+room.  Otherwise fit WANT lines below the rows or take the larger gap."
+        (if-let* ((height (nth 5 place)))
+            (max 1 (floor (- height 4) line))
+          (let ((above (floor (- (car rows) 4) line))
+                (below (floor (- frame-height (cdr rows) 4) line)))
+            (max 6 (if (or (<= want below) (>= below above)) below above)))))
+
+      (defun mr-x/quick-ask--popup-cap (buf parent want fallback)
+        "Choose BUF's height limit in PARENT for WANT lines before fitting."
+        (let* ((frame (mr-x/quick-ask--posframe-frame buf))
+               (line (frame-char-height (if (frame-live-p frame) frame parent)))
+               (rows (buffer-local-value 'mr-x/quick-ask--source-rows buf))
+               (place (and (frame-live-p frame)
+                           (mr-x/quick-ask--review-place
+                            buf (frame-pixel-width frame) (* line (min want fallback))
+                            (buffer-local-value 'mr-x/quick-ask--anchor-x buf)))))
+          (if (or rows (nth 5 place))
+              (mr-x/quick-ask--float-cap rows (frame-pixel-height parent) line want place)
+            fallback)))
 
       (defun mr-x/quick-ask--float-y (rows height frame-height)
         "Where a HEIGHT px card goes beside ROWS in a FRAME-HEIGHT px frame.
@@ -3602,12 +3677,14 @@ that was tall a moment ago ends up over the rows it should avoid."
                      ;; Room for the card: all of the frame until its own
                      ;; height is known, then the gap it will sit in.
                      (cap (max 10 (- (frame-height) 4)))
+                     (dimensions (mr-x/quick-ask--float-size buf))
+                     (width (car dimensions))
+                     (fixed (cdr dimensions))
                      (show (lambda (&rest size)
                              (apply #'posframe-show
                                     buf :position anchor
                                     :poshandler #'mr-x/quick-ask--poshandler
-                                    ;; The design's card is 520 px at 6 px per character.
-                                    :width (min 86 (- (frame-width) 4))
+                                    :width width
                                     :min-width (min 40 (- (frame-width) 4))
                                     :border-width 1
                                     :border-color (face-background (quote mr-x/quick-ask-accent) nil t)
@@ -3620,14 +3697,17 @@ that was tall a moment ago ends up over the rows it should avoid."
                                (when (bound-and-true-p evil-local-mode) (evil-refresh-cursor))
                                (when display-line-numbers-mode
                                  (setq display-line-numbers display-line-numbers-type))))))
-                (with-current-buffer buf (setq mr-x/quick-ask--source-rows rows))
-                (funcall show)
-                (let ((want (mr-x/quick-ask--content-lines buf)))
-                  (when rows
-                    (setq cap (mr-x/quick-ask--float-cap
-                               rows (frame-pixel-height) (frame-char-height) want)))
-                  (let ((lines (min cap want)))
-                    (funcall show :height lines :min-height lines)))
+                (with-current-buffer buf
+                  (setq mr-x/quick-ask--source-rows rows mr-x/quick-ask--fixed-lines fixed))
+                (if fixed
+                    (progn
+                      (setq cap fixed)
+                      (funcall show :height fixed :min-height fixed))
+                  (funcall show)
+                  (let ((want (mr-x/quick-ask--content-lines buf)))
+                    (setq cap (mr-x/quick-ask--popup-cap buf (selected-frame) want cap))
+                    (let ((lines (min cap want)))
+                      (funcall show :height lines :min-height lines))))
                 (mr-x/quick-ask--fit-float buf cap))))
           (let ((frame (mr-x/quick-ask--posframe-frame buf)))
             (when (frame-live-p frame) (select-frame-set-input-focus frame)))))
@@ -3916,31 +3996,69 @@ that was tall a moment ago ends up over the rows it should avoid."
           (select-window window)
           window))
 
+      (defun mr-x/quick-ask--return-pane ()
+        "Release the borrowed review window without overwriting a newer diff."
+        (when mr-x/quick-ask--pane
+          (mr-x/quick-ask--unpin)
+          (pcase-let ((`(,window . ,original) mr-x/quick-ask--pane))
+            (setq mr-x/quick-ask--pane nil)
+            (remove-hook 'diff-haven-session-display-hook #'mr-x/quick-ask--review-moved)
+            (remove-hook 'diff-haven-session-quit-functions #'mr-x/quick-ask--review-moved)
+            (mr-x/quick-ask--clear-accent)
+            (when (and (window-live-p window) (eq (window-buffer window) (current-buffer))
+                       (buffer-live-p original))
+              (diff-haven-session-restore-empty-pane window original)))))
+
+      (defun mr-x/quick-ask--review-moved (_session)
+        "Keep the conversation hidden when Diff Haven reclaims its windows."
+        (when-let* ((buf (get-buffer "*quick-ask*")))
+          (with-current-buffer buf
+            (when mr-x/quick-ask--pane
+              (mr-x/quick-ask--return-pane)
+              (setq mr-x/quick-ask--hidden t)
+              (when (eq mr-x/quick-ask--phase 'waiting) (mr-x/quick-ask--notify 'thinking))))))
+
+      (defun mr-x/quick-ask--show-in-pane (buf window)
+        "Borrow WINDOW for BUF until Quick Ask closes, moves or hides."
+        (mr-x/quick-ask--leave-float buf)
+        (setq mr-x/quick-ask--pane (cons window (window-buffer window)))
+        (add-hook 'kill-buffer-hook #'mr-x/quick-ask--return-pane nil t)
+        (add-hook 'change-major-mode-hook #'mr-x/quick-ask--return-pane nil t)
+        (add-hook 'diff-haven-session-display-hook #'mr-x/quick-ask--review-moved)
+        (add-hook 'diff-haven-session-quit-functions #'mr-x/quick-ask--review-moved)
+        (set-window-buffer window buf)
+        (mr-x/quick-ask--set-accent buf t)
+        (select-window window))
+
       (defun mr-x/quick-ask--show (buf)
-        "Show Quick Ask BUF where it belongs: a popup at its source, or a docked window."
+        "Show Quick Ask BUF in an empty review pane, popup or dock."
         (with-current-buffer buf
           (mr-x/quick-ask--unpin)
           (let* ((pos (point))
                  (source mr-x/quick-ask--source-buffer)
                  (source-window (and (buffer-live-p source) (get-buffer-window source t)))
-                 (placement (or mr-x/quick-ask--placement mr-x/quick-ask-placement)))
+                 (placement (or mr-x/quick-ask--placement mr-x/quick-ask-placement))
+                 (pane (and (eq placement 'float) source-window
+                            (fboundp 'diff-haven-session-empty-pane)
+                            (diff-haven-session-empty-pane source-window))))
             (setq mr-x/quick-ask--placement placement
                   mr-x/quick-ask--hidden nil)
             (when mr-x/quick-ask-notification (mr-x/quick-ask--notify nil))
-            (cond ((and (eq placement 'float) (window-live-p source-window)
+            (cond (pane (mr-x/quick-ask--show-in-pane buf pane))
+                  ((and (eq placement 'float) (window-live-p source-window)
                         (require 'posframe nil t) (posframe-workable-p))
                    (mr-x/quick-ask--show-float buf source-window))
                   ((and (eq placement 'files) (mr-x/quick-ask--show-files buf)))
                   (t (mr-x/quick-ask--show-bottom buf)))
-            (when (and (memq mr-x/quick-ask--phase '(input response))
+            (when (and (memq mr-x/quick-ask--phase '(input waiting response))
                        (markerp mr-x/quick-ask--input-start))
               (goto-char (max mr-x/quick-ask--input-start
                               (min pos (1- mr-x/quick-ask--input-end))))
-              (when-let ((window (get-buffer-window buf t)))
+              (when-let ((window (or pane (get-buffer-window buf t))))
                 (set-window-point window (point)))
               (when (fboundp 'evil-insert-state) (evil-insert-state)))
             (mr-x/quick-ask--show-state)
-            (mr-x/quick-ask--pin (get-buffer-window buf t)))))
+            (mr-x/quick-ask--pin (or pane (get-buffer-window buf t))))))
 
       (defun mr-x/quick-ask--display-response (buf)
         "Show the answer in BUF, unless Quick Ask is hidden: then say it is ready."
@@ -3951,26 +4069,40 @@ that was tall a moment ago ends up over the rows it should avoid."
                (set-window-parameter (mr-x/quick-ask--behind-p buf)
                                      'mr-x/quick-ask-slot-news t)
                (force-mode-line-update t))
+              ((buffer-local-value 'mr-x/quick-ask--pane buf)
+               (mr-x/quick-ask--refit buf))
+              ;; Reuse the visible child. Re-showing would first fit a
+              ;; temporary frame and grab focus from the review.
+              ((and (buffer-local-value 'mr-x/quick-ask--posframe buf)
+                    (get-buffer-window buf 'visible))
+               (mr-x/quick-ask--refit buf))
               (t (mr-x/quick-ask--show buf))))
 
       (defun mr-x/quick-ask--refit (buf)
-        "Resize BUF's popup, or its docked window, after its content changed."
+        "Fit BUF without letting a temporary redisplay move the editing point."
         (when (and (buffer-live-p buf) (not (buffer-local-value 'mr-x/quick-ask--hidden buf)))
-          (with-current-buffer buf (mr-x/quick-ask--unpin))
-          (if (buffer-local-value 'mr-x/quick-ask--posframe buf)
-              (let ((frame (mr-x/quick-ask--posframe-frame buf)))
-                (when (frame-live-p frame)
-                  (let ((parent (frame-parent frame)))
-                    (let* ((rows (buffer-local-value 'mr-x/quick-ask--source-rows buf))
-                           (cap (max 10 (- (if (frame-live-p parent) (frame-height parent) 40) 4))))
-                      (mr-x/quick-ask--fit-float
-                       buf (if (and rows (frame-live-p parent))
-                               (mr-x/quick-ask--float-cap rows (frame-pixel-height parent)
-                                                          (frame-char-height frame) cap)
-                             cap))))))
-            (mr-x/quick-ask--fit-window buf))
           (with-current-buffer buf
-            (mr-x/quick-ask--pin (get-buffer-window buf t)))))
+            (let ((pos (point)))
+              (mr-x/quick-ask--unpin)
+              (if mr-x/quick-ask--posframe
+                  (when-let* ((frame (mr-x/quick-ask--posframe-frame buf))
+                              ((frame-live-p frame))
+                              (parent (frame-parent frame)))
+                    ;; At full height, repin the new content without showing
+                    ;; an intermediate one-window layout during redisplay.
+                    (unless (and mr-x/quick-ask--float-full mr-x/quick-ask--place
+                                 (equal (nth 3 mr-x/quick-ask--place)
+                                        (mr-x/quick-ask--source-signature buf)))
+                      (let ((cap (max 10 (- (frame-height parent) 4))))
+                        (mr-x/quick-ask--fit-float buf (mr-x/quick-ask--popup-cap buf parent cap cap)))))
+                (mr-x/quick-ask--fit-window buf))
+              ;; A hidden popup can still show BUF on its child frame.
+              (when-let* ((window (or (car mr-x/quick-ask--pane) (get-buffer-window buf t)))
+                          ((window-live-p window))
+                          ((eq (window-buffer window) buf)))
+                (goto-char pos)
+                (set-window-point window pos)
+                (mr-x/quick-ask--pin window))))))
 
       (defun mr-x/quick-ask-hide ()
         "Hide Quick Ask, keeping the question, the wait or the answer. SPC Q brings it back."
@@ -3979,8 +4111,12 @@ that was tall a moment ago ends up over the rows it should avoid."
           (unless (buffer-live-p buf) (user-error "No Quick Ask open"))
           (with-current-buffer buf
             (mr-x/quick-ask--unpin)
+            (mr-x/quick-ask--return-pane)
             (setq mr-x/quick-ask--hidden t
-                  mr-x/quick-ask--place nil)
+                  mr-x/quick-ask--place nil
+                  mr-x/quick-ask--fixed-lines nil
+                  mr-x/quick-ask--float-height 0
+                  mr-x/quick-ask--float-full nil)
             (mr-x/quick-ask--clear-accent)
             (when (fboundp 'posframe-hide) (ignore-errors (posframe-hide buf)))
             ;; A window shared with the review chat goes back to the chat.
@@ -4074,7 +4210,7 @@ that was tall a moment ago ends up over the rows it should avoid."
               (setq mr-x/quick-ask--placement next)
               (mr-x/quick-ask--show buf)
               (message "Quick Ask: %s" (pcase next
-                                         ('float "popup")
+                                         ('float (if mr-x/quick-ask--pane "review pane" "popup"))
                                          ('bottom "bottom window")
                                          (_ "files frame")))))))
 
@@ -4116,42 +4252,71 @@ that was tall a moment ago ends up over the rows it should avoid."
               (message "No active Quick Ask session to surface")))))
 
       ;; Submit flow — sends to hidden agent-shell
-      (defun mr-x/quick-ask--wait-point ()
-        "Put point at the start of the thinking line, in the buffer and its window.
-      Sending redraws the card, and point would land on the tall context row."
-        (when-let ((spinner (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t)))
-          (goto-char spinner)
-          (goto-char (line-beginning-position))
-          (when-let ((window (or mr-x/quick-ask--body (get-buffer-window (current-buffer) t))))
-            (set-window-point window (point)))))
+      (defvar-local mr-x/quick-ask--stream-end nil
+        "Insertion point just above the busy indicator while a reply arrives.")
+      (defvar-local mr-x/quick-ask--stream-length 0)
+      (defvar-local mr-x/quick-ask--draft-offset nil)
+
+      (defun mr-x/quick-ask--remember-draft ()
+        "Keep all draft whitespace and the editing position across phase changes."
+        (when (and (markerp mr-x/quick-ask--input-start) (marker-buffer mr-x/quick-ask--input-start))
+          (let ((pos (if (window-live-p mr-x/quick-ask--prompt-window)
+                         (window-point mr-x/quick-ask--prompt-window) (point))))
+            (setq mr-x/quick-ask--typed
+                  (buffer-substring-no-properties mr-x/quick-ask--input-start
+                                                  (1- mr-x/quick-ask--input-end))
+                  mr-x/quick-ask--draft-offset (max 0 (- pos mr-x/quick-ask--input-start))))))
+
+      (defun mr-x/quick-ask--answer-numbers ()
+        "Use the same gutter for incoming and completed answers."
+        (setq-local display-line-numbers-type 'visual display-line-numbers-width 2)
+        (display-line-numbers-mode 1))
 
       (defun mr-x/quick-ask--draw-waiting (question &optional status)
-        "Draw the card with QUESTION and a spinner, and wait for the answer.
-      STATUS replaces \"thinking\" beside the spinner."
-        (mr-x/quick-ask--unpin)
-        ;; A follow-up inherits the previous answer's line numbers.
-        (when (bound-and-true-p display-line-numbers-mode)
-          (display-line-numbers-mode -1))
-        (let ((inhibit-read-only t)
-              (label (mr-x/quick-ask--context-label)))
-          (setq-local after-change-functions nil)
-          (erase-buffer)
-          (remove-overlays)
-          (setq mr-x/quick-ask--input-start nil
-                mr-x/quick-ask--input-end nil
-                mr-x/quick-ask--field-overlay nil)
-          (diff-haven-panel-ask-waiting label question status))
-        (mr-x/quick-ask--refit (current-buffer))
-        (mr-x/quick-ask--wait-point)
-        (setq buffer-read-only t)
-        ;; Activate waiting keymap so user can abort
-        (setq mr-x/quick-ask--phase 'waiting)
+        "Show QUESTION under previous exchanges with a live draft below."
+        (setq mr-x/quick-ask--phase 'waiting mr-x/quick-ask--stream-length 0)
+        (mr-x/quick-ask--draw-exchanges mr-x/quick-ask--exchanges (cons question status))
+        (save-excursion
+          (goto-char (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
+          ;; Insert before the spacer so the pinned prompt's boundary
+          ;; advances even when the popup has no more room to grow.
+          (setq mr-x/quick-ask--stream-end (copy-marker (line-beginning-position 0))))
+        (setq buffer-read-only nil)
+        (mr-x/quick-ask--answer-numbers)
         (use-local-map mr-x/quick-ask-waiting-map)
+        (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-waiting-field-map)
         (when (bound-and-true-p evil-local-mode) (evil-normalize-keymaps))
-        (when mr-x/quick-ask--thinking-timer
-          (cancel-timer mr-x/quick-ask--thinking-timer))
-        (setq mr-x/quick-ask--thinking-timer
-              (mr-x/quick-ask--start-thinking-animation)))
+        (mr-x/quick-ask--show-state)
+        (mr-x/quick-ask--refit (current-buffer))
+        (setq mr-x/quick-ask--thinking-timer (mr-x/quick-ask--start-thinking-animation)))
+
+      (defun mr-x/quick-ask--append-answer (delta)
+        "Append DELTA above the busy indicator, leaving the field and history alone.
+Keep unfinished Markdown as text until the final render."
+        (when (and (eq mr-x/quick-ask--phase 'waiting)
+                   (markerp mr-x/quick-ask--stream-end) (not (string-empty-p delta)))
+          (let ((page (mr-x/quick-ask--reading-position))
+                (inhibit-read-only t)
+                (buffer-undo-list t)
+                (indent (diff-haven-panel-ask-indent)))
+            (save-excursion
+              (goto-char mr-x/quick-ask--stream-end)
+              (when (zerop mr-x/quick-ask--stream-length)
+                (insert (propertize "\n" 'read-only t))
+                (backward-char))
+              (insert (propertize (substring-no-properties delta)
+                                  'line-prefix indent 'wrap-prefix indent 'read-only t))
+              (set-marker mr-x/quick-ask--stream-end (point))
+              (cl-incf mr-x/quick-ask--stream-length (length delta)))
+            (when (and (not mr-x/quick-ask--hidden) (get-buffer-window (current-buffer) t))
+              (unless (and mr-x/quick-ask--float-full (window-live-p mr-x/quick-ask--body))
+                (mr-x/quick-ask--refit (current-buffer)))
+              (mr-x/quick-ask--restore-page page)))))
+
+      (defun mr-x/quick-ask--stream-answer (text)
+        "Append the unseen suffix of the review thread's cumulative answer TEXT."
+        (when (and text (> (length text) mr-x/quick-ask--stream-length))
+          (mr-x/quick-ask--append-answer (substring text mr-x/quick-ask--stream-length))))
 
       (defun mr-x/quick-ask--thread-chips ()
         "Use the scope captured at open, independent of later pane navigation."
@@ -4173,7 +4338,7 @@ that was tall a moment ago ends up over the rows it should avoid."
       The box shows only questions it asked itself.  A notice, or a failed
       answer, is a short line the box shows rather than drops."
         (let* ((entries (diff-haven-thread-entries session))
-               exchanges waiting)
+               exchanges waiting partial)
           ;; The entry of the question just sent: now, or when its wait ends.
           (when mr-x/quick-ask--awaiting
             (when-let ((entry (seq-find (lambda (e) (and (eq (plist-get e :kind) 'question)
@@ -4191,7 +4356,8 @@ that was tall a moment ago ends up over the rows it should avoid."
                                                       (eql (plist-get e :question-id) (plist-get question :id))))
                                      entries)))
               (pcase (and answer (plist-get answer :state))
-                ((or 'nil 'streaming) (setq waiting (cons text "thinking")))
+                ((or 'nil 'streaming)
+                 (setq waiting (cons text nil) partial (plist-get answer :text)))
                 ;; A finished answer names its thread entry, for a fix request.
                 ('done (push (list text (plist-get answer :text) (plist-get answer :id)) exchanges))
                 (_ (push (cons text (mr-x/quick-ask--failed-text answer)) exchanges)))))
@@ -4203,12 +4369,12 @@ that was tall a moment ago ends up over the rows it should avoid."
                                                             entries)))
                                      :text)))
               (if (diff-haven-thread-waiting-p session)
-                  (setq waiting (cons (car mr-x/quick-ask--awaiting) (or notice "waiting for the agent")))
+                  (setq waiting (cons (car mr-x/quick-ask--awaiting) notice))
                 (setq mr-x/quick-ask--stale
                       (append mr-x/quick-ask--stale
                               (list (cons (car mr-x/quick-ask--awaiting) (or notice "The question was not asked.")))))
                 (setq mr-x/quick-ask--awaiting nil))))
-          (list :exchanges (append (nreverse exchanges) mr-x/quick-ask--stale) :waiting waiting
+          (list :exchanges (append (nreverse exchanges) mr-x/quick-ask--stale) :waiting waiting :partial partial
                 ;; The agent's requests belong to the answer the box waits on.
                 :permissions (and waiting (mr-x/quick-ask--thread-permission-ids session entries)))))
 
@@ -4285,24 +4451,24 @@ that was tall a moment ago ends up over the rows it should avoid."
             (setq mr-x/quick-ask--drawn-key key)
             (cond
              (waiting
-              (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed))
+              (mr-x/quick-ask--remember-draft)
+              (setq mr-x/quick-ask--exchanges exchanges)
               (mr-x/quick-ask--draw-waiting (car waiting) (cdr waiting))
-              ;; What the agent asks to run, under the status line.
+              ;; What the agent asks to run, above the busy indicator.
               (let ((session mr-x/quick-ask--thread-session))
                 (setq quick-ask-permission--pending
                       (mapcar (lambda (id) (mr-x/quick-ask--thread-request session id)) permissions)))
-              (quick-ask-permission--draw))
+              (when permissions (quick-ask-permission--draw)))
              (exchanges
-              (setq mr-x/quick-ask--typed (or (mr-x/quick-ask--input-text) mr-x/quick-ask--typed)
-                    quick-ask-permission--pending nil)
+              (mr-x/quick-ask--remember-draft)
+              (setq quick-ask-permission--pending nil)
               (let ((last (car (last exchanges))))
                 (setq mr-x/quick-ask--question (car last)
                       mr-x/quick-ask--response (mr-x/quick-ask--exchange-answer last)))
-              (when mr-x/quick-ask--thinking-timer
-                (cancel-timer mr-x/quick-ask--thinking-timer)
-                (setq mr-x/quick-ask--thinking-timer nil))
               (setq mr-x/quick-ask--exchanges exchanges)
-              (mr-x/quick-ask--show-exchanges exchanges))))))
+              (mr-x/quick-ask--show-exchanges exchanges))))
+          ;; Text changes do not replace the card, even during a tool request.
+          (when waiting (mr-x/quick-ask--stream-answer (plist-get view :partial)))))
 
       (defun mr-x/quick-ask--on-thread-changed (session _entry)
         "Redraw an open box that asks through SESSION.
@@ -4350,8 +4516,9 @@ that was tall a moment ago ends up over the rows it should avoid."
           (unless (string-empty-p preamble)
             (cl-pushnew preamble mr-x/quick-ask--sent-contexts :test #'equal))
           (setq mr-x/quick-ask--context-sent (copy-sequence mr-x/quick-ask--context-items))
-          ;; Show thinking state: the card, with a spinner where the answer goes.
+          ;; Show thinking state: the card, with a spinner above the prompt.
           (mr-x/quick-ask--draw-waiting question)
+          (with-current-buffer shell-buf (setq mr-x/quick-ask--stream-target popup-buf))
           ;; Subscribe to turn-complete BEFORE sending (avoid race condition)
           (let ((sub-token nil))
             (setq sub-token
@@ -4363,8 +4530,10 @@ that was tall a moment ago ends up over the rows it should avoid."
                      ;; One-shot: unsubscribe immediately
                      (agent-shell-unsubscribe :subscription sub-token)
                      ;; Extract response and render in popup
-                     (when (buffer-live-p popup-buf)
+                     (when (and (buffer-live-p popup-buf)
+                                (eq sub-token (buffer-local-value 'mr-x/quick-ask--turn-subscription popup-buf)))
                        (let ((response (with-current-buffer shell-buf
+                                         (setq mr-x/quick-ask--stream-target nil)
                                          (mr-x/quick-ask--last-response))))
                          (with-current-buffer popup-buf
                            (mr-x/quick-ask--show-response question response)))))))
@@ -4384,6 +4553,7 @@ that was tall a moment ago ends up over the rows it should avoid."
                          (buffer-substring-no-properties
                           mr-x/quick-ask--input-start
                           mr-x/quick-ask--input-end))))
+          (when (eq mr-x/quick-ask--phase 'waiting) (mr-x/quick-ask--busy))
           (when (string-empty-p question)
             (user-error "No question provided"))
           (if mr-x/quick-ask--thread-session
@@ -4432,14 +4602,14 @@ that was tall a moment ago ends up over the rows it should avoid."
             ;; Fitting redisplays the old viewport before the new one exists.
             (save-excursion (mr-x/quick-ask--refit (current-buffer))))))
 
-      (defun mr-x/quick-ask--set-field-prefix ()
-        "Reserve the rendered prompt width on wrapped and subsequent lines."
-        (pcase-let ((`(,prompt . ,indent) (diff-haven-panel-ask-prefixes)))
+      (defun mr-x/quick-ask--set-field-prefix (&optional busy)
+        "Use the BUSY or idle prompt and reserve its width on continuation lines."
+        (pcase-let ((`(,prompt . ,indent) (diff-haven-panel-ask-prefixes busy)))
           (overlay-put mr-x/quick-ask--field-overlay 'line-prefix prompt)
           (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix indent)))
 
-      (defun mr-x/quick-ask--make-field (start end &optional follow-up)
-        "Make START..END the editable field, optionally for a FOLLOW-UP."
+      (defun mr-x/quick-ask--make-field (start end &optional follow-up busy)
+        "Make START..END editable, with FOLLOW-UP bindings and BUSY tint when requested."
         (require 'diff-haven-panel)
         (setq mr-x/quick-ask--input-start (copy-marker start))
         (set-marker-insertion-type mr-x/quick-ask--input-start nil)
@@ -4450,14 +4620,15 @@ that was tall a moment ago ends up over the rows it should avoid."
         (overlay-put mr-x/quick-ask--field-overlay 'local-map
                      (if follow-up mr-x/quick-ask-follow-up-map mr-x/quick-ask-input-map))
         (overlay-put mr-x/quick-ask--field-overlay 'face '(:extend t :foreground "#ebdbb2"))
-        (mr-x/quick-ask--set-field-prefix)
+        (mr-x/quick-ask--set-field-prefix busy)
         (unless follow-up
           (add-hook 'after-change-functions #'mr-x/quick-ask--refit-on-change nil t)))
 
-      (defun mr-x/quick-ask--draw-exchanges (exchanges)
-        "Draw EXCHANGES as the card, with a live input line for a follow-up.
+      (defun mr-x/quick-ask--draw-exchanges (exchanges &optional waiting)
+        "Draw EXCHANGES, optional WAITING question and status, and a live field.
       Only the input line can be edited; the rest of the card is read-only."
         (require 'diff-haven-panel)
+        (mr-x/quick-ask--stop-thinking-animation)
         (mr-x/quick-ask--unpin)
         (let ((inhibit-read-only t))
           (setq-local after-change-functions nil)
@@ -4466,21 +4637,27 @@ that was tall a moment ago ends up over the rows it should avoid."
           (remove-overlays)
           ;; The design's card (Figma "Compare / quick ask"): origin, then each
           ;; question and answer, the input line, and the exits as keycaps.
-          (if mr-x/quick-ask--request
-              (diff-haven-panel-ask-thread
+          (cond
+           (waiting
+            (diff-haven-panel-ask-waiting (mr-x/quick-ask--context-label)
+                                          (car waiting) (cdr waiting) exchanges
+                                          #'mr-x/quick-ask--render-markdown))
+           (mr-x/quick-ask--request
+            (diff-haven-panel-ask-thread
                (mr-x/quick-ask--request-label) exchanges #'mr-x/quick-ask--render-markdown
                '(("⌘↵" "Send now" yellow) ("C-c C-c" "Queue" fg)
                  ("C-c C-a" "Agent" fg) ("C-g" "Back" dim))
-               "REQUEST CHANGES")
+               "REQUEST CHANGES"))
+           (t
             (diff-haven-panel-ask-thread
              (mr-x/quick-ask--context-label) exchanges #'mr-x/quick-ask--render-markdown
-             (append diff-haven-panel-ask-default-exits '(("f" "Request changes" yellow)))))
+             (append diff-haven-panel-ask-default-exits '(("f" "Request changes" yellow))))))
           (setq mr-x/quick-ask--context-end
                 (copy-marker (or (text-property-not-all (point-min) (point-max)
                                                         'diff-haven-ask-context t)
                                  (point-min))))
           (let ((input (text-property-any (point-min) (point-max) 'diff-haven-ask-input t)))
-            (mr-x/quick-ask--make-field input (1+ input) t)
+            (mr-x/quick-ask--make-field input (1+ input) t waiting)
             (add-text-properties (point-min) input '(read-only t front-sticky (read-only)))
             ;; Typing at the field's start must pick up neither the lock nor the
             ;; thin row's 0.1 height from the character before it.
@@ -4493,7 +4670,9 @@ that was tall a moment ago ends up over the rows it should avoid."
                                'display-line-numbers-disable t)
             (mr-x/quick-ask--align-continuation)
             (setq mr-x/quick-ask--typed nil))
-          (goto-char (max mr-x/quick-ask--input-start (1- mr-x/quick-ask--input-end)))
+          (goto-char (min (1- mr-x/quick-ask--input-end)
+                          (+ mr-x/quick-ask--input-start (or mr-x/quick-ask--draft-offset (buffer-size)))))
+          (setq mr-x/quick-ask--draft-offset nil)
           (add-hook 'after-change-functions #'mr-x/quick-ask--refit-on-change nil t)))
 
       (defun mr-x/quick-ask--enter-response-phase ()
@@ -4505,11 +4684,7 @@ that was tall a moment ago ends up over the rows it should avoid."
               (overlay-put mr-x/quick-ask--field-overlay 'local-map mr-x/quick-ask-request-map))
           (use-local-map mr-x/quick-ask-response-map))
         (when (bound-and-true-p evil-local-mode) (evil-normalize-keymaps))
-        ;; Read in normal state: relative numbers so `5j' has something to
-        ;; count.  The card marks its chrome rows, so only the answers count.
-        (setq-local display-line-numbers-type 'visual
-                    display-line-numbers-width 2)
-        (display-line-numbers-mode 1)
+        (mr-x/quick-ask--answer-numbers)
         (setq buffer-read-only (not (markerp mr-x/quick-ask--input-start)))
         (unless (markerp mr-x/quick-ask--input-start)
           (when (fboundp 'evil-normal-state)
@@ -4519,16 +4694,16 @@ that was tall a moment ago ends up over the rows it should avoid."
 
       (defun mr-x/quick-ask--show-exchanges (exchanges)
         "Render EXCHANGES in the popup buffer, ready for a follow-up."
-        (mr-x/quick-ask--draw-exchanges exchanges)
-        (mr-x/quick-ask--enter-response-phase))
+        (let ((page (mr-x/quick-ask--reading-position)))
+          (setq mr-x/quick-ask--stream-end nil)
+          (mr-x/quick-ask--draw-exchanges exchanges)
+          (mr-x/quick-ask--enter-response-phase)
+          (when page (mr-x/quick-ask--restore-page page))))
 
       (defun mr-x/quick-ask--show-response (question response)
         "Render QUESTION and RESPONSE in the popup buffer, under what it answered before.
       A failed turn (RESPONSE nil) leaves a failed line and keeps the input line."
-        ;; Stop thinking animation
-        (when mr-x/quick-ask--thinking-timer
-          (cancel-timer mr-x/quick-ask--thinking-timer)
-          (setq mr-x/quick-ask--thinking-timer nil))
+        (when (eq mr-x/quick-ask--phase 'waiting) (mr-x/quick-ask--remember-draft))
         ;; RESPONSE contains only agent messages, with original Markdown.
         (let ((clean-response (and response (string-trim response))))
           (when clean-response
