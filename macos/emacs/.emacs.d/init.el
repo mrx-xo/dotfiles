@@ -6995,6 +6995,12 @@ from the old one. The change is persisted with `bookmark-save'."
   (interactive)
   (mr-x/hammerspoon-call "keymapWidget.toggleRememberPosition()"))
 
+(defun mr-x/review-inbox-open ()
+  "Open the Diff Haven review inbox, same as clicking the SketchyBar review item."
+  (interactive)
+  (require 'pr-workflow)
+  (mr-x-review-alerts-click))
+
 ;; Not at bookmark load: that is before no-littering points at the real
 ;; file, and a non-empty list then keeps that file from ever loading.
 (defun mr-x/bookmark-define-launchers ()
@@ -7011,7 +7017,9 @@ from the old one. The change is persisted with `bookmark-save'."
                    ("iPad: disconnect" . mr-x/ipad-display-disconnect)))
     (mr-x/bookmark-define-command (car entry) (cdr entry)))
   (mr-x/bookmark-define-command "Keymap explorer: open"
-                                'mr-x/keymap-explorer-open t))
+                                'mr-x/keymap-explorer-open t)
+  (mr-x/bookmark-define-command "Review inbox: open"
+                                'mr-x/review-inbox-open t))
 (add-hook 'elpaca-after-init-hook #'mr-x/bookmark-define-launchers)
 
 

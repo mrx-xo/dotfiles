@@ -106,9 +106,8 @@ sketchybar --add item new_space left                        \
 #done
 # COMMENT_OUT_SPACE_EX_LOOP
 
-# emacs perspective indicator - dynamically created for each display
+# Keep the event available to Emacs without drawing perspective slots.
 sketchybar --add event emacs_persp_update
-bash ./plugins/emacs-persp-setup.sh
 
 # emacs org-clock indicator
 sketchybar --add event emacs_clock_update
@@ -320,35 +319,23 @@ sketchybar --add item komax_armed right                             \
                                   drawing=off
 
 
-# imessage unread count
-sketchybar --add item imessage right                                 \
-           --set      imessage icon=󰍡                                \
-                               icon.color=0xFFFFFFFF                  \
-                               label.color=0xFFFFFFFF                 \
-                               script='./plugins/imessage.sh'        \
-                               update_freq=5                         \
-                               updates=on                            \
-                               drawing=off                           \
-                               click_script='open -a Messages'
-
-# whatsapp unread count
-sketchybar --add item whatsapp right                                 \
-           --set      whatsapp icon=󰖣                                \
-                               icon.color=0xFFFFFFFF                  \
-                               label.color=0xFFFFFFFF                 \
-                               script='./plugins/whatsapp.sh'        \
-                               update_freq=5                         \
-                               updates=on                            \
-                               drawing=off                           \
-                               click_script='open -a WhatsApp'
-
+# Click to open the same review inbox as SPC i. Hidden when caught up.
+sketchybar --add event review_ready_update \
+           --add item review_ready right \
+           --set review_ready drawing=off updates=on \
+                 icon="↻" icon.font="SF Pro:Bold:17.0" icon.color="$GRUVBOX_GREEN" \
+                 icon.padding_left=10 icon.padding_right=3 \
+                 label.color="$GRUVBOX_GREEN" label.padding_left=2 label.padding_right=10 \
+                 script='bash ./plugins/review-ready.sh' \
+                 click_script="/opt/homebrew/opt/emacs-plus@31/bin/emacsclient --eval '(progn (require (quote pr-workflow)) (mr-x-review-alerts-click))'" \
+           --subscribe review_ready review_ready_update system_woke
 
 sketchybar --add item title_proxy right                             \
            --set      title_proxy y_offset=100                      \
                                   label="Title"
 
 # bracket groups (semi-transparent dark backgrounds)
-sketchybar --add bracket right_group date weather network battery     \
+sketchybar --add bracket right_group date weather network battery review_ready \
            --set right_group background.color=0xbf000000             \
                              background.corner_radius=10             \
                              background.height=25

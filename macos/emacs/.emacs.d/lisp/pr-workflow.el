@@ -23,6 +23,7 @@
 (require 'diff-haven-walkthrough-agent)
 (require 'diff-haven-comment)
 (require 'diff-haven-rereview)
+(require 'mr-x-review-alerts)
 
 (declare-function mr-x/review-inbox-forgejo-open "review-inbox")
 (declare-function agent-shell-notify--deliver-plain "agent-shell-notify")
@@ -83,6 +84,8 @@
 (setq diff-haven-rereview-fetch-function #'mr-x/pr-rereview-fetch
       diff-haven-rereview-open-function #'mr-x/pr-rereview-open
       diff-haven-rereview-notify-function #'mr-x/pr-rereview-notify)
+
+(mr-x-review-alerts-install)
 
 (with-eval-after-load 'diff-haven-store
   (add-to-list 'diff-haven-store-refresh-functions
