@@ -2952,12 +2952,15 @@ f composes a change request from this conversation.")
         "Overlay holding the evil state tag at the left of the footer.")
 
       (defun mr-x/quick-ask--state-tag ()
-        "The evil state tag, as the mode line draws it."
-        (or (ignore-errors
-              (and (fboundp 'doom-modeline-segment--modals)
-                   (format-mode-line (doom-modeline-segment--modals))))
-            (and (boundp 'evil-mode-line-tag) (format-mode-line evil-mode-line-tag))
-            ""))
+        "The mode line's Evil state tag at the card's normal text height."
+        (let ((tag (or (ignore-errors
+                         (and (fboundp 'doom-modeline-segment--modals)
+                              (format-mode-line (doom-modeline-segment--modals))))
+                       (and (boundp 'evil-mode-line-tag) (format-mode-line evil-mode-line-tag))
+                       "")))
+          (when (and (display-graphic-p) (not (string-empty-p tag)))
+            (add-face-text-property 0 (length tag) (list :height (face-attribute 'default :height)) nil tag))
+          tag))
 
       (defun mr-x/quick-ask--show-state ()
         "Put the evil state tag at the left edge of this box's footer row.
@@ -4626,16 +4629,17 @@ that was tall a moment ago ends up over the rows it should avoid."
                 (setq mr-x/quick-ask--context-end nil)
                 (mr-x/quick-ask--update-context-display)
                 (goto-char (point-max))
-                (insert "\n")
+                (insert (diff-haven-panel-ask-input-padding))
 
                 ;; Editable text region, then the footer after it.
                 (setq mr-x/quick-ask--input-start (point-marker))
                 (set-marker-insertion-type mr-x/quick-ask--input-start nil)
                 (insert "\n")
                 (let ((end (point)))
-                  (insert "\n" (diff-haven-panel-ask-footer
-                                '(("C-c f" "file" dim) ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim)
-                                  ("C-c C-k" "dismiss" dim))))
+                  (insert (diff-haven-panel-ask-input-padding)
+                          (diff-haven-panel-ask-footer
+                           '(("C-c f" "file" dim) ("C-c C-t" "dock" dim) ("C-c C-q" "hide" dim)
+                             ("C-c C-k" "dismiss" dim))))
                   (mr-x/quick-ask--make-field mr-x/quick-ask--input-start end))))
 
             ;; A popup at point, or the bottom window (C-c C-t switches).
