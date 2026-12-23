@@ -1845,13 +1845,17 @@ picker-free on purpose."
               #'major-pane-set-buffer-label)
         ;; The Needs you column and the `Needs me' filter (f) show the pane's
         ;; SPC c j stack, numbered in the order SPC c j visits it.
-        (setq agent-shell-manager-attention-function
-              (lambda (buffer)
-                (let* ((queue (major-pane-attention-queue))
-                       (pos (cl-position buffer queue :test #'eq)))
-                  (when pos
-                    (cons pos (format "%d %s" (1+ pos)
-                                      (major-pane--attention-reason-text buffer)))))))
+        (defun mr-x/agent-shell-manager-with-attention (build-groups)
+          "Use one snapshot of the pane queue for all rows in BUILD-GROUPS."
+          (let* ((queue (major-pane-attention-queue))
+                 (agent-shell-manager-attention-function
+                  (lambda (buffer)
+                    (when-let* ((pos (cl-position buffer queue :test #'eq)))
+                      (cons pos (format "%d %s" (1+ pos)
+                                        (major-pane--attention-reason-text buffer)))))))
+            (funcall build-groups)))
+        (advice-add 'agent-shell-manager--groups
+                    :around #'mr-x/agent-shell-manager-with-attention)
         ;; Evil keybindings — preview, filter, and navigation all built-in now
         (evil-define-key 'normal agent-shell-manager-mode-map
           (kbd "p") #'agent-shell-manager-toggle-preview
