@@ -2480,8 +2480,8 @@ picker-free on purpose."
         "The question that was asked (saved for piping).")
       (defvar-local mr-x/quick-ask--response nil
         "The raw response text (saved for piping).")
-      (defvar-local mr-x/quick-ask--thinking-timer nil
-        "Timer for the thinking animation.")
+      (defvar-local mr-x/quick-ask--heartbeat nil
+        "Agent Shell heartbeat for the editable prompt during a turn.")
       (defvar-local mr-x/quick-ask--turn-subscription nil
         "Subscription token for turn-complete events.")
 
@@ -2963,6 +2963,13 @@ f composes a change request from this conversation.")
       ;; Major mode
       (define-derived-mode mr-x/quick-ask-mode fundamental-mode "QuickAsk"
         "Major mode for Quick Ask popup."
+        (require 'diff-haven-panel)
+        (when (boundp 'mr-x/agent-shell-prompt-divider--string)
+          (setq-local diff-haven-panel-ask-divider
+                      (car (split-string mr-x/agent-shell-prompt-divider--string "\n"))))
+        (when (facep 'mr-x/agent-shell-prompt-busy)
+          (setq-local diff-haven-panel-ask-busy-face
+                      '(mr-x/agent-shell-prompt-busy diff-haven-prompt)))
         (setq-local mode-line-format nil)
         (setq-local cursor-type 'bar)
         (visual-line-mode 1)
@@ -3039,29 +3046,33 @@ f composes a change request from this conversation.")
         (require 'agent-shell-markdown)
         (agent-shell-markdown-replace-markup :complete t :render-images nil))
 
-      ;; Thinking animation
-      (defconst mr-x/quick-ask--anim-frames
-        ["⋅" "˖" "+" "⟡" "✧" "⟡" "+" "˖"]
-        "Pulsing star frames for thinking animation.")
+      ;; The box can be waiting for a review agent before a shell exists.
+      ;; Give it its own clock, using Agent Shell's cadence and frame selector.
+      (defvar agent-shell--state)
 
       (defun mr-x/quick-ask--stop-thinking-animation ()
-        "Stop animating before the card is replaced or its buffer is reused."
-        (when mr-x/quick-ask--thinking-timer
-          (cancel-timer mr-x/quick-ask--thinking-timer)
-          (setq mr-x/quick-ask--thinking-timer nil)))
+        "Stop the prompt heartbeat before replacing or reusing the card."
+        (when mr-x/quick-ask--heartbeat
+          (agent-shell-heartbeat-stop :heartbeat mr-x/quick-ask--heartbeat)
+          (setq mr-x/quick-ask--heartbeat nil)))
 
       (defun mr-x/quick-ask--start-thinking-animation ()
-        "Animate the star above the prompt without editing the transcript."
-        (let* ((pos (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
-               (icon (make-overlay pos (1+ pos) nil t))
-               (tick 0))
-          (add-hook 'change-major-mode-hook #'mr-x/quick-ask--stop-thinking-animation nil t)
-          (add-hook 'kill-buffer-hook #'mr-x/quick-ask--stop-thinking-animation nil t)
-          (run-at-time 0 0.12
-                       (lambda ()
-                         (when (overlay-buffer icon)
-                           (overlay-put icon 'display (aref mr-x/quick-ask--anim-frames tick))
-                           (setq tick (mod (1+ tick) (length mr-x/quick-ask--anim-frames))))))))
+        "Animate only the live prompt prefix, without touching the draft."
+        (require 'agent-shell-heartbeat)
+        (require 'agent-shell-chat-mode)
+        (add-hook 'change-major-mode-hook #'mr-x/quick-ask--stop-thinking-animation nil t)
+        (add-hook 'kill-buffer-hook #'mr-x/quick-ask--stop-thinking-animation nil t)
+        (let ((buffer (current-buffer)))
+          (agent-shell-heartbeat-make
+           :start t
+           :on-heartbeat
+           (lambda (_beat status)
+             (when (and (eq status 'busy) (buffer-live-p buffer))
+               (with-current-buffer buffer
+                 (let* ((agent-shell--state (list (cons :heartbeat mr-x/quick-ask--heartbeat)))
+                        (frame (agent-shell-chat--busy-frame)))
+                   (mr-x/quick-ask--set-field-prefix
+                    t (and frame (propertize frame 'face 'agent-shell-secondary))))))))))
 
       ;; Commands
       (defun mr-x/quick-ask--cancel ()
@@ -3174,12 +3185,31 @@ f composes a change request from this conversation.")
         "The scroll limit of the card in WINDOW; FITS means it shows whole."
         (with-current-buffer (window-buffer window)
           (if fits (cons (point-min) 0)
-            ;; The row one window height above the card's end, and how far
-            ;; that row must be cut off for the end to meet the bottom edge.
-            (let ((body (window-body-height window t)))
-              (pcase (window-text-pixel-size window (cons (or end (point-max)) (- body))
-                                            (or end (point-max)) nil nil nil t)
-                (`(,_ ,height ,start) (cons start (max 0 (- height body)))))))))
+            ;; The body mask hides the spacer's newline. Reserve its height
+            ;; explicitly so even the last page clears the prompt divider.
+            (let* ((gap (and (eq window mr-x/quick-ask--body) end (> end (point-min))
+                             (get-text-property (1- end) 'diff-haven-ask-padding)
+                             (get-text-property (1- end) 'line-height)))
+                   (body (max 1 (- (window-body-height window t) (or gap 0))))
+                   (first (car (window-parameter window 'mr-x/quick-ask-range)))
+                   (bottom (or end (point-max))))
+              (pcase-let ((`(,_ ,height ,start)
+                           (window-text-pixel-size window (cons bottom (- body)) bottom nil nil nil t)))
+                (cond
+                 ;; Never transfer a partial header row's offset to the question.
+                 ((and first (< start first)) (cons first 0))
+                 ;; Follow long answers from a whole visual row, including
+                 ;; when the first visible line wraps. Manual scrolling is
+                 ;; still pixel precise above this limit.
+                 ((and gap (> height body))
+                  (save-excursion
+                    (goto-char start)
+                    (vertical-motion 1 window)
+                    (cons (if (and (< (point) bottom)
+                                   (not (get-text-property (point) 'diff-haven-ask-padding)))
+                              (point) start)
+                          0)))
+                 (t (cons start (max 0 (- height body))))))))))
 
       (defun mr-x/quick-ask--clamp-scroll (window &optional start)
         "Keep WINDOW from scrolling past the end of its card.
@@ -4294,7 +4324,7 @@ that was tall a moment ago ends up over the rows it should avoid."
         (when (bound-and-true-p evil-local-mode) (evil-normalize-keymaps))
         (mr-x/quick-ask--show-state)
         (mr-x/quick-ask--refit (current-buffer))
-        (setq mr-x/quick-ask--thinking-timer (mr-x/quick-ask--start-thinking-animation)))
+        (setq mr-x/quick-ask--heartbeat (mr-x/quick-ask--start-thinking-animation)))
 
       (defun mr-x/quick-ask--append-answer (delta)
         "Append DELTA above the busy indicator, leaving the field and history alone.
@@ -4522,7 +4552,7 @@ Keep unfinished Markdown as text until the final render."
           (unless (string-empty-p preamble)
             (cl-pushnew preamble mr-x/quick-ask--sent-contexts :test #'equal))
           (setq mr-x/quick-ask--context-sent (copy-sequence mr-x/quick-ask--context-items))
-          ;; Show thinking state: the card, with a spinner above the prompt.
+          ;; Show the busy card with its inline prompt spinner.
           (mr-x/quick-ask--draw-waiting question)
           (with-current-buffer shell-buf (setq mr-x/quick-ask--stream-target popup-buf))
           ;; Subscribe to turn-complete BEFORE sending (avoid race condition)
@@ -4608,11 +4638,15 @@ Keep unfinished Markdown as text until the final render."
             ;; Fitting redisplays the old viewport before the new one exists.
             (save-excursion (mr-x/quick-ask--refit (current-buffer))))))
 
-      (defun mr-x/quick-ask--set-field-prefix (&optional busy)
-        "Use the BUSY or idle prompt and reserve its width on continuation lines."
-        (pcase-let ((`(,prompt . ,indent) (diff-haven-panel-ask-prefixes busy)))
-          (overlay-put mr-x/quick-ask--field-overlay 'line-prefix prompt)
-          (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix indent)))
+      (defun mr-x/quick-ask--set-field-prefix (&optional busy frame)
+        "Draw the BUSY or idle prompt with optional animation FRAME."
+        (pcase-let ((`(,prompt . ,indent) (diff-haven-panel-ask-prefixes busy frame)))
+          (unless (equal-including-properties
+                   prompt (overlay-get mr-x/quick-ask--field-overlay 'line-prefix))
+            (overlay-put mr-x/quick-ask--field-overlay 'line-prefix prompt)
+            (overlay-put mr-x/quick-ask--field-overlay 'wrap-prefix indent)
+            (when (overlayp mr-x/quick-ask--continuation)
+              (overlay-put mr-x/quick-ask--continuation 'line-prefix indent)))))
 
       (defun mr-x/quick-ask--make-field (start end &optional follow-up busy)
         "Make START..END editable, with FOLLOW-UP bindings and BUSY tint when requested."
@@ -4810,7 +4844,7 @@ Keep unfinished Markdown as text until the final render."
                 (setq mr-x/quick-ask--context-end nil)
                 (mr-x/quick-ask--update-context-display)
                 (goto-char (point-max))
-                (insert (diff-haven-panel-ask-input-padding))
+                (insert (diff-haven-panel-ask-prompt-divider))
 
                 ;; Editable text region, then the footer after it.
                 (setq mr-x/quick-ask--input-start (point-marker))

@@ -110,6 +110,11 @@
     (set-window-point window start)
     window))
 
+(defun mr-x/quick-ask--field-height (height room line)
+  "Give a short prompt its full HEIGHT, keeping one LINE for the answer.
+Limit a growing multiline draft to half the available ROOM."
+  (min height (max line (/ room 2) (min (- room line) (* 3 line)))))
+
 (defun mr-x/quick-ask--resize-prompt ()
   "Resize just the follow-up window, leaving the answer scroll alone."
   (when (and (window-live-p mr-x/quick-ask--prompt-window)
@@ -119,15 +124,14 @@
            (old (window-body-height window t))
            (room (+ old (window-body-height mr-x/quick-ask--body t)))
            (height (cdr (window-text-pixel-size window (car range) (cdr range) nil nil nil t)))
-           (delta (- (min height (/ room 2)) old))
+           (line (frame-char-height (window-frame window)))
+           (delta (- (mr-x/quick-ask--field-height height room line) old))
            (window-resize-pixelwise t)
            (window-min-height 1))
       (unless (zerop delta)
-        (window-resize window delta nil nil t)
-        (setq mr-x/quick-ask--scroll-limit
-              (mr-x/quick-ask--measure-scroll-limit
-               mr-x/quick-ask--body nil
-               (cdr (window-parameter mr-x/quick-ask--body 'mr-x/quick-ask-range)))))
+        (let ((page (mr-x/quick-ask--reading-position)))
+          (window-resize window delta nil nil t)
+          (mr-x/quick-ask--restore-page page)))
       t)))
 
 (defun mr-x/quick-ask--pin (window)
@@ -157,14 +161,11 @@ within its own view when it outgrows the available space."
                                        (> mr-x/quick-ask--float-height 0))))
                  (<= (cdr (window-text-pixel-size window)) height))
             (setq mr-x/quick-ask--scroll-limit (cons (point-min) 0))
-          ;; Pin the busy star with the divider, above the editable prompt.
+          ;; Idle and busy prompts share the same divider and half-line gap.
           (let* ((strip (lambda (pos) (save-excursion (goto-char pos) (forward-line -2) (point))))
                  (footer (funcall strip keys))
-                 (icon (and (eq mr-x/quick-ask--phase 'waiting)
-                            (text-property-any start footer 'diff-haven-ask-anim t)))
                  (end (cond ((not follow) footer)
                             (initial start)
-                            (icon (save-excursion (goto-char icon) (line-beginning-position)))
                             (t (funcall strip follow))))
                  (pixels (lambda (a b) (max line (cdr (window-text-pixel-size window a b nil nil nil t)))))
                  (top (funcall pixels (point-min) start))
@@ -182,13 +183,14 @@ within its own view when it outgrows the available space."
                                   top))
                  (room (- height header-height key-height))
                  (body-end (copy-marker
-                            (if (and compact follow (not initial) (not icon))
+                            (if (and compact follow (not initial))
                                 (save-excursion (goto-char end) (forward-line -1) (point))
                               end)))
                  (field-start (copy-marker (if (and compact follow) follow end)))
                  (field-end (if (and compact follow) mr-x/quick-ask--input-end footer))
-                 (field (if follow (min (funcall pixels field-start field-end)
-                                        (max line (/ room 2))) 0))
+                 (field (if follow
+                            (mr-x/quick-ask--field-height (funcall pixels field-start field-end) room line)
+                          0))
                  (pos (window-point window))
                  (window-resize-pixelwise t)
                  (window-combination-limit t)

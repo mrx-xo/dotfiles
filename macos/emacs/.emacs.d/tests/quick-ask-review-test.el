@@ -78,7 +78,7 @@
       (mr-x/quick-ask--draw-waiting "again?")
       (should-not (eq (key-binding (kbd "c")) #'mr-x/quick-ask--surface-session)))))
 
-(ert-deftest quick-ask-waiting-keeps-the-cursor-in-the-draft-below-the-spinner ()
+(ert-deftest quick-ask-waiting-animates-the-prompt-without-moving-the-draft ()
   (with-temp-buffer
     (mr-x/quick-ask-mode)
     (mr-x/quick-ask--draw-waiting "why?")
@@ -90,14 +90,22 @@
     (mr-x/quick-ask--stream-answer "first")
     (mr-x/quick-ask--stream-answer "first chunk")
     (should (text-property-any (point-min) (point-max) 'diff-haven-ask-rule 'busy))
-    (let ((step (timer--function mr-x/quick-ask--thinking-timer))
-          (pos (text-property-any (point-min) (point-max) 'diff-haven-ask-anim t))
-          (tick (buffer-chars-modified-tick))
-          (cursor (point)))
-      (funcall step)
-      (let ((first (get-char-property pos 'display)))
-        (funcall step)
-        (should-not (equal first (get-char-property pos 'display))))
+    (let* ((heartbeat mr-x/quick-ask--heartbeat)
+           (step (timer--function (map-elt heartbeat :heartbeat-timer)))
+           (tick (buffer-chars-modified-tick))
+           (cursor (point))
+           (agent-shell-prompt-busy-frames ["A" "B"]))
+      (cl-flet ((prefix () (overlay-get mr-x/quick-ask--field-overlay 'line-prefix)))
+        (dotimes (_ 2)
+          (funcall step)
+          (let* ((frame (aref agent-shell-prompt-busy-frames (mod (map-elt heartbeat :value) 2)))
+                 (pos (string-search frame (prefix))))
+            (should pos)
+            (should (eq (get-text-property pos 'face (prefix)) 'agent-shell-secondary))
+            (should (string-suffix-p (concat frame diff-haven-thread-view-prompt " ") (prefix)))))
+        (let ((agent-shell-show-busy-indicator nil))
+          (funcall step)
+          (should (equal (prefix) (car (diff-haven-panel-ask-prefixes t))))))
       (should (= (point) cursor))
       (should (= tick (buffer-chars-modified-tick))))
     (should (equal (mr-x/quick-ask--input-text) "draft"))
@@ -1000,6 +1008,35 @@
               (should (equal (mr-x/quick-ask--input-text) "first\nsecond"))))
         (kill-buffer buf)))))
 
+;; Closest: quick-ask-typing-keeps-the-last-answer-row-steady tests an
+;; overflowing answer. A short card can instead inherit a partial row
+;; from the pinned header even when the whole answer fits.
+(ert-deftest quick-ask-short-turn-fits-without-clipping-the-first-row ()
+  (skip-unless (display-graphic-p))
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (mr-x/quick-ask-mode)
+      (let ((body (selected-window))
+            (window-resize-pixelwise t))
+        (mr-x/quick-ask--draw-waiting "First question")
+        (dolist (answer '(nil "One line"))
+          (mr-x/quick-ask--unpin)
+          (when answer (mr-x/quick-ask--stream-answer answer))
+          (mr-x/quick-ask--unpin)
+          (set-window-vscroll body 0 t)
+          (let ((height (cdr (window-text-pixel-size body))))
+            (setq mr-x/quick-ask--float-height height)
+            (if (window-parent body)
+                (window-resize body (- height (window-body-height body t)) nil nil t)
+              (split-window body height 'below t)))
+          (mr-x/quick-ask--pin body)
+          (redisplay t)
+          (should (window-live-p mr-x/quick-ask--prompt-window))
+          (should (= (window-start body) mr-x/quick-ask--context-end))
+          (should (zerop (window-vscroll body t)))
+          (should (zerop (window-vscroll mr-x/quick-ask--prompt-window t))))))))
+
 ;; quick-ask-scroll-keeps-context-field-and-footer checks initial placement.
 ;; Only graphical redisplay can lose the pixel offset on the next keystroke.
 (ert-deftest quick-ask-typing-keeps-the-last-answer-row-steady ()
@@ -1019,25 +1056,34 @@
             (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
               (mr-x/quick-ask--show-response
                "why?" (mapconcat #'number-to-string (number-sequence 1 100) "\n")))
-            ;; Leave a fraction of a line at the top of the last page.
+            ;; A fractional number of lines fits. Following the tail must
+            ;; show whole rows, including after growing the prompt.
             (split-window body (- (+ (* 5 (frame-char-height)) 3)) 'below t)
             (mr-x/quick-ask--pin body)
-            (when (zerop (cdr mr-x/quick-ask--scroll-limit))
-              (window-resize body -3 nil nil t)
-              (mr-x/quick-ask--restore-page nil))
-            ;; A wheel scroll leaves the last row partly clipped. Redisplay
-            ;; reveals the cursor on that row as the user edits the draft.
-            (set-window-vscroll body 0 t)
             (dolist (text '("a" "\nb"))
               (insert text)
               (redisplay t)
-              (let ((top (window-start body))
-                    (pixels (window-vscroll body t)))
-                (should (> pixels 0))
+              (should (zerop (window-vscroll body t)))
+              (should (pos-visible-in-window-p (window-point body) body))
+              (let ((top (window-start body)))
                 (insert "c")
                 (redisplay t)
                 (should (= (window-start body) top))
-                (should (= (window-vscroll body t) pixels)))))
+                (should (zerop (window-vscroll body t)))))
+            ;; A reader who has actually scrolled to a partial line keeps
+            ;; both that position and its pixel offset while typing.
+            (let ((start (save-excursion (goto-char (window-start body))
+                                         (forward-line -2) (point))))
+              (set-window-point body (1+ start))
+              (set-window-start body start t)
+              (redisplay t)
+              (set-window-vscroll body 7 t)
+              (redisplay t)
+              (should (= (window-vscroll body t) 7))
+              (insert "d")
+              (redisplay t)
+              (should (= (window-start body) start))
+              (should (= (window-vscroll body t) 7))))
         (kill-buffer buf)))))
 
 (defmacro quick-ask-test--posframes (calls hidden &rest body)
@@ -1294,9 +1340,21 @@
                   (should (eq (window-in-direction 'below panel) window))
                   ;; The panel keeps this window when it lays its frame out again.
                   (should (window-parameter window 'diff-haven-panel-keep))
-                  (should (eq (selected-window) window)))
-                (with-current-buffer buf (mr-x/quick-ask-toggle-placement))
-                (should (eq (buffer-local-value 'mr-x/quick-ask--placement buf) 'float)))
+                  (should (eq (selected-window) window))
+                  ;; The Files minibuffer gives way to the card's own shortcuts.
+                  (with-selected-window panel
+                    (run-hooks 'window-configuration-change-hook)
+                    (should (overlayp diff-haven-panel--footer-overlay))
+                    (should-not (overlay-get diff-haven-panel--footer-overlay 'before-string)))
+                  (with-current-buffer buf (mr-x/quick-ask-toggle-placement))
+                  (should (eq (buffer-local-value 'mr-x/quick-ask--placement buf) 'float))
+                  ;; The single batch frame has no source pane left and may
+                  ;; fall back to a bottom dock. Hide that window too.
+                  (mr-x/quick-ask-hide)
+                  (with-selected-window panel
+                    (run-hooks 'window-configuration-change-hook)
+                    (should (string-match-p "hunk" (overlay-get diff-haven-panel--footer-overlay
+                                                                'before-string))))))
             (kill-buffer buf)))
       (setf (diff-haven-session-panel-frame s) nil))))
 
@@ -1985,11 +2043,14 @@ through in the body colour, a light notch at the left of the second line."
                                    `(:inherit diff-haven-prompt :foreground ,diff-haven-quick-ask-busy-color)
                                  'diff-haven-prompt)))
                     (should start)
+                    (should (text-property-any (point-min) (point-max) 'diff-haven-ask-rule
+                                               (if busy 'busy 'yellow)))
+                    (unless busy (should-not mr-x/quick-ask--heartbeat))
                     (should (equal (get-text-property start 'face prefix) face))
                     (should-not (string-match-p "›" prefix))
                     (when-let* ((question (string-match "why" (buffer-string))))
                       (let ((sent (get-text-property (1+ question) 'line-prefix)))
-                        (should (eq (get-text-property start 'face sent) 'diff-haven-prompt)))))))
+                        (should (equal (get-text-property (string-match "PROMPT " sent) 'face sent) face)))))))
         (mr-x/quick-ask)
         (with-current-buffer "*quick-ask*"
           (check-prompt)
