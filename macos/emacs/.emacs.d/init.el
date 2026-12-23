@@ -5201,6 +5201,7 @@ OpenCode.  Codex Plan lives in `collaboration_mode', handled here too."
         "& K" '(major-pane-close-all-conversations :wk "Close all")
         "& e" '(major-pane-eject-conversation :wk "Eject (C-u: new frame)")
         "& a" '(major-pane-adopt-conversation :wk "Adopt back into pane")
+        "& /" '(major-pane-search-titles :wk "Search chat titles")
         "& f" '((lambda () (interactive)
                   (let ((current-prefix-arg '(4)))
                     (call-interactively #'major-pane-toggle)))

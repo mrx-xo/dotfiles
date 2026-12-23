@@ -254,3 +254,37 @@ and the agent echoing a different title back does not resend it."
           (kill-buffer buf))))))
 
 ;;; major-pane-label-test.el ends here
+
+;; Closest existing case: none.  No test covers picking a conversation;
+;; the label tests above cover how a title is assigned, not how it is found.
+(ert-deftest major-pane-search-titles-matches-titles-only ()
+  "Title search offers tab titles alone, in tab order, and jumps to the pick."
+  (major-pane-label-test--with-state
+    (let* ((a (major-pane-label-test--chat "/tmp/"))
+           (b (major-pane-label-test--chat "/tmp/"))
+           (c (major-pane-label-test--chat "/tmp/"))
+           (convos (major-pane--ordered-convos))
+           jumped)
+      (unwind-protect
+          (progn
+            (major-pane-set-buffer-label a "Fix login")
+            (major-pane-set-buffer-label b "Tab search")
+            (major-pane-set-buffer-label c "Fix login")
+            (let ((candidates (major-pane--title-candidates convos)))
+              (should (equal (mapcar #'cdr candidates) convos))
+              (should (equal (sort (mapcar #'car candidates) #'string<)
+                             '("Fix login" "Fix login <2>" "Tab search")))
+              (should-not (seq-some (lambda (candidate)
+                                      (string-match-p "label-chat" (car candidate)))
+                                    candidates)))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt table &rest _)
+                         (should (equal (all-completions "login" table) nil))
+                         (should (equal (all-completions "Tab" table)
+                                        '("Tab search")))
+                         "Tab search"))
+                      ((symbol-function 'major-pane-goto-conversation)
+                       (lambda (buf) (setq jumped buf))))
+              (major-pane-search-titles))
+            (should (eq jumped b)))
+        (mapc #'kill-buffer (list a b c))))))

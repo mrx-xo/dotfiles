@@ -2693,6 +2693,42 @@ in its main-area window, creating one when the buffer is buried."
           (setf (major-pane-state-mode major-pane--state) 'side))
         (major-pane--select-window (major-pane--display buf))))))
 
+;;; Title search
+
+(defun major-pane--title-candidates (buffers)
+  "Return an alist of (TITLE . BUFFER) for BUFFERS, in the same order.
+TITLE is the tab title alone, with no buffer name, so matching never
+reaches anything but the title.  A repeated title gets a \" <N>\"
+suffix so every candidate stays selectable."
+  (let ((seen (make-hash-table :test #'equal))
+        candidates)
+    (dolist (buffer buffers)
+      (let* ((title (substring-no-properties (major-pane--tab-label buffer)))
+             (count (1+ (gethash title seen 0))))
+        (puthash title count seen)
+        (push (cons (if (= count 1) title (format "%s <%d>" title count))
+                    buffer)
+              candidates)))
+    (nreverse candidates)))
+
+;;;###autoload
+(defun major-pane-search-titles ()
+  "Jump to a pane conversation by searching the tab titles.
+Only the titles are matched, never the chat text, and candidates
+are listed in tab order."
+  (interactive)
+  (let* ((buffers (seq-filter #'buffer-live-p (major-pane--ordered-convos)))
+         (candidates (or (major-pane--title-candidates buffers)
+                         (user-error "No conversations in the pane")))
+         (table (lambda (string predicate action)
+                  (if (eq action 'metadata)
+                      '(metadata (category . major-pane-title)
+                                 (display-sort-function . identity)
+                                 (cycle-sort-function . identity))
+                    (complete-with-action action candidates string predicate))))
+         (title (completing-read "Pane title: " table nil t)))
+    (major-pane-goto-conversation (cdr (assoc title candidates)))))
+
 ;;; Launcher mode
 
 (defvar major-pane-launcher-mode-map
