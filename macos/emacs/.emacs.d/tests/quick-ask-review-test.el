@@ -956,6 +956,90 @@
                   (should (= (window-start body) start))))))
         (kill-buffer buf)))))
 
+;; quick-ask-scroll-keeps-context-field-and-footer checks gg/G and paging.
+;; A single normal-state step must cross the hidden divider in either direction.
+(ert-deftest quick-ask-normal-motion-skips-the-pinned-divider ()
+  (save-window-excursion
+    (let ((buf (generate-new-buffer " *qa-motion*"))
+          (body (selected-window)))
+      (unwind-protect
+          (progn
+            (switch-to-buffer buf)
+            (mr-x/quick-ask-mode)
+            (evil-local-mode 1)
+            (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
+              (mr-x/quick-ask--show-response
+               "why?" (concat (apply #'concat (make-list 60 "answer\n")) "penultimate\nlast row")))
+            (mr-x/quick-ask--pin body)
+            (evil-normal-state)
+            ;; In batch, logical motion sees the body's invisible overlay
+            ;; even in the draft window. Exercise visual motion in the GUI.
+            (let ((line-move-ignore-invisible (display-graphic-p))
+                  (field (selected-window))
+                  (last (save-excursion (search-backward "last row"))))
+              (execute-kbd-macro "k")
+              (should (eq (selected-window) body))
+              (should (= (line-beginning-position) last))
+              (execute-kbd-macro "k")
+              (should (looking-at "penultimate"))
+              (execute-kbd-macro "jj")
+              (should (eq (selected-window) field))
+              (should (= (point) mr-x/quick-ask--input-start))
+              (should (= (window-point body) last))
+              (evil-insert-state)
+              (insert "first\nsecond")
+              (evil-normal-state)
+              (execute-kbd-macro "k")
+              (should (eq (selected-window) field))
+              (should (= (line-beginning-position) mr-x/quick-ask--input-start))
+              (execute-kbd-macro "k")
+              (should (eq (selected-window) body))
+              (should (= (line-beginning-position) last))
+              (execute-kbd-macro "j")
+              (should (= (point) mr-x/quick-ask--input-start))
+              (should (equal (mr-x/quick-ask--input-text) "first\nsecond"))))
+        (kill-buffer buf)))))
+
+;; quick-ask-scroll-keeps-context-field-and-footer checks initial placement.
+;; Only graphical redisplay can lose the pixel offset on the next keystroke.
+(ert-deftest quick-ask-typing-keeps-the-last-answer-row-steady ()
+  (skip-unless (display-graphic-p))
+  ;; A wrapped loading message can resize the echo area on the first key.
+  ;; Settle the window geometry before measuring changes due to typing.
+  (message nil)
+  (redisplay t)
+  (save-window-excursion
+    (let ((buf (generate-new-buffer " *qa-typing*"))
+          (body (selected-window))
+          (window-resize-pixelwise t))
+      (unwind-protect
+          (progn
+            (switch-to-buffer buf)
+            (mr-x/quick-ask-mode)
+            (cl-letf (((symbol-function 'mr-x/quick-ask--display-response) #'ignore))
+              (mr-x/quick-ask--show-response
+               "why?" (mapconcat #'number-to-string (number-sequence 1 100) "\n")))
+            ;; Leave a fraction of a line at the top of the last page.
+            (split-window body (- (+ (* 5 (frame-char-height)) 3)) 'below t)
+            (mr-x/quick-ask--pin body)
+            (when (zerop (cdr mr-x/quick-ask--scroll-limit))
+              (window-resize body -3 nil nil t)
+              (mr-x/quick-ask--restore-page nil))
+            ;; A wheel scroll leaves the last row partly clipped. Redisplay
+            ;; reveals the cursor on that row as the user edits the draft.
+            (set-window-vscroll body 0 t)
+            (dolist (text '("a" "\nb"))
+              (insert text)
+              (redisplay t)
+              (let ((top (window-start body))
+                    (pixels (window-vscroll body t)))
+                (should (> pixels 0))
+                (insert "c")
+                (redisplay t)
+                (should (= (window-start body) top))
+                (should (= (window-vscroll body t) pixels)))))
+        (kill-buffer buf)))))
+
 (defmacro quick-ask-test--posframes (calls hidden &rest body)
   "Run BODY with posframe stubbed: shows pushed on CALLS, hides on HIDDEN."
   (declare (indent 2))

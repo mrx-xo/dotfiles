@@ -63,20 +63,37 @@
              (eq (window-buffer (selected-window)) (current-buffer)))
     (let* ((body mr-x/quick-ask--body)
            (range (window-parameter body 'mr-x/quick-ask-range))
-           (input (and (window-live-p mr-x/quick-ask--prompt-window)
-                       (if (eq (selected-window) mr-x/quick-ask--prompt-window)
-                           (>= (point) mr-x/quick-ask--input-start)
-                         (>= (point) (cdr range)))))
-           (target (if input mr-x/quick-ask--prompt-window body))
+           (field mr-x/quick-ask--prompt-window)
+           (in-field (eq (selected-window) field))
+           ;; The body ends with a spacer before the divider.  Neither is
+           ;; a cursor stop, even if line motion lands on the spacer.
+           (end (save-excursion
+                  (goto-char (cdr range))
+                  (skip-chars-backward " \t\n" (car range))
+                  (point)))
+           (input (and (window-live-p field)
+                       (or (= end (car range))
+                           (if in-field (>= (point) mr-x/quick-ask--input-start)
+                             (> (point) end)))))
+           (target (if input field body))
            (pos (if input
-                    (max mr-x/quick-ask--input-start
-                         (min (point) (1- mr-x/quick-ask--input-end)))
+                    (if (and (not in-field) (eq this-command 'next-line))
+                        mr-x/quick-ask--input-start
+                      (max mr-x/quick-ask--input-start
+                           (min (point) (1- mr-x/quick-ask--input-end))))
                   (max (car range) (min (point) (1- (cdr range)))))))
       (unless (eq (selected-window) target)
-        ;; Keep the other view's point inside its own range, too.
-        (when (eq (selected-window) mr-x/quick-ask--prompt-window)
-          (goto-char mr-x/quick-ask--input-start))
-        (select-window target 'norecord))
+        ;; Leave the inactive view on a visible row, too. Use the final
+        ;; screen row even when the last line of the answer wraps.
+        (let ((last-row (save-excursion
+                          (goto-char (max (car range) (1- end)))
+                          (vertical-motion 0 body)
+                          (point))))
+          (if input
+              (goto-char last-row)
+            (when (>= pos end) (setq pos last-row))
+            (goto-char mr-x/quick-ask--input-start))
+          (select-window target 'norecord)))
       (goto-char pos))))
 
 (defun mr-x/quick-ask--split-row (side height start)

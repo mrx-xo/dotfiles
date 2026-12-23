@@ -3198,8 +3198,10 @@ f composes a change request from this conversation.")
                        (set-window-start window first t))
                       ((or (> to last)
                            (and (= to last) (> (window-vscroll window t) (cdr limit))))
-                       (set-window-vscroll window (cdr limit) t t)
-                       (set-window-start window last))
+                       ;; Forcing the start clears vscroll on the next redraw.
+                       ;; Keep the last answer row fully visible while typing.
+                       (set-window-start window last t)
+                       (set-window-vscroll window (cdr limit) t t))
                       ((and start (< start last) (> (window-vscroll window t) 0))
                        (set-window-vscroll window 0 t))))))))
 
