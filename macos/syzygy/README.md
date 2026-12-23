@@ -34,6 +34,16 @@ With the app open, pushes about other chats show as an in-app banner
 only if you leave within 20s without opening that chat. Trace any push
 problem with `grep -E "webpush|push-trace" ~/Library/Logs/acp-mobile/acp-mobile.err.log`.
 
+## Cold-cache recovery
+
+On MrX, a blocked Claude prompt offers **Stay in this chat** to
+resend once and **Continue fresh** to review a handoff in a new chat.
+The owning machine needs the matching acp-mobile route and the macOS
+`syzygy-continue-fresh-json` bridge in `agent-shell-continue-fresh.el`.
+The phone supplies the blocked instruction locally, so no desktop input
+is copied into the new draft. See `~/src/acp-mobile/README.md`,
+“Cold-cache recovery”, for retry and attachment behavior.
+
 ## Tool call details
 
 Claude and Codex cards share terminal output, exit status and MCP result rendering.

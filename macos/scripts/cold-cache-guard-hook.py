@@ -85,10 +85,12 @@ def decide(payload, env, now, state_dir=STATE_DIR):
         marker.write_text(stamp)
     except Exception:
         return None
+    next_step = ("In agent-shell, press SPC c > (Continue fresh) to open a new "
+                 "same-kind agent with an editable, unsent handoff. "
+                 if env.get("ACP_MULTIPLEX_NAME") else "Start a fresh conversation. ")
     return (f"cold-cache guard: this conversation sat idle {idle:.0f} min, so its "
             f"cache has expired and this turn would rewrite about {tokens / 1000:.0f}k "
-            "tokens. Start a fresh conversation, or send the prompt again to "
-            "continue here.")
+            f"tokens. {next_step}Send the prompt again to continue here.")
 
 
 def main():

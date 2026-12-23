@@ -4973,6 +4973,7 @@ the `?c' preset from `mr-x/agent-shell-presets'."
         "c" '(:ignore t :wk "Agent Shell")
         "c c" '(mr-x/agent-shell-new-smart :wk "New chat (Claude, here)")
         "c n" '(mr-x/agent-shell-clone :wk "Clone shell (model + here)")
+        "c >" '(agent-shell-continue-fresh :wk "Continue fresh (review draft)")
         "c e" '(syzygy-fork :wk "Fork chat (history + here)")
         ;; Park: a side question goes on the chat (mode line shows a
         ;; parking sign + count) instead of into the thread.  List pops

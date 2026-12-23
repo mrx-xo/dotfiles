@@ -372,6 +372,7 @@ a regression here would silently bring that back."
   (should (fboundp 'mr-x/agent-shell-toggle))
   (should (fboundp 'mr-x/agent-shell-new-smart))
   (should (fboundp 'mr-x/agent-shell-clone))
+  (should (fboundp 'agent-shell-continue-fresh))
   (should (fboundp 'mr-x/agent-shell-roaming))
   (should (fboundp 'mr-x/agent-shell-in-project))
   (should (fboundp 'mr-x/focus-ai-window)))
@@ -2171,6 +2172,7 @@ fall through to the ordinary browser opener."
   "SPC c subtree: core agent-shell commands must resolve correctly."
   (should (eq (config-test--leader-key "c c") 'mr-x/agent-shell-new-smart))
   (should (eq (config-test--leader-key "c n") 'mr-x/agent-shell-clone))
+  (should (eq (config-test--leader-key "c >") 'agent-shell-continue-fresh))
   (should (eq (config-test--leader-key "c C") 'mr-x/agent-shell-preset-in-project))
   (should (eq (config-test--leader-key "c x") 'mr-x/agent-shell-sol))
   (should (eq (config-test--leader-key "c P") 'mr-x/agent-shell-start-preset))

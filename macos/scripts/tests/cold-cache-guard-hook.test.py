@@ -46,6 +46,8 @@ class ColdCacheGuardTest(unittest.TestCase):
         reason = self.decide([turn(90, 150_000)])
         self.assertIn("90 min", reason)
         self.assertIn("150k", reason)
+        self.assertIn("SPC c >", reason)
+        self.assertIn("unsent", reason)
 
     def test_sending_again_goes_through(self):
         rows = [turn(90, 150_000)]
@@ -73,8 +75,9 @@ class ColdCacheGuardTest(unittest.TestCase):
                                       env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}))
 
     def test_terminal_session_is_guarded(self):
-        self.assertIsNotNone(self.decide([turn(90, 150_000)],
-                                         env={"CLAUDE_CODE_ENTRYPOINT": "cli"}))
+        reason = self.decide([turn(90, 150_000)], env={"CLAUDE_CODE_ENTRYPOINT": "cli"})
+        self.assertIsNotNone(reason)
+        self.assertNotIn("SPC c >", reason)
 
     def test_switch_off(self):
         env = dict(AGENT_SHELL, COLD_CACHE_GUARD="off")

@@ -1605,6 +1605,7 @@ take the buffer first; a hidden session gets nil and no side effects."
       ;; the context indicator turns red with a trailing ↻: time for a fresh
       ;; conversation (idle-session companion: macos/scripts/cold-cache-guard-hook.py)
       (require 'agent-shell-context-limit)
+      (require 'agent-shell-continue-fresh)
 
       ;; Agent Shell Bookmark - bookmark-set in an agent-shell buffer records
       ;; the session; bookmark-jump reopens/resumes it (vendored from

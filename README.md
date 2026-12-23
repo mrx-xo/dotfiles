@@ -86,6 +86,57 @@ installed CLI agent is pointed at them by
 
 ### When to switch conversations (prompt-cache limits)
 
+Stay in the same conversation while actively working on the same task. Start
+a blank conversation for an unrelated task. When returning to a large, cold
+conversation, use **Continue fresh** to carry the task into a new conversation;
+staying is still reasonable when finishing depends on detailed discussion.
+
+In macOS Emacs, press **`SPC c >` in normal state inside the old agent-shell**
+(`M-x agent-shell-continue-fresh` also works). This is an explicit action, not
+an automatic reaction to the warning:
+
+1. The echo area says the handoff is being prepared. Another press reports
+   progress without creating a second session.
+2. A fresh session opens with the same provider/account, model, permission
+   mode, effort and exact working directory, after those settings are confirmed.
+3. Its editable input contains a compact handoff and the pending instruction,
+   with the cursor at the end. Nothing is submitted. Review, edit and send normally.
+
+Editable input takes precedence. Otherwise, immediately after a cold-cache
+block, the command recovers the blocked prompt from the latest input history.
+With neither, the draft ends at `My next instruction:` for you to fill in.
+The old buffer and its input remain intact. Repeating the command returns to
+the prepared target while the source remains unchanged. A busy source must
+finish first; source changes during preparation stop the handoff.
+
+The helper uses the existing OpenCode login and the pinned OpenRouter cheap
+model `qwen/qwen3.7-flash` in an isolated temporary directory, with tools and
+external plugins disabled. It does not send a turn to the old agent. Public
+user/agent messages are selected; thought sections and tool logs are excluded.
+The source budget is 36,000 characters; oversized input retains the opening
+and newest material and the draft explicitly notes the omitted middle. The
+summary is limited to 1,000 words/7,000 characters, plus current Git status
+and your instruction. Git status does not establish ownership of dirty files.
+
+Checkpoints live in `~/.local/state/agent-continue-fresh/`, outside the repo.
+They are generated **on demand**, not on every turn or by a background timer.
+Identical public conversation reuses the checkpoint at no model cost; appended
+messages are summarized with the previous checkpoint. Changed earlier text
+invalidates it. The echo area reports the model cost when the draft is ready.
+
+On a worker error or timeout, nothing is sent and the command can be retried.
+Check `opencode run --help`, `timeout` and OpenCode authentication if preparation
+fails. If the new agent fails to start or confirm settings, its buffer is kept
+for inspection and another press retries that target while the source is unchanged.
+If you have typed in the new target, that input is never overwritten. To disable
+the feature, remove its `c >` binding and `agent-shell-continue-fresh` require
+from `emacs.org`, then tangle; disabling it does not affect existing conversations.
+
+Implementation: `macos/emacs/.emacs.d/lisp/agent-shell-continue-fresh.el` and
+`macos/scripts/agent-continue-fresh.py`. Focused tests:
+`macos/emacs/.emacs.d/tests/agent-shell-continue-fresh-test.el` and
+`python3 macos/scripts/tests/agent-continue-fresh.test.py`.
+
 Two signals say a Claude conversation should be replaced by a fresh one. Both
 exist because resuming a large session after the prompt cache has expired
 rewrites the whole context at cache-write price.
