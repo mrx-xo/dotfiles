@@ -865,7 +865,9 @@ The rest follow as they came; text before any heading is called Notes."
                                         (if (fboundp 'diff-haven-inbox-reviewed)
                                             (diff-haven-inbox-reviewed item)
                                           "reviewed")))
-                                 (and (plist-get item :closed) "closed")))
+                                 (and (plist-get item :closed) "closed")
+                                 (and (fboundp 'diff-haven-queue-label)
+                                      (diff-haven-queue-label item))))
                  ", ")))
 
 (defun mr-x/review-inbox--insert-meta (item details)
@@ -957,6 +959,10 @@ The rest follow as they came; text before any heading is called Notes."
                            (mapcar (lambda (action) (cons (car action) (nth 1 action)))
                                    (plist-get details :actions))
                            (mr-x/review-inbox--saved-keys item)
+                           (and (fboundp 'diff-haven-queue-page-toggle)
+                                (list (cons "Q" (if (diff-haven-queue-label item)
+                                                    "leave the queue"
+                                                  "queue"))))
                            '(("g" . "refresh") ("q" . "quit"))))
            "   ")
           "\n"))
@@ -1053,6 +1059,9 @@ of falling through to an editing command."
     "c" #'mr-x/review-inbox-page-comment
     "x" #'mr-x/review-inbox-page-request-changes
     "o" #'mr-x/review-inbox-page-browse)
+  (when (fboundp 'diff-haven-queue-page-toggle)
+    (evil-define-key* 'normal diff-haven-inbox-page-mode-map
+      "Q" #'diff-haven-queue-page-toggle))
   (pcase-dolist (`(,key ,command ,_label) mr-x/review-inbox--saved-keys)
     (when (fboundp command)
       (evil-define-key* 'normal diff-haven-inbox-page-mode-map key command))))

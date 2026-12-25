@@ -876,7 +876,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should-not (string-search "Adds the wait" text))
     (review-inbox-test--no-markdown text)
     (should (equal (nth keys lines)
-                   "RET review   a approve   m merge   c comment   x request changes   o browser   g refresh   q quit"))))
+                   "RET review   a approve   m merge   c comment   x request changes   o browser   Q queue   g refresh   q quit"))))
 
 (ert-deftest review-inbox-inline-keeps-code-and-angle-brackets ()
   ;; Handoffs are about code: generics, globs, dunder names and comparisons
@@ -994,9 +994,15 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                            :handoff nil)))
          (keys (review-inbox-test--keys-line text)))
     (should (string-search "main..abc1234" (car (split-string text "\n"))))
-    (should (equal keys "RET review   g refresh   q quit"))
+    (should (equal keys "RET review   Q queue   g refresh   q quit"))
     (should-not (string-search "approve" text))
-    (should-not (string-search "merge" text))))
+    (should-not (string-search "merge" text))
+    ;; Queued: the second line says where, and the key takes it out again.
+    (let ((diff-haven-queue--items (list item)))
+      (let ((queued (review-inbox-test--page item (list :description "Teach the tool to wait"))))
+        (should (string-search "queued 1 of 1" queued))
+        (should (equal (review-inbox-test--keys-line queued)
+                       "RET review   Q leave the queue   g refresh   q quit"))))))
 
 ;; Closest: review-inbox-page-keys-follow-the-item; a finished review and
 ;; the saved-review keys are a separate state of the page.
@@ -1007,7 +1013,7 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
     (should (string-search "reviewed" text))
     (should-not (string-search "paused" text))
     (should (string-prefix-p "RET reopen" keys))
-    (should (string-search "F finish   D delete saved review   g refresh   q quit" keys)))
+    (should (string-search "F finish   D delete saved review   Q queue   g refresh   q quit" keys)))
   ;; The pull request changed after the review was saved: said on the page.
   (let* ((finished (append (list :finished (list :record (list :paused-at 1700000000.0)))
                            (plist-put (review-inbox-test--pr-item) :updated 1800000000.0)))
@@ -1070,7 +1076,8 @@ READY nil makes the readiness fetch fail; FILES nil makes the file list fail.
                        ("m" . mr-x/review-inbox-page-merge) ("c" . mr-x/review-inbox-page-comment)
                        ("x" . mr-x/review-inbox-page-request-changes)
                        ("o" . mr-x/review-inbox-page-browse)
-                       ("F" . diff-haven-inbox-page-finish) ("D" . diff-haven-inbox-page-delete)))
+                       ("F" . diff-haven-inbox-page-finish) ("D" . diff-haven-inbox-page-delete)
+                       ("Q" . diff-haven-queue-page-toggle)))
         (should (eq (key-binding (kbd key)) command)))
       ;; An action the item does not offer says so and changes nothing.
       (let ((text (buffer-string)) (said nil))
