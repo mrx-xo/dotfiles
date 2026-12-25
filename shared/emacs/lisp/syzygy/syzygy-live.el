@@ -76,6 +76,35 @@ live state instead."
 (defvar-local syzygy-live--turn-count 0
   "Counter feeding phone-turn fragment block ids.")
 
+(defconst syzygy-live--phone-turn-namespace "out-of-turn"
+  "Fragment namespace agent-shell gives updates from another frontend.")
+
+(defconst syzygy-live--phone-turn-block-prefix "phone-turn-"
+  "Start of the fragment block id of a prompt sent from the phone.")
+
+(defun syzygy-live-phone-turn-starts ()
+  "Return where each phone-sent prompt starts in the current buffer.
+Positions are in buffer order, one per turn, at the turn's device label.
+
+For example, a chat holding two prompts sent from the phone, whose
+labels sit at 120 and 4310, returns (120 4310)."
+  (let ((id-prefix (concat syzygy-live--phone-turn-namespace "-"
+                           syzygy-live--phone-turn-block-prefix))
+        (seen-ids (make-hash-table :test #'equal))
+        (pos (point-min))
+        starts)
+    (while (< pos (point-max))
+      (let* ((state (get-text-property pos 'agent-shell-ui-state))
+             (id (and (consp state) (map-elt state :qualified-id))))
+        (when (and (stringp id)
+                   (string-prefix-p id-prefix id)
+                   (not (gethash id seen-ids)))
+          (puthash id t seen-ids)
+          (push pos starts)))
+      (setq pos (or (next-single-property-change pos 'agent-shell-ui-state)
+                    (point-max))))
+    (nreverse starts)))
+
 (defface syzygy-live-phone-label
   '((((background light)) :foreground "#5f005f" :weight bold)
     (t :foreground "#c678dd" :weight bold))
@@ -277,10 +306,11 @@ ORIG and ARGS as in the advised function."
                                       "unknown")))))
             (when new-turn
               (cl-incf syzygy-live--turn-count))
-            (let ((block-id (format "phone-turn-%d" syzygy-live--turn-count)))
+            (let ((block-id (format "%s%d" syzygy-live--phone-turn-block-prefix
+                                   syzygy-live--turn-count)))
               (agent-shell--update-fragment
                :state state
-               :namespace-id "out-of-turn"
+               :namespace-id syzygy-live--phone-turn-namespace
                :block-id block-id
                :label-left (syzygy-live--phone-label)
                :body text
@@ -288,7 +318,8 @@ ORIG and ARGS as in the advised function."
                :create-new new-turn
                :expanded t
                :above-last-prompt t)
-              (syzygy-live--apply-phone-bar "out-of-turn" block-id)
+              (syzygy-live--apply-phone-bar
+               syzygy-live--phone-turn-namespace block-id)
               ;; The above-prompt insert can re-emit the prompt; re-pin the mark.
               (syzygy-live--sync-prompt-mark))
             (map-put! state :last-entry-type "phone_user_message_chunk")))))))

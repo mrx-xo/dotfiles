@@ -141,6 +141,15 @@
           (kbd "O") #'mr-x/agent-shell-smart-append
           (kbd "p") #'mr-x/agent-shell-smart-paste)
 
+        ;; Turn jumps: evil-collection's comint bindings only stop on
+        ;; prompts typed here and skip the ones sent from the phone.
+        (require 'agent-shell-turn-jump)
+        (evil-define-key 'normal agent-shell-mode-map
+          (kbd "[[") #'agent-shell-turn-jump-previous
+          (kbd "]]") #'agent-shell-turn-jump-next
+          (kbd "gk") #'agent-shell-turn-jump-previous
+          (kbd "gj") #'agent-shell-turn-jump-next)
+
         ;; Permission response keys — bound to the Creator Micro macro pad's
         ;; F13-F16 (see skhdrc), not digits, so 1/2/3/0 stay evil count
         ;; prefixes in normal mode. Direct define-key (not evil-define-key)

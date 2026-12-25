@@ -161,5 +161,22 @@ Only the body: the label line keeps its own face."
         (should (get-text-property body-start 'line-prefix))
         (should-not (get-text-property (point-min) 'font-lock-face))))))
 
+(ert-deftest syzygy-live-phone-turn-starts-lists-each-phone-turn-once ()
+  "Each phone turn is reported once, at its label, in buffer order.
+Agent replies streamed during a phone turn share the namespace and are
+not turns."
+  (with-temp-buffer
+    (cl-flet ((block (text id)
+                (prog1 (point)
+                  (insert (propertize text 'agent-shell-ui-state
+                                      `((:qualified-id . ,id)))))))
+      (insert "typed prompt\n")
+      (let* ((first (block "DAEMON\n" "out-of-turn-phone-turn-1"))
+             (_ (block "first phone prompt\n" "out-of-turn-phone-turn-1"))
+             (_ (block "reply\n" "out-of-turn-7-agent_message_chunk"))
+             (second (block "DAEMON\n" "out-of-turn-phone-turn-2")))
+        (should (equal (syzygy-live-phone-turn-starts)
+                       (list first second)))))))
+
 (provide 'syzygy-busy-submit-test)
 ;;; syzygy-busy-submit-test.el ends here
